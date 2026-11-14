@@ -1,0 +1,1147 @@
+"""RSF Archive Coordinator and Metamodel Mapping Engine.
+
+Pure-Python ZIP archive packaging, extraction, and bidirectional mapping between
+IDEF0 Diagram metamodel entities and legacy Ramus relational XML database tables.
+Supports both Version 2+ modern tabular schema and Version 1 legacy binary stream fallback.
+Zero GUI and zero Java dependencies.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+import io
+from pathlib import Path
+import struct
+import time
+from typing import Any, BinaryIO, Optional, Sequence, Union
+import uuid
+import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape
+import zipfile
+
+from slop_ramus.core.enums import (
+    ConnectionType,
+    CrosspointType,
+    PortSide,
+    TunnelType,
+)
+from slop_ramus.core.geometry import FRectangle, Point
+from slop_ramus.core.metamodel import (
+    ActivityBox,
+    ArrowSegment,
+    Crosspoint,
+    Diagram,
+    Port,
+    Stream,
+)
+from slop_ramus.persistence.rsf_bytea import decode_bytea, encode_bytea
+from slop_ramus.persistence.rsf_xml import RSFField, RSFTable, TableToXML, XMLToTable
+
+# ---------------------------------------------------------------------------
+# Constants & Attribute Definitions
+# ---------------------------------------------------------------------------
+
+APPLICATION_NAME = "Ramus"
+APPLICATION_VERSION = "2.0.2"
+FILE_OPEN_MIN_VERSION = "2.0"
+
+CANONICAL_PLUGINS = [
+    "Attribute.Core.Hierarchical",
+    "Core",
+    "Attribute.Core.Icon",
+    "Attribute.Eval.Function",
+    "Attribute.Core.Text",
+    "Attribute.Core.Double",
+    "Attribute.Core.Long",
+    "Attribute.Core.Date",
+    "Attribute.Core.OtherElement",
+    "Attribute.Core.ElementList",
+    "Autochange",
+    "Eval",
+    "Attribute.IDEF0.FRectangle",
+    "Attribute.IDEF0.Status",
+    "Attribute.IDEF0.Font",
+    "Attribute.IDEF0.OunerId",
+    "Attribute.IDEF0.Type",
+    "Attribute.IDEF0.VisualData",
+    "Attribute.IDEF0.Color",
+    "Attribute.IDEF0.AnyToAny",
+    "Attribute.IDEF0.Sector",
+    "Attribute.IDEF0.SectorBorder",
+    "Attribute.IDEF0.ProjectPreferences",
+    "Attribute.IDEF0.DecompositionType",
+    "Attribute.IDEF0.SectorPoint",
+    "Attribute.IDEF0.SectorProperties",
+    "IDEF0",
+    "Chart",
+]
+
+# Legacy Qualifier IDs
+Q_HISTORY = 1
+Q_QUALIFIERS = 2
+Q_ATTRIBUTES = 3
+Q_ICONS = 4
+Q_EVAL_DEPENDENCES = 5
+Q_SECTORS = 6
+Q_STREAMS = 7
+Q_BASE_FUNCTIONS = 8
+Q_MODEL_TREE = 9
+Q_REPORTS = 10
+Q_CHARTS = 11
+Q_CHART_SETS = 12
+Q_CHART_LINKS = 13
+Q_USER_MODEL_DEFAULT = 14
+
+# Legacy Attribute IDs
+ATTR_HIERARCHICAL = 1
+ATTR_ATTRIBUTE_NAME = 8
+ATTR_ATTRIBUTE_TYPE = 9
+ATTR_VISUAL_DATA = 20
+ATTR_COLOR_BACKGROUND = 22
+ATTR_COLOR_FOREGROUND = 23
+ATTR_BOUNDS = 24
+ATTR_FONT = 25
+ATTR_STATUS = 26
+ATTR_FUNCTION_TYPE = 27
+ATTR_OUNER_ID = 28
+ATTR_FUNCTION_SECTOR = 35
+ATTR_SECTOR_STREAM = 36
+ATTR_SECTOR_POINTS = 37
+ATTR_SECTOR_PROPERTIES = 38
+ATTR_STREAM_NAME = 39
+ATTR_SECTOR_ATTRIBUTE = 40
+ATTR_SECTOR_BORDER_START = 41
+ATTR_SECTOR_BORDER_END = 42
+ATTR_PROJECT_PREFERENCES = 45
+ATTR_ACTIVITY_NAME_DEFAULT = 55
+
+ACTIVE_BRANCH_ID = 0
+DELETED_BRANCH_MAX = 2147483647
+
+
+# ---------------------------------------------------------------------------
+# Java Properties Codec (<properties>)
+# ---------------------------------------------------------------------------
+
+class PropertiesCodec:
+    """Encoder and decoder for Java XML Properties files."""
+
+    @staticmethod
+    def decode(xml_bytes: bytes) -> dict[str, str]:
+        root = ET.fromstring(xml_bytes)
+        res: dict[str, str] = {}
+        for entry in root.findall("entry"):
+            key = entry.attrib.get("key")
+            if key:
+                res[key] = entry.text or ""
+        return res
+
+    @staticmethod
+    def encode(properties: dict[str, str], comment: str = "") -> bytes:
+        lines = [
+            '<?xml version="1.0" encoding="UTF-8"?>',
+            '<!DOCTYPE properties SYSTEM "http://java.sun.com/dtd/properties.dtd">',
+            "<properties>",
+        ]
+        if comment:
+            lines.append(f"<comment>{escape(comment)}</comment>")
+        for k, v in properties.items():
+            lines.append(f'<entry key="{escape(k)}">{escape(v)}</entry>')
+        lines.append("</properties>\n")
+        return "\n".join(lines).encode("utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Color Conversion Helpers (ARGB Signed 32-bit Integer <-> Hex String)
+# ---------------------------------------------------------------------------
+
+def color_hex_to_int32(hex_code: str) -> int:
+    """Convert '#RRGGBB' or '#AARRGGBB' to signed 32-bit ARGB int."""
+    s = hex_code.strip().lstrip("#")
+    if len(s) == 6:
+        val = int(f"FF{s}", 16)
+    elif len(s) == 8:
+        val = int(s, 16)
+    else:
+        val = 0xFF000000
+    if val >= 0x80000000:
+        val -= 0x100000000
+    return val
+
+
+def int32_to_color_hex(val: int) -> str:
+    """Convert signed 32-bit ARGB int to '#RRGGBB' hex string."""
+    u = val & 0xFFFFFFFF
+    r = (u >> 16) & 0xFF
+    g = (u >> 8) & 0xFF
+    b = u & 0xFF
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
+# ---------------------------------------------------------------------------
+# Version 1 Binary Stream Codec (for attribute_visual_datas.xml)
+# ---------------------------------------------------------------------------
+
+class V1BinaryStreamReader:
+    """Binary stream reader for legacy Ramus Version 1 visual data blobs."""
+
+    def __init__(self, data: bytes) -> None:
+        self.stream = io.BytesIO(data)
+        self.ordinates: list[tuple[int, float]] = []
+
+    def read_bool(self) -> bool:
+        b = self.stream.read(1)
+        if not b:
+            raise EOFError("Unexpected EOF reading boolean")
+        return b[0] != 0
+
+    def read_int(self) -> int:
+        b = self.stream.read(4)
+        if len(b) < 4:
+            raise EOFError("Unexpected EOF reading int32")
+        return struct.unpack("<i", b)[0]
+
+    def read_long(self) -> int:
+        b = self.stream.read(8)
+        if len(b) < 8:
+            raise EOFError("Unexpected EOF reading int64")
+        return struct.unpack("<q", b)[0]
+
+    def read_double(self) -> float:
+        b = self.stream.read(8)
+        if len(b) < 8:
+            raise EOFError("Unexpected EOF reading float64")
+        return struct.unpack("<d", b)[0]
+
+    def read_string(self) -> Optional[str]:
+        length = self.read_int()
+        if length == -1:
+            return None
+        b = self.stream.read(length)
+        return b.decode("utf-8", errors="replace")
+
+    def read_frectangle(self) -> FRectangle:
+        x = self.read_double()
+        y = self.read_double()
+        w = self.read_double()
+        h = self.read_double()
+        return FRectangle(x, y, w, h)
+
+    def read_ordinate(self) -> tuple[int, float]:
+        is_new = self.read_bool()
+        if is_new:
+            otype = self.read_int()
+            pos = self.read_double()
+            ord_tuple = (otype, pos)
+            self.ordinates.append(ord_tuple)
+            return ord_tuple
+        idx = self.read_int()
+        if 0 <= idx < len(self.ordinates):
+            return self.ordinates[idx]
+        return (0, 0.0)
+
+    def read_global_id(self) -> int:
+        model_id = self.read_int()
+        if model_id < 0:
+            return -1
+        if model_id == 0:
+            return self.read_int()
+        if model_id == 1:
+            return self.read_long()
+        return -1
+
+
+class V1BinaryStreamParser:
+    """Parses sectors, points, and properties from Version 1 visual data streams."""
+
+    @classmethod
+    def parse_function_visual_data(
+        cls, raw_bytes: bytes
+    ) -> tuple[int, dict[int, dict[str, Any]]]:
+        """Returns (version, dict_of_sector_data_by_element_id)."""
+        reader = V1BinaryStreamReader(raw_bytes)
+        try:
+            ver = reader.read_int()
+        except EOFError:
+            return 0, {}
+
+        if ver >= 2 or ver <= 0:
+            return ver, {}
+
+        sectors_data: dict[int, dict[str, Any]] = {}
+        try:
+            num_sectors = reader.read_int()
+        except EOFError:
+            return ver, {}
+
+        for _ in range(num_sectors):
+            try:
+                reader.read_string()
+                reader.read_string()
+                show_tilda = reader.read_bool()
+                num_pts = reader.read_int()
+                points: list[Point] = []
+                for _ in range(num_pts):
+                    x_ord = reader.read_ordinate()
+                    y_ord = reader.read_ordinate()
+                    reader.read_int()  # type
+                    reader.read_int()  # old border
+                    gid = reader.read_global_id()
+                    if gid >= 0:
+                        reader.read_int()  # old functionType
+                    points.append(Point(x=x_ord[1], y=y_ord[1]))
+
+                sector_id = reader.read_global_id()
+                null_text = reader.read_bool()
+                text_bounds: Optional[FRectangle] = None
+                tilda_pos = 0.5
+                if not null_text:
+                    text_bounds = reader.read_frectangle()
+                    reader.read_bool()  # transparent
+                    if show_tilda:
+                        tilda_pos = reader.read_double()
+
+                if sector_id > 0:
+                    sectors_data[sector_id] = {
+                        "points": points,
+                        "text_bounds": text_bounds,
+                        "show_tilda": show_tilda,
+                        "tilda_pos": tilda_pos,
+                    }
+            except EOFError:
+                break
+
+        return ver, sectors_data
+
+
+# ---------------------------------------------------------------------------
+# RSFArchive In-Memory Container
+# ---------------------------------------------------------------------------
+
+class RSFArchive:
+    """In-memory representation of an .rsf ZIP archive holding XML tables and metadata."""
+
+    def __init__(self) -> None:
+        self._raw_files: dict[str, bytes] = {}
+        self._tables: dict[str, RSFTable] = {}
+        self._metadata: dict[str, str] = {}
+        self._sequences: dict[str, str] = {}
+        self.application_version: str = APPLICATION_VERSION
+        self.source_path: Optional[str] = None
+
+    @classmethod
+    def from_bytes(cls, data: bytes) -> RSFArchive:
+        archive = cls()
+        with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
+            for info in zf.infolist():
+                archive._raw_files[info.filename] = zf.read(info.filename)
+        archive._init_from_raw()
+        return archive
+
+    @classmethod
+    def from_file(cls, path: str | Path) -> RSFArchive:
+        p = Path(path)
+        with open(p, "rb") as f:
+            archive = cls.from_bytes(f.read())
+        archive.source_path = str(p.resolve())
+        return archive
+
+    def _init_from_raw(self) -> None:
+        if "data/application_metadata.xml" in self._raw_files:
+            try:
+                self._metadata = PropertiesCodec.decode(self._raw_files["data/application_metadata.xml"])
+                self.application_version = self._metadata.get("ApplicationVersion", APPLICATION_VERSION)
+            except Exception:
+                pass
+
+        if "data/sequences.xml" in self._raw_files:
+            try:
+                self._sequences = PropertiesCodec.decode(self._raw_files["data/sequences.xml"])
+            except Exception:
+                pass
+
+        for name, content in self._raw_files.items():
+            if name.startswith("data/") and name.endswith(".xml") and not name.endswith("metadata.xml") and not name.endswith("sequences.xml"):
+                try:
+                    table = XMLToTable.parse_from_string(content.decode("utf-8", errors="replace"))
+                    self._tables[name] = table
+                except Exception:
+                    pass
+
+    def get_table(self, table_zip_path: str) -> Optional[RSFTable]:
+        """Retrieve table by its full zip path (e.g. 'data/elements.xml')."""
+        return self._tables.get(table_zip_path)
+
+    def set_table(self, table_zip_path: str, table: RSFTable) -> None:
+        self._tables[table_zip_path] = table
+
+    def to_bytes(self) -> bytes:
+        """Serialize complete archive to ZIP byte stream with DEFLATE compression."""
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            meta_bytes = PropertiesCodec.encode(self._metadata, "Ramus file metadata")
+            zf.writestr("data/application_metadata.xml", meta_bytes)
+
+            seq_bytes = PropertiesCodec.encode(self._sequences, "Sequence list file")
+            zf.writestr("data/sequences.xml", seq_bytes)
+
+            written_paths = {"data/application_metadata.xml", "data/sequences.xml"}
+            for path, table in self._tables.items():
+                xml_content = TableToXML.dump_to_string(table)
+                zf.writestr(path, xml_content.encode("utf-8"))
+                written_paths.add(path)
+
+            for raw_path, content in self._raw_files.items():
+                if raw_path not in written_paths and not (raw_path.startswith("data/") and raw_path.endswith(".xml")):
+                    zf.writestr(raw_path, content)
+
+        return buf.getvalue()
+
+    def save(self, path: str | Path) -> None:
+        """Write archive atomically to disk."""
+        dest = Path(path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp_file = dest.with_suffix(".rsf.tmp")
+        data = self.to_bytes()
+        with open(tmp_file, "wb") as f:
+            f.write(data)
+        tmp_file.replace(dest)
+        self.source_path = str(dest.resolve())
+
+
+# ---------------------------------------------------------------------------
+# Bidirectional Metamodel Mapper
+# ---------------------------------------------------------------------------
+
+class RSFMetamodelMapper:
+    """Translates between core Diagram metamodel instances and RSFArchive table databases."""
+
+    @classmethod
+    def load_diagram(
+        cls, archive: RSFArchive, diagram_id: Optional[str] = None
+    ) -> Diagram:
+        """Reconstruct Diagram from RSFArchive tables."""
+        elem_table = archive.get_table("data/elements.xml")
+        text_table = archive.get_table("data/Core/attribute_texts.xml")
+        rect_table = archive.get_table("data/IDEF0/attribute_rectangles.xml")
+        color_table = archive.get_table("data/IDEF0/attribute_colors.xml")
+        sector_table = archive.get_table("data/IDEF0/attribute_sectors.xml")
+        border_table = archive.get_table("data/IDEF0/attribute_sector_borders.xml")
+        point_table = archive.get_table("data/IDEF0/attribute_sector_points.xml")
+        prop_table = archive.get_table("data/IDEF0/attribute_sector_properties.xml")
+        other_table = archive.get_table("data/Core/attribute_other_elements.xml")
+        hier_table = archive.get_table("data/Core/attribute_hierarchicals.xml")
+        pref_table = archive.get_table("data/IDEF0/attribute_model_preferences.xml")
+        vis_table = archive.get_table("data/IDEF0/attribute_visual_datas.xml")
+
+        elements = elem_table.rows if elem_table else []
+        texts = text_table.rows if text_table else []
+        rects = rect_table.rows if rect_table else []
+        colors = color_table.rows if color_table else []
+        sectors = sector_table.rows if sector_table else []
+        borders = border_table.rows if border_table else []
+        points = point_table.rows if point_table else []
+        props = prop_table.rows if prop_table else []
+        others = other_table.rows if other_table else []
+        hiers = hier_table.rows if hier_table else []
+
+        # Find target diagram element ID
+        target_diag_id: Optional[int] = int(diagram_id) if diagram_id is not None and str(diagram_id).isdigit() else None
+        if target_diag_id is None:
+            # First check if any function has child activities in hierarchicals
+            parent_ids = {h.get("PARENT_ELEMENT_ID") for h in hiers if h.get("PARENT_ELEMENT_ID") not in (None, -1, 0)}
+            rect_eids = {r.get("ELEMENT_ID") for r in rects}
+            active_parents = [
+                pid for pid in parent_ids
+                if any(h.get("ELEMENT_ID") in rect_eids for h in hiers if h.get("PARENT_ELEMENT_ID") == pid)
+            ]
+            if active_parents:
+                target_diag_id = active_parents[0]
+            else:
+                base_funcs = [e["ELEMENT_ID"] for e in elements if e.get("QUALIFIER_ID") in (Q_BASE_FUNCTIONS, Q_MODEL_TREE)]
+                target_diag_id = base_funcs[0] if base_funcs else 1
+
+        # Diagram title
+        title = ""
+        node_index = "A0"
+        if pref_table and pref_table.rows:
+            p_row = pref_table.rows[0]
+            title = p_row.get("PROJECT_NAME") or p_row.get("DEFINITION") or ""
+            model_letter = p_row.get("MODEL_LETTER") or "A"
+            node_index = f"{model_letter}0"
+
+        if not title:
+            # Check element name of target_diag_id
+            diag_elem = next((e for e in elements if e.get("ELEMENT_ID") == target_diag_id), None)
+            if diag_elem and diag_elem.get("ELEMENT_NAME"):
+                title = str(diag_elem["ELEMENT_NAME"])
+
+        diagram = Diagram(
+            id=str(target_diag_id),
+            title=title,
+            node_index=node_index,
+            width=800.0,
+            height=555.0,
+        )
+
+        # 1. Activities
+        # Filter activities belonging to target_diag_id
+        diag_act_ids = [
+            h.get("ELEMENT_ID") for h in hiers if h.get("PARENT_ELEMENT_ID") == target_diag_id
+        ]
+        if not diag_act_ids:
+            # If no hierarchical links, use all elements with rectangles
+            diag_act_ids = [r.get("ELEMENT_ID") for r in rects]
+
+        # Activity box ordering
+        act_rects = [r for r in rects if r.get("ELEMENT_ID") in diag_act_ids]
+
+        for idx, r in enumerate(act_rects, start=1):
+            eid = r["ELEMENT_ID"]
+            # Look up name in texts (ATTRIBUTE_ID=55 or 8)
+            name = next(
+                (t["VALUE"] for t in texts if t.get("ELEMENT_ID") == eid and t.get("ATTRIBUTE_ID") in (ATTR_ACTIVITY_NAME_DEFAULT, ATTR_ATTRIBUTE_NAME) and t.get("VALUE")),
+                "",
+            )
+            if not name:
+                # Fallback to element_name
+                elem_rec = next((e for e in elements if e.get("ELEMENT_ID") == eid), None)
+                if elem_rec and elem_rec.get("ELEMENT_NAME"):
+                    name = str(elem_rec["ELEMENT_NAME"])
+
+            bounds = FRectangle(
+                x=float(r.get("X", 0.0) or 0.0),
+                y=float(r.get("Y", 0.0) or 0.0),
+                width=float(r.get("WIDTH", 150.0) or 150.0),
+                height=float(r.get("HEIGHT", 80.0) or 80.0),
+            )
+            bg_int = next((c.get("COLOR") for c in colors if c.get("ELEMENT_ID") == eid and c.get("ATTRIBUTE_ID") == ATTR_COLOR_BACKGROUND), None)
+            fg_int = next((c.get("COLOR") for c in colors if c.get("ELEMENT_ID") == eid and c.get("ATTRIBUTE_ID") == ATTR_COLOR_FOREGROUND), None)
+            bg_hex = int32_to_color_hex(bg_int) if bg_int is not None else "#FFFFEB"
+            fg_hex = int32_to_color_hex(fg_int) if fg_int is not None else "#000000"
+
+            act = ActivityBox(
+                id=str(eid),
+                node_number=str(idx),
+                name=name,
+                bounds=bounds,
+                background_color=bg_hex,
+                foreground_color=fg_hex,
+            )
+            diagram.add_activity(act)
+
+        # 2. Streams
+        stream_elements = [e for e in elements if e.get("QUALIFIER_ID") == Q_STREAMS]
+        for se in stream_elements:
+            sid = se["ELEMENT_ID"]
+            sname = next(
+                (t["VALUE"] for t in texts if t.get("ELEMENT_ID") == sid and t.get("ATTRIBUTE_ID") in (ATTR_STREAM_NAME, ATTR_ATTRIBUTE_NAME) and t.get("VALUE")),
+                "",
+            )
+            if not sname and se.get("ELEMENT_NAME"):
+                sname = str(se["ELEMENT_NAME"])
+            diagram.add_stream(Stream(id=str(sid), name=sname, legacy_id=int(sid)))
+
+        # 3. Arrow Geometry: V2+ vs V1 Detection
+        v1_sectors_data: dict[int, dict[str, Any]] = {}
+        is_v1 = len(points) == 0
+        if is_v1 and vis_table and vis_table.rows:
+            # Fallback to Version 1 binary stream parser
+            for v_row in vis_table.rows:
+                raw_blob = v_row.get("DATA")
+                if raw_blob and isinstance(raw_blob, (bytes, bytearray)):
+                    _, s_data = V1BinaryStreamParser.parse_function_visual_data(bytes(raw_blob))
+                    v1_sectors_data.update(s_data)
+
+        # 4. Arrow Segments on this diagram
+        diag_sector_ids = [
+            o["ELEMENT_ID"]
+            for o in others
+            if o.get("ATTRIBUTE_ID") == ATTR_FUNCTION_SECTOR and o.get("OTHER_ELEMENT") == target_diag_id
+        ]
+        if not diag_sector_ids and is_v1 and v1_sectors_data:
+            diag_sector_ids = list(v1_sectors_data.keys())
+        if not diag_sector_ids:
+            diag_sector_ids = [s["ELEMENT_ID"] for s in sectors]
+
+        crosspoints_map: dict[str, Crosspoint] = {}
+
+        for sid in diag_sector_ids:
+            s_borders_start = [b for b in borders if b.get("ELEMENT_ID") == sid and b.get("ATTRIBUTE_ID") == ATTR_SECTOR_BORDER_START]
+            s_borders_end = [b for b in borders if b.get("ELEMENT_ID") == sid and b.get("ATTRIBUTE_ID") == ATTR_SECTOR_BORDER_END]
+
+            # Reconstruct points first so borders can determine side if BORDER
+            pt_objs: list[Point] = []
+            tb: Optional[FRectangle] = None
+            show_tilda = False
+            tilda_pos = 0.5
+            show_text = True
+
+            if not is_v1:
+                s_pts = sorted(
+                    [p for p in points if p.get("ELEMENT_ID") == sid],
+                    key=lambda x: int(x.get("POSITION", 0) or 0),
+                )
+                pt_objs = [Point(float(p["X_POSITION"]), float(p["Y_POSITION"])) for p in s_pts]
+                s_prop = next((pr for pr in props if pr.get("ELEMENT_ID") == sid), {})
+                tw = float(s_prop.get("TEXT_WIDTH", 0.0) or 0.0)
+                th = float(s_prop.get("TEXT_HIEGHT", 0.0) or 0.0)
+                if tw > 0.0:
+                    tb = FRectangle(
+                        x=float(s_prop.get("TEXT_X", 0.0) or 0.0),
+                        y=float(s_prop.get("TEXT_Y", 0.0) or 0.0),
+                        width=tw,
+                        height=th if th > 0.0 else 14.0,
+                    )
+                show_tilda = bool(int(s_prop.get("SHOW_TILDA", 0) or 0))
+                tilda_pos = float(s_prop.get("TILDA_POS", 0.5) or 0.5)
+                show_text = bool(int(s_prop.get("SHOW_TEXT", 1) or 1))
+            else:
+                v1_info = v1_sectors_data.get(sid, {})
+                pt_objs = v1_info.get("points", [])
+                tb = v1_info.get("text_bounds")
+                show_tilda = v1_info.get("show_tilda", False)
+                tilda_pos = v1_info.get("tilda_pos", 0.5)
+
+            p_start = cls._make_port(
+                s_borders_start,
+                pt_coord=pt_objs[0] if pt_objs else None,
+                is_start=True,
+            )
+            p_end = cls._make_port(
+                s_borders_end,
+                pt_coord=pt_objs[-1] if pt_objs else None,
+                is_start=False,
+            )
+
+            # Stream linkage
+            st_link = next(
+                (o["OTHER_ELEMENT"] for o in others if o.get("ELEMENT_ID") == sid and o.get("ATTRIBUTE_ID") == ATTR_SECTOR_STREAM),
+                None,
+            )
+            st_obj = diagram.find_stream(str(st_link)) if st_link is not None else None
+            st_name = st_obj.name if st_obj else ""
+
+            if not st_name:
+                # Check alternative text or element name
+                s_elem = next((s for s in sectors if s.get("ELEMENT_ID") == sid), None)
+                if s_elem and s_elem.get("ALTERNATIVE_TEXT"):
+                    st_name = str(s_elem["ALTERNATIVE_TEXT"])
+                else:
+                    el_rec = next((e for e in elements if e.get("ELEMENT_ID") == sid), None)
+                    if el_rec and el_rec.get("ELEMENT_NAME"):
+                        st_name = str(el_rec["ELEMENT_NAME"])
+
+            segment = ArrowSegment(
+                id=str(sid),
+                stream_id=str(st_link) if st_link is not None else "",
+                stream_name=st_name,
+                start_port=p_start,
+                end_port=p_end,
+                points=pt_objs,
+                show_text=show_text,
+                text=st_name,
+                text_bounds=tb,
+                show_tilda=show_tilda,
+                tilda_pos=tilda_pos,
+            )
+            diagram.add_segment(segment)
+
+            # Crosspoint tracking
+            for port, is_in in ((p_start, False), (p_end, True)):
+                if port.crosspoint_id:
+                    cp = crosspoints_map.get(port.crosspoint_id)
+                    if cp is None:
+                        cp = Crosspoint(
+                            id=port.crosspoint_id,
+                            type=CrosspointType.ONE_IN if is_in else CrosspointType.ONE_OUT,
+                        )
+                        crosspoints_map[port.crosspoint_id] = cp
+                    if is_in:
+                        cp.in_segment_ids.append(segment.id)
+                    else:
+                        cp.out_segment_ids.append(segment.id)
+
+        for cp in crosspoints_map.values():
+            diagram.add_crosspoint(cp)
+
+        return diagram
+
+    @staticmethod
+    def _make_port(
+        border_rows: Sequence[dict[str, Any]],
+        pt_coord: Optional[Point] = None,
+        is_start: bool = True,
+    ) -> Port:
+        if not border_rows:
+            return Port(side=PortSide.RIGHT if is_start else PortSide.LEFT, connection_type=ConnectionType.BORDER)
+        b = border_rows[0]
+        bt = int(b.get("BORDER_TYPE", -1) if b.get("BORDER_TYPE") is not None else -1)
+        ft = int(b.get("FUNCTION_TYPE", -1) if b.get("FUNCTION_TYPE") is not None else -1)
+        fid = b.get("FUNCTION", -1)
+        cid = b.get("CROSSPOINT", -1)
+        tt = int(b.get("TUNNEL_SOFT", 0) if b.get("TUNNEL_SOFT") is not None else 0)
+
+        tunnel_map = {
+            0: TunnelType.NONE,
+            1: TunnelType.SOFT,
+            2: TunnelType.HARD,
+            3: TunnelType.SIMPLE_SOFT,
+        }
+        tunnel = tunnel_map.get(tt, TunnelType.NONE)
+
+        if fid != -1 and ft != -1:
+            return Port(
+                side=PortSide(ft),
+                connection_type=ConnectionType.FUNCTION,
+                activity_id=str(fid),
+                crosspoint_id=str(cid) if cid != -1 else None,
+                tunnel_type=tunnel,
+            )
+        elif bt == 0 or (ft == -1 and fid == -1 and bt != 2):
+            # Border connection
+            side = PortSide.LEFT if is_start else PortSide.RIGHT
+            if pt_coord is not None:
+                if pt_coord.x <= 50.0:
+                    side = PortSide.LEFT
+                elif pt_coord.x >= 750.0:
+                    side = PortSide.RIGHT
+                elif pt_coord.y <= 50.0:
+                    side = PortSide.TOP
+                elif pt_coord.y >= 500.0:
+                    side = PortSide.BOTTOM
+            return Port(
+                side=side,
+                connection_type=ConnectionType.BORDER,
+                crosspoint_id=str(cid) if cid != -1 else None,
+                tunnel_type=tunnel,
+            )
+        else:
+            return Port(
+                side=PortSide.RIGHT if is_start else PortSide.LEFT,
+                connection_type=ConnectionType.SPOT,
+                crosspoint_id=str(cid) if cid != -1 else None,
+                tunnel_type=tunnel,
+            )
+
+    @classmethod
+    def save_diagram(
+        cls,
+        diagram: Diagram,
+        archive: Optional[RSFArchive] = None,
+    ) -> RSFArchive:
+        """Serializes Diagram into an RSFArchive using modern Version 2+ schema."""
+        if archive is None:
+            archive = cls._create_blank_archive()
+
+        # Update metadata timestamps
+        now_ms = int(time.time() * 1000)
+        archive._metadata["CurrentTimeMillis"] = str(now_ms)
+        archive._metadata["CurrentDateTime"] = datetime.now().strftime("%a %b %d %H:%M:%S %Z %Y")
+
+        # Sequences
+        crosspoint_seq = int(archive._sequences.get("crosspoint_sequence", 1))
+        ordinate_seq = int(archive._sequences.get("ordinates__sequence", 1))
+
+        # Retrieve tables
+        elem_table = archive.get_table("data/elements.xml")
+        text_table = archive.get_table("data/Core/attribute_texts.xml")
+        rect_table = archive.get_table("data/IDEF0/attribute_rectangles.xml")
+        color_table = archive.get_table("data/IDEF0/attribute_colors.xml")
+        font_table = archive.get_table("data/IDEF0/attribute_fonts.xml")
+        sector_table = archive.get_table("data/IDEF0/attribute_sectors.xml")
+        border_table = archive.get_table("data/IDEF0/attribute_sector_borders.xml")
+        point_table = archive.get_table("data/IDEF0/attribute_sector_points.xml")
+        prop_table = archive.get_table("data/IDEF0/attribute_sector_properties.xml")
+        other_table = archive.get_table("data/Core/attribute_other_elements.xml")
+        hier_table = archive.get_table("data/Core/attribute_hierarchicals.xml")
+        pref_table = archive.get_table("data/IDEF0/attribute_model_preferences.xml")
+        vis_table = archive.get_table("data/IDEF0/attribute_visual_datas.xml")
+
+        # Clear existing dynamic diagram elements
+        if elem_table is not None:
+            elem_table.rows.clear()
+        if text_table is not None:
+            text_table.rows.clear()
+        if rect_table is not None:
+            rect_table.rows.clear()
+        if color_table is not None:
+            color_table.rows.clear()
+        if font_table is not None:
+            font_table.rows.clear()
+        if sector_table is not None:
+            sector_table.rows.clear()
+        if border_table is not None:
+            border_table.rows.clear()
+        if point_table is not None:
+            point_table.rows.clear()
+        if prop_table is not None:
+            prop_table.rows.clear()
+        if other_table is not None:
+            other_table.rows.clear()
+        if hier_table is not None:
+            hier_table.rows.clear()
+        if vis_table is not None:
+            vis_table.rows.clear()
+
+        # Base Diagram Function Element
+        diag_eid = int(diagram.id) if diagram.id.isdigit() else 3
+        if elem_table is not None:
+            elem_table.rows.append({
+                "ELEMENT_ID": diag_eid,
+                "ELEMENT_NAME": diagram.title,
+                "QUALIFIER_ID": Q_BASE_FUNCTIONS,
+                "CREATED_BRANCH_ID": ACTIVE_BRANCH_ID,
+                "REMOVED_BRANCH_ID": DELETED_BRANCH_MAX,
+            })
+
+        if hier_table is not None:
+            hier_table.rows.append({
+                "ATTRIBUTE_ID": ATTR_HIERARCHICAL,
+                "ELEMENT_ID": diag_eid,
+                "ICON_ID": -1,
+                "PARENT_ELEMENT_ID": 0,
+                "PREVIOUS_ELEMENT_ID": 0,
+                "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+            })
+
+        # Preferences
+        if pref_table is not None:
+            pref_table.rows.clear()
+            pref_table.rows.append({
+                "ATTRIBUTE_ID": ATTR_PROJECT_PREFERENCES,
+                "CHANGE_DATE": None,
+                "CREATE_DATE": None,
+                "DEFINITION": diagram.title,
+                "DIAGRAM_SIZE": None,
+                "ELEMENT_ID": diag_eid,
+                "MODEL_LETTER": "A",
+                "PROJECT_AUTOR": "SlopRamus",
+                "PROJECT_NAME": diagram.title,
+                "TERM_ATTRIBUTE": None,
+                "USED_AT": None,
+                "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+            })
+
+        # 1. Activities
+        prev_act_eid = -1
+        for act in diagram.activities:
+            eid = int(act.id) if act.id.isdigit() else uuid.uuid4().int & 0x7FFFFFFF
+            if elem_table is not None:
+                elem_table.rows.append({
+                    "ELEMENT_ID": eid,
+                    "ELEMENT_NAME": act.name,
+                    "QUALIFIER_ID": Q_USER_MODEL_DEFAULT,
+                    "CREATED_BRANCH_ID": ACTIVE_BRANCH_ID,
+                    "REMOVED_BRANCH_ID": DELETED_BRANCH_MAX,
+                })
+            if hier_table is not None:
+                hier_table.rows.append({
+                    "ATTRIBUTE_ID": ATTR_HIERARCHICAL,
+                    "ELEMENT_ID": eid,
+                    "ICON_ID": -1,
+                    "PARENT_ELEMENT_ID": diag_eid,
+                    "PREVIOUS_ELEMENT_ID": prev_act_eid,
+                    "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                })
+                prev_act_eid = eid
+            if text_table is not None:
+                text_table.rows.append({
+                    "ATTRIBUTE_ID": ATTR_ACTIVITY_NAME_DEFAULT,
+                    "ELEMENT_ID": eid,
+                    "VALUE": act.name,
+                    "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                })
+            if rect_table is not None:
+                rect_table.rows.append({
+                    "ATTRIBUTE_ID": ATTR_BOUNDS,
+                    "ELEMENT_ID": eid,
+                    "HEIGHT": act.bounds.height,
+                    "WIDTH": act.bounds.width,
+                    "X": act.bounds.x,
+                    "Y": act.bounds.y,
+                    "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                })
+            if color_table is not None:
+                color_table.rows.append({
+                    "ATTRIBUTE_ID": ATTR_COLOR_BACKGROUND,
+                    "COLOR": color_hex_to_int32(act.background_color),
+                    "ELEMENT_ID": eid,
+                    "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                })
+                color_table.rows.append({
+                    "ATTRIBUTE_ID": ATTR_COLOR_FOREGROUND,
+                    "COLOR": color_hex_to_int32(act.foreground_color),
+                    "ELEMENT_ID": eid,
+                    "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                })
+            if font_table is not None:
+                font_table.rows.append({
+                    "ATTRIBUTE_ID": ATTR_FONT,
+                    "ELEMENT_ID": eid,
+                    "NAME": "Dialog",
+                    "SIZE": 10,
+                    "STYLE": 0,
+                    "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                })
+
+        # 2. Streams
+        stream_id_map: dict[str, int] = {}
+        for st in diagram.streams:
+            sid = int(st.id) if st.id.isdigit() else (st.legacy_id or (uuid.uuid4().int & 0x7FFFFFFF))
+            stream_id_map[st.id] = sid
+            if elem_table is not None:
+                elem_table.rows.append({
+                    "ELEMENT_ID": sid,
+                    "ELEMENT_NAME": st.name,
+                    "QUALIFIER_ID": Q_STREAMS,
+                    "CREATED_BRANCH_ID": ACTIVE_BRANCH_ID,
+                    "REMOVED_BRANCH_ID": DELETED_BRANCH_MAX,
+                })
+            if text_table is not None:
+                text_table.rows.append({
+                    "ATTRIBUTE_ID": ATTR_STREAM_NAME,
+                    "ELEMENT_ID": sid,
+                    "VALUE": st.name,
+                    "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                })
+
+        # 3. Segments
+        for seg in diagram.segments:
+            sid = int(seg.id) if seg.id.isdigit() else uuid.uuid4().int & 0x7FFFFFFF
+            if elem_table is not None:
+                elem_table.rows.append({
+                    "ELEMENT_ID": sid,
+                    "ELEMENT_NAME": seg.stream_name,
+                    "QUALIFIER_ID": Q_SECTORS,
+                    "CREATED_BRANCH_ID": ACTIVE_BRANCH_ID,
+                    "REMOVED_BRANCH_ID": DELETED_BRANCH_MAX,
+                })
+            if sector_table is not None:
+                sector_table.rows.append({
+                    "ALTERNATIVE_TEXT": seg.stream_name,
+                    "ATTRIBUTE_ID": ATTR_SECTOR_ATTRIBUTE,
+                    "CREATE_POS": 0.0,
+                    "CREATE_STATE": -1,
+                    "ELEMENT_ID": sid,
+                    "SHOW_TEXT": 1 if seg.show_text else 0,
+                    "TEXT_ALIGMENT": 0,
+                    "VISUAL_ATTRIBUTES": b"",
+                    "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                })
+            if other_table is not None:
+                other_table.rows.append({
+                    "ATTRIBUTE_ID": ATTR_FUNCTION_SECTOR,
+                    "ELEMENT_ID": sid,
+                    "OTHER_ELEMENT": diag_eid,
+                    "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                })
+                st_eid = stream_id_map.get(seg.stream_id)
+                if st_eid:
+                    other_table.rows.append({
+                        "ATTRIBUTE_ID": ATTR_SECTOR_STREAM,
+                        "ELEMENT_ID": sid,
+                        "OTHER_ELEMENT": st_eid,
+                        "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                    })
+
+            # Borders
+            for port, attr_id in ((seg.start_port, ATTR_SECTOR_BORDER_START), (seg.end_port, ATTR_SECTOR_BORDER_END)):
+                bt = -1
+                ft = -1
+                fid = -1
+                if port.connection_type == ConnectionType.FUNCTION:
+                    bt = -1
+                    ft = port.side.value
+                    fid = int(port.activity_id) if port.activity_id and port.activity_id.isdigit() else -1
+                elif port.connection_type == ConnectionType.BORDER:
+                    bt = 0
+                elif port.connection_type == ConnectionType.SPOT:
+                    bt = 2
+
+                cid = int(port.crosspoint_id) if port.crosspoint_id and port.crosspoint_id.isdigit() else crosspoint_seq
+                crosspoint_seq = max(crosspoint_seq + 1, cid + 1)
+
+                if border_table is not None:
+                    border_table.rows.append({
+                        "ATTRIBUTE_ID": attr_id,
+                        "BORDER_TYPE": bt,
+                        "CROSSPOINT": cid,
+                        "ELEMENT_ID": sid,
+                        "FUNCTION": fid,
+                        "FUNCTION_TYPE": ft,
+                        "TUNNEL_SOFT": port.tunnel_type.value,
+                        "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                    })
+
+            # Points (Version 2+)
+            if point_table is not None:
+                for pos_idx, pt in enumerate(seg.points):
+                    pt_type = -1
+                    if pos_idx == 0:
+                        pt_type = 0 if seg.start_port.connection_type == ConnectionType.BORDER else 1
+                    elif pos_idx == len(seg.points) - 1:
+                        pt_type = 0 if seg.end_port.connection_type == ConnectionType.BORDER else 1
+
+                    point_table.rows.append({
+                        "ATTRIBUTE_ID": ATTR_SECTOR_POINTS,
+                        "ELEMENT_ID": sid,
+                        "POINT_TYPE": pt_type,
+                        "POSITION": pos_idx,
+                        "X_ORDINATE_ID": ordinate_seq,
+                        "X_POSITION": pt.x,
+                        "Y_ORDINATE_ID": ordinate_seq + 1,
+                        "Y_POSITION": pt.y,
+                        "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                    })
+                    ordinate_seq += 2
+
+            # Properties (Version 2+)
+            if prop_table is not None:
+                tb = seg.text_bounds
+                prop_table.rows.append({
+                    "ATTRIBUTE_ID": ATTR_SECTOR_PROPERTIES,
+                    "ELEMENT_ID": sid,
+                    "SHOW_TEXT": 1 if seg.show_text else 0,
+                    "SHOW_TILDA": 1 if seg.show_tilda else 0,
+                    "TEXT_HIEGHT": tb.height if tb else 0.0,
+                    "TEXT_WIDTH": tb.width if tb else 0.0,
+                    "TEXT_X": tb.x if tb else 0.0,
+                    "TEXT_Y": tb.y if tb else 0.0,
+                    "TILDA_POS": seg.tilda_pos,
+                    "TRANSPARENT": 0,
+                    "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                })
+
+        # Visual data header for compatibility
+        if vis_table is not None:
+            vis_table.rows.append({
+                "ATTRIBUTE_ID": ATTR_VISUAL_DATA,
+                "DATA": struct.pack("<ii", 2, 0),
+                "ELEMENT_ID": diag_eid,
+                "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+            })
+
+        # Save updated sequence counters
+        archive._sequences["crosspoint_sequence"] = str(crosspoint_seq)
+        archive._sequences["ordinates__sequence"] = str(ordinate_seq)
+
+        return archive
+
+    @classmethod
+    def _create_blank_archive(cls) -> RSFArchive:
+        """Constructs an empty RSF archive with canonical schema tables and metadata."""
+        archive = RSFArchive()
+        archive._metadata = {
+            "ApplicationName": APPLICATION_NAME,
+            "ApplicationVersion": APPLICATION_VERSION,
+            "FileOpenMinimumVersion": FILE_OPEN_MIN_VERSION,
+            "PluginCount": str(len(CANONICAL_PLUGINS)),
+        }
+        for i, p in enumerate(CANONICAL_PLUGINS):
+            archive._metadata[f"Plugin_{i}"] = p
+
+        archive._sequences = {
+            "ordinates__sequence": "1",
+            "crosspoint_sequence": "1",
+        }
+
+        def mk_tbl(name: str, fields: list[tuple[str, str]]) -> RSFTable:
+            rf = [RSFField(id=i, name=f[0], type=f[1]) for i, f in enumerate(fields)]
+            return RSFTable(name=name, fields=rf, rows=[])
+
+        archive.set_table("data/elements.xml", mk_tbl("elements", [
+            ("ELEMENT_ID", "BIGINT"), ("ELEMENT_NAME", "CLOB"), ("QUALIFIER_ID", "BIGINT"),
+            ("CREATED_BRANCH_ID", "BIGINT"), ("REMOVED_BRANCH_ID", "BIGINT"),
+        ]))
+        archive.set_table("data/Core/attribute_texts.xml", mk_tbl("attribute_texts", [
+            ("ATTRIBUTE_ID", "BIGINT"), ("ELEMENT_ID", "BIGINT"), ("VALUE", "CLOB"), ("VALUE_BRANCH_ID", "BIGINT"),
+        ]))
+        archive.set_table("data/IDEF0/attribute_rectangles.xml", mk_tbl("attribute_rectangles", [
+            ("ATTRIBUTE_ID", "BIGINT"), ("ELEMENT_ID", "BIGINT"), ("HEIGHT", "DOUBLE"), ("WIDTH", "DOUBLE"),
+            ("X", "DOUBLE"), ("Y", "DOUBLE"), ("VALUE_BRANCH_ID", "BIGINT"),
+        ]))
+        archive.set_table("data/IDEF0/attribute_colors.xml", mk_tbl("attribute_colors", [
+            ("ATTRIBUTE_ID", "BIGINT"), ("COLOR", "INTEGER"), ("ELEMENT_ID", "BIGINT"), ("VALUE_BRANCH_ID", "BIGINT"),
+        ]))
+        archive.set_table("data/IDEF0/attribute_fonts.xml", mk_tbl("attribute_fonts", [
+            ("ATTRIBUTE_ID", "BIGINT"), ("ELEMENT_ID", "BIGINT"), ("NAME", "CLOB"), ("SIZE", "INTEGER"),
+            ("STYLE", "INTEGER"), ("VALUE_BRANCH_ID", "BIGINT"),
+        ]))
+        archive.set_table("data/IDEF0/attribute_sectors.xml", mk_tbl("attribute_sectors", [
+            ("ALTERNATIVE_TEXT", "CLOB"), ("ATTRIBUTE_ID", "BIGINT"), ("CREATE_POS", "DOUBLE"),
+            ("CREATE_STATE", "INTEGER"), ("ELEMENT_ID", "BIGINT"), ("SHOW_TEXT", "INTEGER"),
+            ("TEXT_ALIGMENT", "INTEGER"), ("VISUAL_ATTRIBUTES", "VARBINARY"), ("VALUE_BRANCH_ID", "BIGINT"),
+        ]))
+        archive.set_table("data/IDEF0/attribute_sector_borders.xml", mk_tbl("attribute_sector_borders", [
+            ("ATTRIBUTE_ID", "BIGINT"), ("BORDER_TYPE", "INTEGER"), ("CROSSPOINT", "BIGINT"),
+            ("ELEMENT_ID", "BIGINT"), ("FUNCTION", "BIGINT"), ("FUNCTION_TYPE", "INTEGER"),
+            ("TUNNEL_SOFT", "INTEGER"), ("VALUE_BRANCH_ID", "BIGINT"),
+        ]))
+        archive.set_table("data/IDEF0/attribute_sector_points.xml", mk_tbl("attribute_sector_points", [
+            ("ATTRIBUTE_ID", "BIGINT"), ("ELEMENT_ID", "BIGINT"), ("POINT_TYPE", "INTEGER"),
+            ("POSITION", "INTEGER"), ("X_ORDINATE_ID", "BIGINT"), ("X_POSITION", "DOUBLE"),
+            ("Y_ORDINATE_ID", "BIGINT"), ("Y_POSITION", "DOUBLE"), ("VALUE_BRANCH_ID", "BIGINT"),
+        ]))
+        archive.set_table("data/IDEF0/attribute_sector_properties.xml", mk_tbl("attribute_sector_properties", [
+            ("ATTRIBUTE_ID", "BIGINT"), ("ELEMENT_ID", "BIGINT"), ("SHOW_TEXT", "INTEGER"),
+            ("SHOW_TILDA", "INTEGER"), ("TEXT_HIEGHT", "DOUBLE"), ("TEXT_WIDTH", "DOUBLE"),
+            ("TEXT_X", "DOUBLE"), ("TEXT_Y", "DOUBLE"), ("TILDA_POS", "DOUBLE"),
+            ("TRANSPARENT", "INTEGER"), ("VALUE_BRANCH_ID", "BIGINT"),
+        ]))
+        archive.set_table("data/Core/attribute_other_elements.xml", mk_tbl("attribute_other_elements", [
+            ("ATTRIBUTE_ID", "BIGINT"), ("ELEMENT_ID", "BIGINT"), ("OTHER_ELEMENT", "BIGINT"), ("VALUE_BRANCH_ID", "BIGINT"),
+        ]))
+        archive.set_table("data/Core/attribute_hierarchicals.xml", mk_tbl("attribute_hierarchicals", [
+            ("ATTRIBUTE_ID", "BIGINT"), ("ELEMENT_ID", "BIGINT"), ("ICON_ID", "BIGINT"),
+            ("PARENT_ELEMENT_ID", "BIGINT"), ("PREVIOUS_ELEMENT_ID", "BIGINT"), ("VALUE_BRANCH_ID", "BIGINT"),
+        ]))
+        archive.set_table("data/IDEF0/attribute_model_preferences.xml", mk_tbl("attribute_model_preferences", [
+            ("ATTRIBUTE_ID", "BIGINT"), ("CHANGE_DATE", "TIMESTAMP"), ("CREATE_DATE", "TIMESTAMP"),
+            ("DEFINITION", "CLOB"), ("DIAGRAM_SIZE", "CLOB"), ("ELEMENT_ID", "BIGINT"),
+            ("MODEL_LETTER", "CLOB"), ("PROJECT_AUTOR", "CLOB"), ("PROJECT_NAME", "CLOB"),
+            ("TERM_ATTRIBUTE", "BIGINT"), ("USED_AT", "CLOB"), ("VALUE_BRANCH_ID", "BIGINT"),
+        ]))
+        archive.set_table("data/IDEF0/attribute_visual_datas.xml", mk_tbl("attribute_visual_datas", [
+            ("ATTRIBUTE_ID", "BIGINT"), ("DATA", "VARBINARY"), ("ELEMENT_ID", "BIGINT"), ("VALUE_BRANCH_ID", "BIGINT"),
+        ]))
+
+        return archive
+
+
+# ---------------------------------------------------------------------------
+# Public API Endpoints
+# ---------------------------------------------------------------------------
+
+def open_rsf(file_or_path: Union[str, Path, BinaryIO, bytes]) -> RSFArchive:
+    """Open an .rsf archive for reading or modification."""
+    if isinstance(file_or_path, (str, Path)):
+        return RSFArchive.from_file(file_or_path)
+    elif isinstance(file_or_path, (bytes, bytearray)):
+        return RSFArchive.from_bytes(bytes(file_or_path))
+    elif hasattr(file_or_path, "read"):
+        return RSFArchive.from_bytes(file_or_path.read())
+    raise TypeError(f"Unsupported file_or_path type: {type(file_or_path).__name__}")
+
+
+def load_rsf(
+    file_or_path: Union[str, Path, BinaryIO, bytes],
+    diagram_id: Optional[str] = None,
+) -> Diagram:
+    """Load an IDEF0 Diagram from a Ramus .rsf archive."""
+    archive = open_rsf(file_or_path)
+    return RSFMetamodelMapper.load_diagram(archive, diagram_id)
+
+
+def save_rsf(
+    diagram: Diagram,
+    file_or_path: Union[str, Path, BinaryIO],
+    original_archive: Optional[RSFArchive] = None,
+) -> None:
+    """Save an IDEF0 Diagram to a Ramus .rsf ZIP archive."""
+    archive = RSFMetamodelMapper.save_diagram(diagram, original_archive)
+    if isinstance(file_or_path, (str, Path)):
+        archive.save(file_or_path)
+    elif hasattr(file_or_path, "write"):
+        file_or_path.write(archive.to_bytes())
+    else:
+        raise TypeError(f"Unsupported destination type: {type(file_or_path).__name__}")

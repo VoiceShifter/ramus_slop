@@ -1,0 +1,414 @@
+"""Hierarchical decomposition and 30px boundary arrow stub generator for IDEF0 diagrams.
+
+Conforms strictly to FIPS PUB 183, ГОСТ Р 50.1.028-2001, and legacy Ramus
+SectorRefactor.java / MovingArea.java specifications.
+Zero GUI dependencies. Pure Python 3.12+ standard library.
+"""
+
+from __future__ import annotations
+
+from typing import Optional
+import uuid
+
+from slop_ramus.core.enums import (
+    ConnectionType,
+    CrosspointType,
+    PortSide,
+    TunnelType,
+)
+from slop_ramus.core.geometry import FRectangle, Point
+from slop_ramus.core.metamodel import (
+    ActivityBox,
+    ArrowSegment,
+    Crosspoint,
+    Diagram,
+    Port,
+)
+
+# Core layout constants matching legacy Ramus
+PART_SECTOR_LENGTH: float = 30.0  # Length of boundary arrow stub in pixels
+PART_SPACE: float = 7.0  # Margin from diagram boundary to stub endpoint
+DEFAULT_DIAGRAM_WIDTH: float = 800.0
+DEFAULT_DIAGRAM_HEIGHT: float = 555.0
+
+
+def calculate_proportional_position(
+    port_coord: float,
+    box_coord: float,
+    box_dimension: float,
+    diagram_dimension: float,
+    min_ratio: float = 0.1,
+    max_ratio: float = 0.9,
+) -> float:
+    """Computes proportional edge coordinate on child diagram from parent box port.
+
+    Args:
+        port_coord: Absolute coordinate of port on parent diagram (px or py).
+        box_coord: Origin coordinate of parent box (bx or by).
+        box_dimension: Span of parent box face (bw or bh).
+        diagram_dimension: Total width or height of child diagram (W or H).
+        min_ratio: Minimum ratio clamp (default 0.1).
+        max_ratio: Maximum ratio clamp (default 0.9).
+
+    Returns:
+        Projected coordinate on child diagram edge.
+    """
+    if box_dimension <= 0.0:
+        ratio = 0.5
+    else:
+        ratio = (port_coord - box_coord) / box_dimension
+        ratio = max(min_ratio, min(max_ratio, ratio))
+    return ratio * diagram_dimension
+
+
+def generate_boundary_stub(
+    stream_id: str,
+    stream_name: str,
+    side: PortSide,
+    is_incoming: bool,
+    pos: float,
+    diagram_width: float = DEFAULT_DIAGRAM_WIDTH,
+    diagram_height: float = DEFAULT_DIAGRAM_HEIGHT,
+    stub_id: Optional[str] = None,
+    crosspoint_id: Optional[str] = None,
+    color: str = "#000000",
+    stroke_style: int = 0,
+) -> tuple[ArrowSegment, Crosspoint]:
+    """Generates a 2-point 30px boundary arrow stub and its inner crosspoint.
+
+    Coordinate mappings:
+    - Input (LEFT, incoming):  (7, pos) -> (37, pos), points right (+X) into diagram
+    - Control (TOP, incoming): (pos, 7) -> (pos, 37), points down (+Y) into diagram
+    - Mechanism (BOTTOM, incoming): (pos, H - 7) -> (pos, H - 37), points UP (-Y) into diagram
+    - Output (RIGHT, outgoing): (W - 37, pos) -> (W - 7, pos), points right (+X) towards border
+    """
+    if stub_id is None:
+        stub_id = f"stub_{uuid.uuid4().hex[:8]}"
+    if crosspoint_id is None:
+        crosspoint_id = f"cp_{stub_id}"
+
+    w = diagram_width
+    h = diagram_height
+
+    if is_incoming:
+        # Arrow enters child diagram from boundary
+        start_port = Port(side=side, connection_type=ConnectionType.BORDER)
+        end_port = Port(
+            side=side,
+            connection_type=ConnectionType.SPOT,
+            crosspoint_id=crosspoint_id,
+        )
+        crosspoint = Crosspoint(
+            id=crosspoint_id,
+            type=CrosspointType.ONE_IN,
+            is_dlevel=True,
+            in_segment_ids=[stub_id],
+            out_segment_ids=[],
+        )
+
+        match side:
+            case PortSide.LEFT:
+                # Enters left border, points right into diagram
+                p_start = Point(x=PART_SPACE, y=pos)
+                p_end = Point(x=PART_SPACE + PART_SECTOR_LENGTH, y=pos)
+                text_rect = FRectangle(
+                    x=PART_SPACE + 2.0, y=pos - 16.0, width=60.0, height=14.0
+                )
+            case PortSide.TOP:
+                # Enters top border, points down into diagram
+                p_start = Point(x=pos, y=PART_SPACE)
+                p_end = Point(x=pos, y=PART_SPACE + PART_SECTOR_LENGTH)
+                text_rect = FRectangle(
+                    x=pos + 5.0, y=PART_SPACE + 2.0, width=60.0, height=14.0
+                )
+            case PortSide.BOTTOM:
+                # Enters bottom border, points UP into diagram
+                p_start = Point(x=pos, y=h - PART_SPACE)
+                p_end = Point(x=pos, y=h - PART_SPACE - PART_SECTOR_LENGTH)
+                text_rect = FRectangle(
+                    x=pos + 5.0,
+                    y=h - PART_SPACE - 20.0,
+                    width=60.0,
+                    height=14.0,
+                )
+            case PortSide.RIGHT:
+                # Reverse input entering right border, points left into diagram
+                p_start = Point(x=w - PART_SPACE, y=pos)
+                p_end = Point(x=w - PART_SPACE - PART_SECTOR_LENGTH, y=pos)
+                text_rect = FRectangle(
+                    x=w - PART_SPACE - 65.0,
+                    y=pos - 16.0,
+                    width=60.0,
+                    height=14.0,
+                )
+
+    else:
+        # Arrow exits child diagram towards boundary
+        start_port = Port(
+            side=side,
+            connection_type=ConnectionType.SPOT,
+            crosspoint_id=crosspoint_id,
+        )
+        end_port = Port(side=side, connection_type=ConnectionType.BORDER)
+        crosspoint = Crosspoint(
+            id=crosspoint_id,
+            type=CrosspointType.ONE_OUT,
+            is_dlevel=True,
+            in_segment_ids=[],
+            out_segment_ids=[stub_id],
+        )
+
+        match side:
+            case PortSide.RIGHT:
+                # Starts inside, points right towards right border
+                p_start = Point(x=w - PART_SPACE - PART_SECTOR_LENGTH, y=pos)
+                p_end = Point(x=w - PART_SPACE, y=pos)
+                text_rect = FRectangle(
+                    x=w - PART_SPACE - 70.0,
+                    y=pos - 16.0,
+                    width=60.0,
+                    height=14.0,
+                )
+            case PortSide.LEFT:
+                # Feedback exit towards left border
+                p_start = Point(x=PART_SPACE + PART_SECTOR_LENGTH, y=pos)
+                p_end = Point(x=PART_SPACE, y=pos)
+                text_rect = FRectangle(
+                    x=PART_SPACE + 2.0, y=pos - 16.0, width=60.0, height=14.0
+                )
+            case PortSide.TOP:
+                # Feedback exit towards top border
+                p_start = Point(x=pos, y=PART_SPACE + PART_SECTOR_LENGTH)
+                p_end = Point(x=pos, y=PART_SPACE)
+                text_rect = FRectangle(
+                    x=pos + 5.0, y=PART_SPACE + 2.0, width=60.0, height=14.0
+                )
+            case PortSide.BOTTOM:
+                # Call arrow exit towards bottom border
+                p_start = Point(x=pos, y=h - PART_SPACE - PART_SECTOR_LENGTH)
+                p_end = Point(x=pos, y=h - PART_SPACE)
+                text_rect = FRectangle(
+                    x=pos + 5.0,
+                    y=h - PART_SPACE - 20.0,
+                    width=60.0,
+                    height=14.0,
+                )
+
+    stub = ArrowSegment(
+        id=stub_id,
+        stream_id=stream_id,
+        stream_name=stream_name,
+        start_port=start_port,
+        end_port=end_port,
+        points=[p_start, p_end],
+        show_text=True,
+        text=stream_name,
+        text_bounds=text_rect,
+        show_tilda=False,
+        tilda_pos=0.5,
+        stroke_style=stroke_style,
+        color=color,
+    )
+    return stub, crosspoint
+
+
+def derive_child_node_index(parent_node_index: str, activity_node_number: str) -> str:
+    """Derives standard IDEF0 child diagram node index.
+
+    Conforms strictly to FIPS PUB 183 (§3.2.1, §3.2.2) and ГОСТ Р 50.1.028-2001 (п. 4.2.1).
+
+    Rules:
+    - Context diagram A-0 decomposing box 0 (or A0) -> "A0"
+    - Diagram A0 decomposing box 1 (or A1) -> "A1" (never "A01")
+    - Diagram A1 decomposing box 2 (or A12) -> "A12"
+    - Diagram A12 decomposing box 1 (or A121) -> "A121"
+    """
+    p_norm = parent_node_index.strip().upper()
+    act_norm = activity_node_number.strip().upper()
+
+    # Rule 1: Root context diagram (A-0 or A0) decomposing root box (0 or A0 or empty)
+    if p_norm in ("A-0", "A0") and act_norm in ("0", "A0", ""):
+        return "A0"
+
+    # Rule 2: Diagram A0 decomposing boxes (1, 2, 3... or A1, A2...)
+    # In standard IDEF0, diagram A0 boxes decompose into A1, A2, A3... (NOT A01, A02)
+    if p_norm == "A0":
+        clean = act_norm.removeprefix("A0").removeprefix("A").lstrip("0")
+        if not clean:
+            clean = act_norm.removeprefix("A") or "1"
+        return f"A{clean}"
+
+    # Rule 3: Activity number already has full hierarchical prefix matching parent
+    if act_norm.startswith(p_norm):
+        return act_norm
+
+    # Rule 4: Context diagram A-0 decomposing non-zero box (fallback)
+    if p_norm == "A-0":
+        clean = act_norm.removeprefix("A") or "0"
+        return f"A{clean}"
+
+    # Rule 5: Activity number already has 'A' prefix (e.g. "A12" on diagram A1)
+    if act_norm.startswith("A"):
+        return act_norm
+
+    # Rule 6: Standard hierarchical concatenation (e.g. parent "A1" + box "2" -> "A12")
+    if p_norm.startswith("A"):
+        return f"{p_norm}{act_norm}"
+
+    return f"A{act_norm}"
+
+
+def decompose_activity(
+    parent_diagram: Diagram,
+    activity_id: str,
+    child_diagram_id: Optional[str] = None,
+    child_title: Optional[str] = None,
+    child_width: float = DEFAULT_DIAGRAM_WIDTH,
+    child_height: float = DEFAULT_DIAGRAM_HEIGHT,
+) -> Diagram:
+    """Decomposes an activity box into a child diagram with 30px boundary arrow stubs.
+
+    Args:
+        parent_diagram: Diagram containing the activity box to decompose.
+        activity_id: ID of the activity box to decompose.
+        child_diagram_id: Optional ID for the new child diagram.
+        child_title: Optional title for the child diagram (defaults to box name).
+        child_width: Canvas width of child diagram (default 800.0).
+        child_height: Canvas height of child diagram (default 555.0).
+
+    Returns:
+        New child Diagram populated with 30px boundary arrow stubs and crosspoints.
+
+    Raises:
+        KeyError: If activity_id does not exist in parent_diagram.
+    """
+    parent_box: Optional[ActivityBox] = None
+    for box in parent_diagram.activities:
+        if box.id == activity_id:
+            parent_box = box
+            break
+
+    if parent_box is None:
+        raise KeyError(
+            f"Activity box with ID '{activity_id}' not found in diagram '{parent_diagram.id}'."
+        )
+
+    diag_id = child_diagram_id or f"diag_{activity_id}"
+    title = child_title or parent_box.name
+    node_idx = derive_child_node_index(
+        parent_diagram.node_index, parent_box.node_number
+    )
+
+    # Establish bidirectional link
+    parent_box.decomposition_id = diag_id
+
+    child_diagram = Diagram(
+        id=diag_id,
+        title=title,
+        node_index=node_idx,
+        parent_activity_id=activity_id,
+        width=child_width,
+        height=child_height,
+        activities=[],
+        segments=[],
+        crosspoints=[],
+        streams=list(parent_diagram.streams),
+    )
+
+    box_b = parent_box.bounds
+
+    # Scan parent diagram segments for connected arrows
+    for seg in parent_diagram.segments:
+        # Check incoming arrow to parent box (Input, Control, Mechanism)
+        if seg.end_port.activity_id == activity_id:
+            # Suppress tunneled arrows
+            if seg.end_port.tunnel_type in (
+                TunnelType.SOFT,
+                TunnelType.HARD,
+                TunnelType.SIMPLE_SOFT,
+            ):
+                continue
+
+            side = seg.end_port.side
+            if seg.points:
+                px = seg.points[-1].x
+                py = seg.points[-1].y
+            else:
+                px = box_b.x + box_b.width / 2.0
+                py = box_b.y + box_b.height / 2.0
+
+            if side in (PortSide.LEFT, PortSide.RIGHT):
+                pos = calculate_proportional_position(
+                    py, box_b.y, box_b.height, child_height
+                )
+            else:
+                pos = calculate_proportional_position(
+                    px, box_b.x, box_b.width, child_width
+                )
+
+            stub_id = f"{seg.id}_stub_in"
+            cp_id = f"cp_{stub_id}"
+            stub, cp = generate_boundary_stub(
+                stream_id=seg.stream_id,
+                stream_name=seg.stream_name,
+                side=side,
+                is_incoming=True,
+                pos=pos,
+                diagram_width=child_width,
+                diagram_height=child_height,
+                stub_id=stub_id,
+                crosspoint_id=cp_id,
+                color=seg.color,
+                stroke_style=seg.stroke_style,
+            )
+            stub.text = seg.text if seg.text else seg.stream_name
+            child_diagram.segments.append(stub)
+            child_diagram.crosspoints.append(cp)
+
+        # Check outgoing arrow from parent box (Output, Call)
+        if seg.start_port.activity_id == activity_id:
+            # Suppress tunneled arrows
+            if seg.start_port.tunnel_type in (
+                TunnelType.SOFT,
+                TunnelType.HARD,
+                TunnelType.SIMPLE_SOFT,
+            ):
+                continue
+
+            side = seg.start_port.side
+            if seg.points:
+                px = seg.points[0].x
+                py = seg.points[0].y
+            else:
+                px = box_b.x + box_b.width / 2.0
+                py = box_b.y + box_b.height / 2.0
+
+            if side in (PortSide.LEFT, PortSide.RIGHT):
+                pos = calculate_proportional_position(
+                    py, box_b.y, box_b.height, child_height
+                )
+            else:
+                pos = calculate_proportional_position(
+                    px, box_b.x, box_b.width, child_width
+                )
+
+            stub_id = f"{seg.id}_stub_out"
+            cp_id = f"cp_{stub_id}"
+            stub, cp = generate_boundary_stub(
+                stream_id=seg.stream_id,
+                stream_name=seg.stream_name,
+                side=side,
+                is_incoming=False,
+                pos=pos,
+                diagram_width=child_width,
+                diagram_height=child_height,
+                stub_id=stub_id,
+                crosspoint_id=cp_id,
+                color=seg.color,
+                stroke_style=seg.stroke_style,
+            )
+            stub.text = seg.text if seg.text else seg.stream_name
+            child_diagram.segments.append(stub)
+            child_diagram.crosspoints.append(cp)
+
+    return child_diagram
