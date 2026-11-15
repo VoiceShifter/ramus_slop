@@ -26,6 +26,7 @@ from slop_ramus.core.enums import ConnectionType, PortSide
 from slop_ramus.core.geometry import FRectangle, Point
 from slop_ramus.core.metamodel import ActivityBox, ArrowSegment, Port
 from slop_ramus.core.router import (
+    BORDER_MARGIN,
     DEFAULT_DIAGRAM_HEIGHT,
     DEFAULT_DIAGRAM_WIDTH,
     FEEDBACK_CLEARANCE,
@@ -132,6 +133,30 @@ class TestGeometricPrimitivesAndPruning:
         assert_is_manhattan(manhattan)
         assert manhattan == [Point(0.0, 0.0), Point(10.0, 0.0), Point(10.0, 10.0)]
 
+    def test_prune_collinear_zero_distance_duplicate_points(self) -> None:
+        """Verifies that consecutive identical points [P, P] are collapsed to [P]."""
+        p_ident = Point(42.0, 42.0)
+        # 2 identical points must deduplicate to 1 point
+        pruned_two = prune_collinear_points([p_ident, p_ident])
+        assert len(pruned_two) == 1
+        assert pruned_two[0] == p_ident
+
+        # 3 identical points must deduplicate to 1 point
+        pruned_three = prune_collinear_points([p_ident, p_ident, p_ident])
+        assert len(pruned_three) == 1
+        assert pruned_three[0] == p_ident
+
+        # Alternating duplicates with distinct segments
+        pts = [
+            Point(0.0, 0.0),
+            Point(0.0, 0.0),
+            Point(50.0, 0.0),
+            Point(50.0, 0.0),
+        ]
+        pruned_pairs = prune_collinear_points(pts)
+        assert len(pruned_pairs) == 2
+        assert pruned_pairs == [Point(0.0, 0.0), Point(50.0, 0.0)]
+
 
 class TestCollinearStraightLineRoutes:
     """Tests for straight line routes (PointBuilder lines 155-162)."""
@@ -170,6 +195,31 @@ class TestCollinearStraightLineRoutes:
         assert len(route) == 2
         assert route[0] == p1
         assert route[1] == p2
+
+    def test_route_arrow_border_unpositioned_no_consecutive_duplicates(self) -> None:
+        """Verifies that routing zero-distance / unpositioned border ports produces no consecutive identical points."""
+        # Explicit identical start and end points
+        port_start = Port(side=PortSide.RIGHT, connection_type=ConnectionType.SPOT)
+        port_end = Port(side=PortSide.LEFT, connection_type=ConnectionType.SPOT)
+        pt_coincident = Point(100.0, 100.0)
+
+        route = route_arrow(
+            port_start,
+            port_end,
+            start_point=pt_coincident,
+            end_point=pt_coincident,
+        )
+        assert len(route) == 1
+        assert route[0] == pt_coincident
+
+        # Unpositioned BORDER ports on the same canvas edge
+        port_b1 = Port(side=PortSide.RIGHT, connection_type=ConnectionType.BORDER)
+        port_b2 = Port(side=PortSide.RIGHT, connection_type=ConnectionType.BORDER)
+        route_border = route_arrow(port_b1, port_b2)
+        assert len(route_border) == 1
+        assert route_border[0] == Point(
+            DEFAULT_DIAGRAM_WIDTH - BORDER_MARGIN, DEFAULT_DIAGRAM_HEIGHT / 2.0
+        )
 
 
 class TestCrosspointToCrosspointRoutes:
@@ -404,6 +454,121 @@ class TestFunctionToFunctionRoutes:
 
         # Loop must route below obstacle bottom (230.0 + 20.0 = 250.0)
         assert route[2].y >= 250.0 - 1e-4
+
+    def test_route_ff_feedback_loop_obstacle_left_clearance(self) -> None:
+        """Verifies that a 6-point feedback loop clears an obstacle located to the left of Box B by >= 20px."""
+        box_a = ActivityBox(
+            id="a2",
+            node_number="2",
+            name="Downstream",
+            bounds=FRectangle(350.0, 100.0, 100.0, 60.0),
+        )
+        box_b = ActivityBox(
+            id="a1",
+            node_number="1",
+            name="Upstream",
+            bounds=FRectangle(150.0, 100.0, 100.0, 60.0),
+        )
+        # Obstacle positioned to the left of upstream Box B (box_b.left = 150.0)
+        obs_left = FRectangle(50.0, 80.0, 80.0, 100.0)  # spans x from 50.0 to 130.0
+
+        port_a = Port(
+            side=PortSide.RIGHT,
+            connection_type=ConnectionType.FUNCTION,
+            activity_id="a2",
+        )
+        port_b = Port(
+            side=PortSide.LEFT,
+            connection_type=ConnectionType.FUNCTION,
+            activity_id="a1",
+        )
+
+        clearance = 20.0
+        route = route_arrow(
+            port_a,
+            port_b,
+            start_box=box_a,
+            end_box=box_b,
+            obstacles=[obs_left],
+            feedback_clearance=clearance,
+        )
+
+        assert len(route) == 6
+        assert_is_manhattan(route)
+        assert_no_redundant_collinear(route)
+
+        envelope_left = min(box_a.bounds.left, box_b.bounds.left, obs_left.left)  # 50.0
+        envelope_bottom = max(box_a.bounds.bottom, box_b.bounds.bottom, obs_left.bottom)  # 180.0
+        envelope_right = max(box_a.bounds.right, box_b.bounds.right, obs_left.right)  # 450.0
+
+        # Return vertical shaft (points 3 and 4) must clear the leftmost obstacle edge by >= 20.0 px
+        assert math.isclose(route[3].x, route[4].x)
+        assert route[3].x <= envelope_left - clearance + 1e-4  # x <= 30.0
+        assert math.isclose(route[3].x, 30.0, abs_tol=1e-4)
+
+        # Bottom perimeter shaft must clear envelope bottom by >= 20.0 px
+        assert route[2].y >= envelope_bottom + clearance - 1e-4  # y >= 200.0
+
+        # Right perimeter shaft must clear envelope right by >= 20.0 px
+        assert route[1].x >= envelope_right + clearance - 1e-4  # x >= 470.0
+
+    def test_route_ff_feedback_loop_wide_box_a_left_clearance(self) -> None:
+        """Verifies that a 6-point feedback loop clears Box A when Box A spans further left than Box B."""
+        # Box A is wider to the left (x: 0.0 to 500.0) than Box B (x: 200.0 to 300.0)
+        box_wide_a = ActivityBox(
+            id="a_wide",
+            node_number="1",
+            name="WideDownstream",
+            bounds=FRectangle(0.0, 100.0, 500.0, 80.0),
+        )
+        box_inner_b = ActivityBox(
+            id="b_inner",
+            node_number="2",
+            name="InnerUpstream",
+            bounds=FRectangle(200.0, 110.0, 100.0, 60.0),
+        )
+
+        port_a = Port(
+            side=PortSide.RIGHT,
+            connection_type=ConnectionType.FUNCTION,
+            activity_id="a_wide",
+        )
+        port_b = Port(
+            side=PortSide.LEFT,
+            connection_type=ConnectionType.FUNCTION,
+            activity_id="b_inner",
+        )
+
+        clearance = 20.0
+        route = route_arrow(
+            port_a,
+            port_b,
+            start_box=box_wide_a,
+            end_box=box_inner_b,
+            feedback_clearance=clearance,
+        )
+
+        assert len(route) == 6
+        assert_is_manhattan(route)
+        assert_no_redundant_collinear(route)
+
+        envelope_left = min(box_wide_a.bounds.left, box_inner_b.bounds.left)  # 0.0
+        envelope_bottom = max(box_wide_a.bounds.bottom, box_inner_b.bounds.bottom)  # 180.0
+        envelope_right = max(box_wide_a.bounds.right, box_inner_b.bounds.right)  # 500.0
+
+        # Return vertical shaft must clear the union left edge by >= 20.0 px (x <= -20.0)
+        assert math.isclose(route[3].x, route[4].x)
+        assert route[3].x <= envelope_left - clearance + 1e-4
+        assert math.isclose(route[3].x, -20.0, abs_tol=1e-4)
+
+        # Must not penetrate into Box A's body
+        assert route[3].x < box_wide_a.bounds.left
+
+        # Bottom perimeter shaft must clear envelope bottom by >= 20.0 px
+        assert route[2].y >= envelope_bottom + clearance - 1e-4
+
+        # Right perimeter shaft must clear envelope right by >= 20.0 px
+        assert route[1].x >= envelope_right + clearance - 1e-4
 
     def test_route_ff_output_to_control_direct_lbend(self) -> None:
         # Box A Output to Box B Control when Box B is above and to the right

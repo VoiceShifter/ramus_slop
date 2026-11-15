@@ -397,14 +397,8 @@ def test_challenge_5_standard_feedback_loop_clearance() -> None:
 
 
 # ==============================================================================
-# Challenge 6 (Defect 1 Probe): Zero-Distance Ports Consecutive Duplicate Bug
+# Challenge 6 (Defect 1 Remediated): Zero-Distance Ports Consecutive Duplicate Bug
 # ==============================================================================
-@pytest.mark.xfail(
-    reason="Defect 1: prune_collinear_points early returns when len(points) <= 2, "
-    "failing to deduplicate consecutive identical points [P, P]. "
-    "Violates Invariant 3 ('no consecutive identical points exist').",
-    strict=True,
-)
 def test_challenge_6_zero_distance_and_duplicate_vertex_bug_probe() -> None:
     """Challenge 6: Invariant Check 3 - No consecutive identical points.
 
@@ -452,15 +446,8 @@ def test_challenge_6_zero_distance_and_duplicate_vertex_bug_probe() -> None:
 
 
 # ==============================================================================
-# Challenge 7 (Defect 2 Probe): Feedback Loop Envelope Clearance Bug
+# Challenge 7 (Defect 2 Remediated): Feedback Loop Envelope Clearance Bug
 # ==============================================================================
-@pytest.mark.xfail(
-    reason="Defect 2: _route_ff uses p2.x - C instead of min(left, p2.x) - C, "
-    "failing to clear the union bounding envelope by >= 20px when Box A spans left "
-    "of Box B or obstacles exist to the left of Box B. "
-    "Violates Invariant 2 ('feedback loops bypass box envelopes with >= 20px clearance').",
-    strict=True,
-)
 def test_challenge_7_feedback_loop_envelope_clearance_bug_probe() -> None:
     """Challenge 7: Invariant Check 2 - Feedback loop bypass >= 20px envelope clearance.
 

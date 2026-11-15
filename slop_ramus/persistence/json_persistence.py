@@ -461,7 +461,12 @@ def diagram_to_json(
     decompositions: Optional[list[Diagram]] = None,
 ) -> OrderedDict:
     """Serializes a Diagram (and any child decompositions) into a complete .idef0.json dict."""
-    child_diags = decompositions or getattr(diagram, "child_diagrams", [])
+    if decompositions is not None:
+        child_diags = decompositions
+    elif hasattr(diagram, "all_diagrams"):
+        child_diags = diagram.all_diagrams()[1:]
+    else:
+        child_diags = getattr(diagram, "child_diagrams", [])
 
     meta = dict(metadata or getattr(diagram, "metadata", {}))
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -488,11 +493,17 @@ def diagram_to_json(
         for s in d.streams:
             if s.id not in stream_map:
                 stream_map[s.id] = s
+        for seg in d.segments:
+            if seg.stream_id and seg.stream_id not in stream_map:
+                stream_map[seg.stream_id] = Stream(
+                    id=seg.stream_id,
+                    name=seg.stream_name or seg.stream_id,
+                )
     streams_sorted = [
         stream_map[k].to_dict() for k in sorted(stream_map.keys())
     ]
 
-    decomps_sorted = sorted(child_diags, key=lambda d: d.node_index)
+    decomps_sorted = sorted(child_diags, key=lambda d: str(getattr(d, "node_index", "") or ""))
 
     model_dict = OrderedDict([
         ("context_diagram", diagram_to_json_node(diagram)),
@@ -524,14 +535,43 @@ def rect_from_json(data: dict[str, Any]) -> FRectangle:
 
 
 def port_from_json(data: dict[str, Any]) -> Port:
-    side_raw = data["side"]
-    side = PortSide.from_str(str(side_raw)) if isinstance(side_raw, str) else PortSide(side_raw)
+    side_raw = data.get("side", PortSide.LEFT)
+    if isinstance(side_raw, str):
+        side = PortSide.from_str(side_raw)
+    elif isinstance(side_raw, (int, PortSide)):
+        side = PortSide(int(side_raw))
+    else:
+        side = PortSide.LEFT
 
-    conn_raw = data["connection_type"]
-    conn = ConnectionType.from_str(str(conn_raw)) if isinstance(conn_raw, str) else ConnectionType(conn_raw)
+    conn_raw = data.get("connection_type")
+    if conn_raw is None:
+        conn_raw = data.get("type")
 
-    tunnel_raw = data.get("tunnel_type", data.get("tunnel", TunnelType.NONE))
-    tunnel = TunnelType.from_str(str(tunnel_raw)) if isinstance(tunnel_raw, str) else TunnelType(tunnel_raw)
+    if conn_raw is None:
+        if data.get("activity_id"):
+            conn = ConnectionType.FUNCTION
+        elif data.get("crosspoint_id"):
+            conn = ConnectionType.SPOT
+        else:
+            conn = ConnectionType.BORDER
+    elif isinstance(conn_raw, str):
+        conn = ConnectionType.from_str(conn_raw)
+    elif isinstance(conn_raw, (int, ConnectionType)):
+        conn = ConnectionType(int(conn_raw))
+    else:
+        conn = ConnectionType.BORDER
+
+    tunnel_raw = data.get("tunnel_type")
+    if tunnel_raw is None:
+        tunnel_raw = data.get("tunnel")
+    if tunnel_raw is None:
+        tunnel = TunnelType.NONE
+    elif isinstance(tunnel_raw, str):
+        tunnel = TunnelType.from_str(tunnel_raw)
+    elif isinstance(tunnel_raw, (int, TunnelType)):
+        tunnel = TunnelType(int(tunnel_raw))
+    else:
+        tunnel = TunnelType.NONE
 
     return Port(
         side=side,

@@ -30,10 +30,8 @@ def prune_collinear_points(points: list[Point], tol: float = TOLERANCE) -> list[
     horizontal or vertical line AND P1 is monotonically between P0 and P2, P1 is pruned.
     Consecutive identical points are deduplicated.
     """
-    if len(points) <= 2:
-        return [
-            Point(p.x, p.y, p.x_ordinate_id, p.y_ordinate_id) for p in points
-        ]
+    if not points:
+        return []
 
     # 1. Deduplicate consecutive identical points
     deduped: list[Point] = [
@@ -356,12 +354,13 @@ class ManhattanRouter:
                 else:
                     # Feedback loop (getFRFLPoints, lines 946-963)
                     # 6-point perimeter loop with >=20px clearance
+                    left_return_x = min(left, p2.x) - C
                     return [
                         Point(p1.x, p1.y),
                         Point(right + C, p1.y),
                         Point(right + C, bottom + C),
-                        Point(p2.x - C, bottom + C),
-                        Point(p2.x - C, p2.y),
+                        Point(left_return_x, bottom + C),
+                        Point(left_return_x, p2.y),
                         Point(p2.x, p2.y),
                     ]
 

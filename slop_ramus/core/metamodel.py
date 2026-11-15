@@ -32,15 +32,27 @@ class Port:
     tunnel_type: TunnelType = TunnelType.NONE
 
     def __post_init__(self) -> None:
-        if isinstance(self.side, int) and not isinstance(self.side, PortSide):
+        if isinstance(self.side, str):
+            object.__setattr__(self, "side", PortSide.from_str(self.side))
+        elif isinstance(self.side, int) and not isinstance(self.side, PortSide):
             object.__setattr__(self, "side", PortSide(self.side))
-        if isinstance(self.connection_type, int) and not isinstance(
+
+        if isinstance(self.connection_type, str):
+            object.__setattr__(
+                self, "connection_type", ConnectionType.from_str(self.connection_type)
+            )
+        elif isinstance(self.connection_type, int) and not isinstance(
             self.connection_type, ConnectionType
         ):
             object.__setattr__(
                 self, "connection_type", ConnectionType(self.connection_type)
             )
-        if isinstance(self.tunnel_type, int) and not isinstance(
+
+        if isinstance(self.tunnel_type, str):
+            object.__setattr__(
+                self, "tunnel_type", TunnelType.from_str(self.tunnel_type)
+            )
+        elif isinstance(self.tunnel_type, int) and not isinstance(
             self.tunnel_type, TunnelType
         ):
             object.__setattr__(self, "tunnel_type", TunnelType(self.tunnel_type))
@@ -60,12 +72,50 @@ class Port:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Port:
+        side_raw = data.get("side", PortSide.LEFT)
+        if isinstance(side_raw, str):
+            side = PortSide.from_str(side_raw)
+        elif isinstance(side_raw, (int, PortSide)):
+            side = PortSide(int(side_raw))
+        else:
+            side = PortSide.LEFT
+
+        conn_raw = data.get("connection_type")
+        if conn_raw is None:
+            conn_raw = data.get("type")
+
+        if conn_raw is None:
+            if data.get("activity_id"):
+                conn = ConnectionType.FUNCTION
+            elif data.get("crosspoint_id"):
+                conn = ConnectionType.SPOT
+            else:
+                conn = ConnectionType.BORDER
+        elif isinstance(conn_raw, str):
+            conn = ConnectionType.from_str(conn_raw)
+        elif isinstance(conn_raw, (int, ConnectionType)):
+            conn = ConnectionType(int(conn_raw))
+        else:
+            conn = ConnectionType.BORDER
+
+        tunnel_raw = data.get("tunnel_type")
+        if tunnel_raw is None:
+            tunnel_raw = data.get("tunnel")
+        if tunnel_raw is None:
+            tunnel = TunnelType.NONE
+        elif isinstance(tunnel_raw, str):
+            tunnel = TunnelType.from_str(tunnel_raw)
+        elif isinstance(tunnel_raw, (int, TunnelType)):
+            tunnel = TunnelType(int(tunnel_raw))
+        else:
+            tunnel = TunnelType.NONE
+
         return cls(
-            side=PortSide(int(data["side"])),
-            connection_type=ConnectionType(int(data["connection_type"])),
+            side=side,
+            connection_type=conn,
             activity_id=data.get("activity_id"),
             crosspoint_id=data.get("crosspoint_id"),
-            tunnel_type=TunnelType(int(data.get("tunnel_type", TunnelType.NONE))),
+            tunnel_type=tunnel,
         )
 
 

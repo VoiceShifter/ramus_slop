@@ -19,6 +19,29 @@ from typing import Any, Iterator, Mapping, Optional, Sequence
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
 
+# ---------------------------------------------------------------------------
+# XML Attribute Escaping
+# ---------------------------------------------------------------------------
+
+_ATTR_ENTITIES: dict[str, str] = {
+    '"': "&quot;",
+    "\n": "&#10;",
+    "\r": "&#13;",
+    "\t": "&#9;",
+}
+
+
+def escape_attr(val: Any) -> str:
+    """Escape string for XML attribute values enclosed in double quotes.
+
+    Escapes standard XML characters (&, <, >), double quotes ("), and control
+    whitespace characters (\n, \r, \t) to preserve characters through
+    XML attribute-value normalization.
+    """
+    if val is None:
+        return ""
+    return escape(str(val), entities=_ATTR_ENTITIES)
+
 from slop_ramus.persistence.rsf_bytea import decode_bytea, encode_bytea
 
 # ---------------------------------------------------------------------------
@@ -121,21 +144,37 @@ def parse_field_value(raw_text: Optional[str], type_name: str) -> Any:
     For string types, this represents an empty string ("").
     For bytea types, this represents empty bytes (b"").
     For other types, this represents None.
+    Whitespace-only numeric tags are safely handled as None without raising ValueError.
     """
     canon_type = _TYPE_NORMALIZATION.get(type_name.lower(), TYPE_STRING)
 
-    if raw_text is None or raw_text == "":
+    if raw_text is None:
         if canon_type == TYPE_STRING:
             return ""
         if canon_type == TYPE_BYTEA:
             return b""
         return None
 
-    s = raw_text.strip()
     if canon_type == TYPE_STRING:
         return raw_text
-    elif canon_type in (TYPE_INTEGER, TYPE_LONG):
-        return int(s)
+
+    s = raw_text.strip()
+    if not s:
+        if canon_type == TYPE_BYTEA:
+            return b""
+        return None
+
+    if canon_type in (TYPE_INTEGER, TYPE_LONG):
+        try:
+            return int(s)
+        except ValueError:
+            try:
+                f_val = float(s)
+                if f_val.is_integer():
+                    return int(f_val)
+            except (ValueError, TypeError, OverflowError):
+                pass
+            raise
     elif canon_type == TYPE_DOUBLE:
         return float(s)
     elif canon_type == TYPE_BOOLEAN:
@@ -282,13 +321,13 @@ class TableToXML:
 
         _write(f'<?xml version="1.0" encoding="{encoding}"?>\n')
         _write(
-            f'<table generate-from-table="{escape(self.table.name)}" '
-            f'generate-time="{escape(self.table.generate_time)}" '
-            f'prefix="{escape(self.table.prefix)}">\n'
+            f'<table generate-from-table="{escape_attr(self.table.name)}" '
+            f'generate-time="{escape_attr(self.table.generate_time)}" '
+            f'prefix="{escape_attr(self.table.prefix)}">\n'
         )
         _write("<fields>\n")
         for f in self.table.fields:
-            _write(f'  <field id="{f.id}" name="{escape(f.name)}" type="{escape(f.type)}"/>\n')
+            _write(f'  <field id="{f.id}" name="{escape_attr(f.name)}" type="{escape_attr(f.type)}"/>\n')
         _write("</fields>\n")
         _write("<data>\n")
 
