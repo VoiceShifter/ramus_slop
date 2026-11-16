@@ -30,6 +30,7 @@ from slop_ramus.render import (
     _paint_arrow,
     _wrapped_text_height,
     fit_font_to_rects,
+    paint_sheet,
     sheet_metrics,
 )
 
@@ -222,6 +223,104 @@ def test_label_height_grows_to_fit_wrapped_text(qapp) -> None:
     assert ink_rows, "no label text was painted"
     assert max(ink_rows) > 40 + stored_h - 1, "label was clipped to stored bounds"
     assert max(ink_rows) < 40 + needed, "label ink exceeds the fitted height"
+
+
+def test_arrow_stroke_is_uniform_at_fractional_zoom(qapp) -> None:
+    """Regression: a bent arrow must not change thickness after a turn.
+
+    Stroking each segment separately let Qt snap axis-aligned runs to the
+    pixel grid, so at zoom 1.37 a vertical run rendered twice as thick as a
+    horizontal one. The shaft is now one cosmetic-pen polyline.
+    """
+
+    def cuts(scale: float) -> tuple[list[float], list[float]]:
+        w, h = int(300 * scale) + 20, int(200 * scale) + 20
+        img = QImage(w, h, QImage.Format.Format_ARGB32)
+        img.fill(QColor("#FFFFEB"))
+        painter = QPainter(img)
+        painter.scale(scale, scale)
+        _paint_arrow(
+            painter,
+            {
+                "name": "",
+                "show_text": False,
+                "points": [[40.0, 40.0], [200.0, 40.0], [200.0, 150.0]],
+                "end_type": "border",
+                "color": "#000000",
+            },
+            0.0,
+        )
+        painter.end()
+
+        def coverage(x: int, y: int) -> float:
+            c = img.pixelColor(x, y)
+            return max(0.0, (255 - c.red()) / 255.0)
+
+        hy = int(40 * scale)
+        horiz = [
+            round(sum(coverage(x, y) for y in range(hy - 4, hy + 5)), 2)
+            for x in (int(60 * scale), int(100 * scale), int(160 * scale))
+        ]
+        vx = int(200 * scale)
+        vert = [
+            round(sum(coverage(x, y) for x in range(vx - 4, vx + 5)), 2)
+            for y in (int(60 * scale), int(100 * scale), int(140 * scale))
+        ]
+        return horiz, vert
+
+    for scale in (1.0, 1.37, 1.5, 2.0, 3.0):
+        horiz, vert = cuts(scale)
+        assert len(set(horiz)) == 1, f"horizontal run uneven at {scale}: {horiz}"
+        assert len(set(vert)) == 1, f"vertical run uneven at {scale}: {vert}"
+        assert abs(horiz[0] - vert[0]) < 0.06, (
+            f"thickness changes after a turn at {scale}: "
+            f"horizontal {horiz[0]} vs vertical {vert[0]}"
+        )
+
+
+def test_project_name_fits_its_cell(qapp) -> None:
+    """A long model title is shrunk to fit the PROJECT cell instead of being
+    sliced at the WORKING PAPERS row."""
+    long_name = "Управлять ИТ-проектами компании Grupo Eroski"
+    img = QImage(800, 555, QImage.Format.Format_ARGB32)
+    img.fill(QColor("#FFFFEB"))
+    painter = QPainter(img)
+    paint_sheet(
+        painter,
+        {
+            "model_name": long_name,
+            "activities": [],
+            "arrows": [],
+            "width": 800.0,
+            "height": 555.0,
+        },
+        800.0,
+        555.0,
+    )
+    painter.end()
+
+    w = img.width()
+    row_h = int(sheet_metrics(800.0, 555.0).header_h) // 4
+    x3, x2 = w // 6, w // 2
+
+    def dark(x: int, y: int) -> bool:
+        c = img.pixelColor(x, y)
+        return c.red() < 110 and c.green() < 110 and c.blue() < 110
+
+    def is_rule(y: int) -> bool:
+        return sum(1 for x in range(w) if dark(x, y)) > w * 0.9
+
+    # Ink in the PROJECT column (right of the label, left of the date cell).
+    project_rows = [
+        y
+        for y in range(3 * row_h)
+        if not is_rule(y) and any(dark(x, y) for x in range(x3 + 70, x2 - 70))
+    ]
+    assert project_rows, "the project name was not drawn"
+    assert project_rows[-1] < 3 * row_h, (
+        f"project name reaches y={project_rows[-1]}, the WORKING PAPERS row "
+        f"starts at y={3 * row_h}"
+    )
 
 
 def test_arrow_label_default_font_is_8pt(qapp) -> None:

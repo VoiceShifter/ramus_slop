@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, QRectF, Qt
 from PySide6.QtGui import QFont, QFontMetrics, QMouseEvent
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
@@ -33,6 +33,7 @@ from slop_ramus.editor import (
     EditorWindow,
     diagram_to_doc,
     doc_to_diagram,
+    fit_box_to_text,
     snap_to_grid,
 )
 from slop_ramus.persistence import load_json, load_rsf
@@ -1352,4 +1353,92 @@ def test_double_click_arrow_opens_property_editor(qapp, tmp_e2e_dir, monkeypatch
     assert len(_StubArrowDialog.instances) == 1
     assert win.selected_id() == seg.id
     assert seg.text == "Dialog Label"
+
+
+# ---------------------------------------------------------------------------
+# Settings drawer + auto-fit block size to text
+# ---------------------------------------------------------------------------
+
+
+def test_settings_drawer_toggles(qapp, tmp_e2e_dir, monkeypatch) -> None:
+    """The settings drawer exists, starts hidden, and slides in/out."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    drawer = win._settings_drawer
+    assert drawer is not None
+    assert not drawer.isVisible()
+    assert not win._settings_open
+
+    win.toggle_settings_drawer()
+    assert win._settings_open
+    assert drawer.isVisible()
+
+    win.toggle_settings_drawer()
+    assert not win._settings_open
+
+
+def test_settings_drawer_has_autoscale_toggle(qapp, tmp_e2e_dir, monkeypatch) -> None:
+    """The drawer exposes the auto-fit checkbox, off by default."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    check = win._autoscale_check
+    assert check is not None
+    assert check.text() == "Auto-fit block size to text"
+    assert not check.isChecked()
+    assert not win.autoscale_blocks
+
+
+def test_autoscale_grows_box_to_fit_text(qapp, tmp_e2e_dir, monkeypatch) -> None:
+    """Enabling auto-fit grows a box until its whole name fits at the set
+    font size; undo restores the original bounds."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    diag = win.active_diagram()
+    box = diag.activities[0]
+    box.name = "Очень длинное название деятельности с множеством слов"
+    box.font_size = 12
+    original = box.bounds
+    assert fit_box_to_text(box) != original  # premise: it does not fit
+
+    win.set_autoscale_blocks(True)
+    assert win.autoscale_blocks
+    grown = box.bounds
+    assert grown.height > original.height
+    assert grown.x == original.x and grown.y == original.y  # grows in place
+
+    # The name now fits at the requested size (renderer will not shrink it).
+    fm = QFontMetrics(QFont(box.font_name, int(box.font_size)))
+    flags = int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap)
+    probe = QFontMetrics(QFont("Arial", 12))
+    code_h = probe.height() * 0.7
+    needed = fm.boundingRect(
+        QRectF(0.0, 0.0, grown.width - 10.0, 100000.0).toRect(),
+        flags,
+        box.name,
+    ).height()
+    assert needed + 10.0 + code_h + 4.0 <= grown.height + 0.5
+
+    win.undo()
+    assert box.bounds == original
+
+
+def test_autoscale_off_leaves_bounds_alone(qapp, tmp_e2e_dir, monkeypatch) -> None:
+    """With auto-fit off (default) nothing is resized - text shrinks instead."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    diag = win.active_diagram()
+    box = diag.activities[0]
+    box.name = "Очень длинное название деятельности с множеством слов"
+    original = box.bounds
+
+    assert not win.autoscale_blocks
+    win.apply_autoscale()  # explicit call must be a no-op when disabled
+    assert box.bounds == original
+
+
+def test_fit_box_to_text_only_grows(qapp) -> None:
+    """The fitter never shrinks a box that already fits."""
+    box = ActivityBox(
+        id="a1",
+        node_number="1",
+        name="Short",
+        bounds=FRectangle(10.0, 20.0, 400.0, 300.0),
+    )
+    assert fit_box_to_text(box) == box.bounds
 

@@ -38,7 +38,14 @@ import re
 import sys
 from typing import Any
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import (
+    QEasingCurve,
+    QPoint,
+    QPointF,
+    QPropertyAnimation,
+    QRectF,
+    Qt,
+)
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -51,13 +58,16 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QDialog,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -307,6 +317,41 @@ def diagram_to_doc(diag: Diagram, expected: Any = None) -> dict[str, Any]:
 def snap_to_grid(value: float, grid: float = GRID) -> float:
     """Snap value to the nearest multiple of grid (default 3 pt)."""
     return round(value / grid) * grid
+
+
+def fit_box_to_text(box: ActivityBox) -> FRectangle:
+    """Bounds grown so the box name fits at the box's own font size.
+
+    Only ever grows (never shrinks) and keeps the top-left corner, so the
+    layout the user arranged is preserved. The text area matches the one
+    the renderer prefers (interior minus the node-code strip), so the
+    renderer does not have to shrink the font afterwards.
+    """
+    font = QFont(str(box.font_name), int(box.font_size))
+    style = str(box.font_style).lower()
+    font.setBold("bold" in style)
+    font.setItalic("italic" in style)
+    fm = QFontMetrics(font)
+    wrap_flags = int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap)
+
+    # Widen first so the longest word can sit on one line.
+    width = box.bounds.width
+    longest = max(box.name.split(), key=len, default="")
+    if longest:
+        need_w = float(fm.horizontalAdvance(longest)) + 10.0
+        width = max(width, need_w)
+
+    probe = QFontMetrics(QFont(BOX_FONT_FAMILY, 12))
+    code_h = probe.height() * 0.7
+    text_h = float(
+        fm.boundingRect(
+            QRectF(0.0, 0.0, max(1.0, width - 10.0), 100000.0).toRect(),
+            wrap_flags,
+            box.name,
+        ).height()
+    )
+    height = max(box.bounds.height, text_h + 10.0 + code_h + 4.0)
+    return FRectangle(box.bounds.x, box.bounds.y, width, height)
 
 
 def clamp_box_dimensions(
@@ -633,6 +678,23 @@ class ArrowPropertiesCommand(GUICommand):
 
     def undo(self) -> None:
         self._apply(self.old)
+
+
+class AutoscaleBlocksCommand(GUICommand):
+    """Grow a set of activity boxes so their names fit at their font size."""
+
+    def __init__(self, boxes: list[ActivityBox]) -> None:
+        self.boxes = list(boxes)
+        self.old = [b.bounds for b in self.boxes]
+        self.new = [fit_box_to_text(b) for b in self.boxes]
+
+    def execute(self) -> None:
+        for box, bounds in zip(self.boxes, self.new, strict=True):
+            box.bounds = bounds
+
+    def undo(self) -> None:
+        for box, bounds in zip(self.boxes, self.old, strict=True):
+            box.bounds = bounds
 
 
 class DecomposeCommand(GUICommand):
@@ -2110,6 +2172,10 @@ class EditorWindow(QMainWindow):
         self._fmt: str | None = None
         self._expected: Any = None
         self._dirty = False
+        self._autoscale_blocks = False
+        self._settings_open = False
+        self._settings_drawer: QFrame | None = None
+        self._settings_anim: QPropertyAnimation | None = None
         self.undo_stack = GUIUndoStack()
 
         self.canvas = EditorCanvas(self)
@@ -2126,6 +2192,7 @@ class EditorWindow(QMainWindow):
         layout.addWidget(self.canvas, 1)
         layout.addWidget(panel)
         self.setCentralWidget(central)
+        self._build_settings_drawer(central)
 
         self._build_toolbar()
         self._build_menus()
@@ -2321,6 +2388,8 @@ class EditorWindow(QMainWindow):
             ),
         )
         self.push_command(AddBoxCommand(diag, box))
+        if self._autoscale_blocks:
+            self.apply_autoscale()
         self.select(box.id)
 
     def edit_selected(self) -> None:
@@ -2351,6 +2420,8 @@ class EditorWindow(QMainWindow):
                 new = dlg.values()
                 if any(new[k] != old[k] for k in old):
                     self.push_command(ActivityPropertiesCommand(box, old, new))
+                    if self._autoscale_blocks:
+                        self.apply_autoscale()
             return
         seg = diag.find_segment(sel)
         if seg is not None:
@@ -2399,6 +2470,8 @@ class EditorWindow(QMainWindow):
             seg.text = new_name
             seg.stream_name = new_name
         self._dirty = True
+        if box is not None and self._autoscale_blocks:
+            self.apply_autoscale()
         self._show_selection()
         self.canvas.update()
 
@@ -2629,6 +2702,115 @@ class EditorWindow(QMainWindow):
         tb.addSeparator()
         add("Diagnostics", self.run_diagnostics)
 
+        # Settings button pinned to the rightmost end of the toolbar.
+        spacer = QWidget(tb)
+        spacer.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
+        tb.addWidget(spacer)
+        add("Settings", self.toggle_settings_drawer)
+
+    # -- settings drawer -----------------------------------------------------
+
+    def _build_settings_drawer(self, parent: QWidget) -> None:
+        """Settings panel that slides in from the right edge of the canvas."""
+        drawer = QFrame(parent)
+        drawer.setObjectName("settingsDrawer")
+        drawer.setFrameShape(QFrame.Shape.StyledPanel)
+        drawer.setStyleSheet(
+            "QFrame#settingsDrawer {"
+            " background-color: palette(window);"
+            " border-left: 1px solid palette(mid); }"
+        )
+        drawer.setFixedWidth(300)
+
+        layout = QVBoxLayout(drawer)
+        layout.setContentsMargins(12, 12, 12, 12)
+        title = QLabel("Settings", drawer)
+        title.setStyleSheet("font-weight: bold;")
+        layout.addWidget(title)
+
+        self._autoscale_check = QCheckBox(
+            "Auto-fit block size to text", drawer
+        )
+        self._autoscale_check.setChecked(self._autoscale_blocks)
+        self._autoscale_check.toggled.connect(self.set_autoscale_blocks)
+        layout.addWidget(self._autoscale_check)
+
+        hint = QLabel(
+            "When on, an activity box grows to fit its whole name at the set "
+            "font size instead of the text shrinking to fit the box.",
+            drawer,
+        )
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: palette(dark);")
+        layout.addWidget(hint)
+        layout.addStretch(1)
+
+        drawer.hide()
+        self._settings_drawer = drawer
+        anim = QPropertyAnimation(drawer, b"pos", self)
+        anim.setDuration(180)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._settings_anim = anim
+        self._place_settings_drawer(open_=False)
+
+    def _place_settings_drawer(self, open_: bool) -> None:
+        if self._settings_drawer is None:
+            return
+        parent = self._settings_drawer.parentWidget()
+        if parent is None:
+            return
+        width = self._settings_drawer.width()
+        x = parent.width() - width if open_ else parent.width()
+        self._settings_drawer.setGeometry(x, 0, width, parent.height())
+
+    def toggle_settings_drawer(self) -> None:
+        """Slide the settings drawer in from / out to the right edge."""
+        if self._settings_drawer is None or self._settings_anim is None:
+            return
+        parent = self._settings_drawer.parentWidget()
+        if parent is None:
+            return
+        self._settings_open = not self._settings_open
+        width = self._settings_drawer.width()
+        end_x = parent.width() - width if self._settings_open else parent.width()
+        self._settings_drawer.show()
+        self._settings_drawer.raise_()
+        self._settings_anim.stop()
+        self._settings_anim.setStartValue(self._settings_drawer.pos())
+        self._settings_anim.setEndValue(QPoint(end_x, 0))
+        self._settings_anim.start()
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        self._place_settings_drawer(open_=self._settings_open)
+
+    @property
+    def autoscale_blocks(self) -> bool:
+        return self._autoscale_blocks
+
+    def set_autoscale_blocks(self, enabled: bool) -> None:
+        """Toggle auto-fitting box sizes to their text."""
+        self._autoscale_blocks = bool(enabled)
+        if self._autoscale_blocks:
+            self.apply_autoscale()
+
+    def apply_autoscale(self) -> None:
+        """Grow every box in the active diagram that cannot hold its name.
+
+        A no-op unless auto-fit is enabled, so callers can invoke it
+        unconditionally after any name/font change.
+        """
+        if not self._autoscale_blocks:
+            return
+        diag = self.active_diagram()
+        boxes = [
+            box for box in diag.activities if fit_box_to_text(box) != box.bounds
+        ]
+        if boxes:
+            self.push_command(AutoscaleBlocksCommand(boxes))
+
     def add_box_staircase(self) -> None:
         """Add a box at the next dominance-diagonal slot (IDEF0 staircase,
         like the original's box placement)."""
@@ -2646,6 +2828,8 @@ class EditorWindow(QMainWindow):
             ),
         )
         self.push_command(AddBoxCommand(diag, box))
+        if self._autoscale_blocks:
+            self.apply_autoscale()
         self.select(box.id)
 
     def _build_menus(self) -> None:

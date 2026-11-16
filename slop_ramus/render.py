@@ -363,26 +363,31 @@ def _paint_header(
     label_w = max(fm.horizontalAdvance(date_label), fm.horizontalAdvance(rev_label))
     project_x = x3 + 2.0 + fm.horizontalAdvance("PROJECT: ")
     project_w = x2 - 4.0 - label_w - date_w - project_x
-    if project_w > 10.0:
+    if project_w > 10.0 and project:
         project_y = 1.45 * row_h - (row_h - text_h) / 2.0
         # Stop above the WORKING PAPERS row: the name shares this column
         # with it, so letting the rect run to the header bottom let a long
         # wrapped name overlap that row.
         project_bottom = 3.0 * row_h - 1.0
-        painter.drawText(
-            QRectF(
-                project_x,
-                project_y,
-                project_w,
-                max(0.0, project_bottom - project_y),
-            ),
-            int(
-                Qt.AlignmentFlag.AlignHCenter
-                | Qt.AlignmentFlag.AlignTop
-                | Qt.TextFlag.TextWordWrap
-            ),
-            project,
+        project_rect = QRectF(
+            project_x,
+            project_y,
+            project_w,
+            max(0.0, project_bottom - project_y),
         )
+        # Shrink the name until it fits: the PROJECT cell is narrow, and a
+        # long model title used to be sliced at the row boundary.
+        project_flags = int(
+            Qt.AlignmentFlag.AlignHCenter
+            | Qt.AlignmentFlag.AlignTop
+            | Qt.TextFlag.TextWordWrap
+        )
+        project_font, project_rect, _fits = fit_font_to_rects(
+            font, project, [project_rect], project_flags, FRAME_FONT_SIZE
+        )
+        painter.setFont(project_font)
+        painter.drawText(project_rect, project_flags, project)
+        painter.setFont(font)
 
     _row_text(
         QRectF(x2 - 2.0 - label_w - date_w, 0.0, label_w + date_w, row_h),
@@ -484,7 +489,9 @@ def _paint_activity(
     rect = QRectF(x, y, w, h)
 
     painter.setBrush(QColor(str(act.get("background_color", WHITE))))
-    painter.setPen(QPen(QColor(BLACK), 1.0))
+    border_pen = QPen(QColor(BLACK), 1.0)
+    border_pen.setCosmetic(True)
+    painter.setPen(border_pen)
     painter.drawRect(rect)
 
     font = QFont(str(act.get("font_name", BOX_FONT_FAMILY)), BOX_FONT_SIZE)
@@ -566,12 +573,20 @@ def _paint_arrow(painter: Any, arr: dict[str, Any], dy: float) -> None:
         return
 
     color = QColor(str(arr.get("color", BLACK)))
-    painter.setPen(QPen(color, 1.0))
+    # Draw the whole shaft as ONE polyline. Stroking each segment with its
+    # own drawLine rasterised every segment independently, so at fractional
+    # zoom factors a vertical run could come out twice as thick as a
+    # horizontal one and corners showed notches.
+    pen = QPen(color, 1.0)
+    # Cosmetic: the width stays 1 device pixel at every zoom. A transformed
+    # 1px pen snapped axis-aligned runs to the pixel grid, so at fractional
+    # zoom a vertical run rendered twice as thick as a horizontal one.
+    pen.setCosmetic(True)
+    pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+    pen.setCapStyle(Qt.PenCapStyle.SquareCap)
+    painter.setPen(pen)
     painter.setBrush(Qt.BrushStyle.NoBrush)
-    for i in range(len(pts) - 1):
-        painter.drawLine(
-            QPointF(pts[i].x, pts[i].y), QPointF(pts[i + 1].x, pts[i + 1].y)
-        )
+    painter.drawPolyline(QPolygonF([QPointF(p.x, p.y) for p in pts]))
 
     # The original draws arrowheads ONLY where an arrow enters a function
     # box - never at the diagram border and never at branch/join junctions
