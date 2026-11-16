@@ -1598,6 +1598,57 @@ def test_autoscale_carries_arrows(qapp, tmp_e2e_dir, monkeypatch) -> None:
     assert seg.points[0].to_list() == old_start
 
 
+def test_top_edge_attachment_survives_autoscale_and_move(
+    qapp, tmp_e2e_dir, monkeypatch
+) -> None:
+    """Regression: an arrow ending on the box's TOP edge whose port metadata
+    says LEFT (as in original files) must stay on the top edge - auto-fit
+    must not snap it to the corner, and moving the box must carry it along
+    the top edge keeping the vertical approach.
+    """
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    win._snap = False  # exact positions for the assertions
+    canvas = win.canvas
+    diag = win.active_diagram()
+    box = diag.activities[0]
+    seg = diag.segments[0]
+    # Endpoint on the TOP edge at x=140 (inside the face), LEFT port side,
+    # vertical approach from above - exactly the original-file geometry
+    # that used to snap to the corner with a diagonal.
+    seg.start_port = Port(
+        side=PortSide.LEFT,
+        connection_type=ConnectionType.FUNCTION,
+        activity_id=box.id,
+    )
+    seg.points = [Point(140.0, 100.0), Point(140.0, 40.0), Point(60.0, 40.0)]
+
+    # Auto-fit grows the box downward: the top edge does not move, so the
+    # endpoint must stay exactly where it is.
+    box.name = "Очень длинное название деятельности с множеством слов"
+    box.font_size = 12
+    box.bounds = FRectangle(100.0, 100.0, 110.0, 55.0)  # real-model size
+    win.set_autoscale_blocks(True)
+    assert box.bounds.height > 55.0  # the box grew
+    assert seg.points[0].to_list() == [140.0, 100.0]  # still on the top edge
+    assert seg.points[0].y == pytest.approx(box.bounds.top)
+    assert seg.is_manhattan()
+
+    # Moving the box down carries the endpoint along the top edge.
+    _mouse(canvas, QEvent.Type.MouseButtonPress, 180.0, 160.0)
+    _mouse(canvas, QEvent.Type.MouseMove, 180.0, 200.0)
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, 180.0, 200.0)
+    assert box.bounds.y == 140.0
+    assert seg.points[0].to_list() == [140.0, 140.0]
+    assert seg.points[0].y == pytest.approx(box.bounds.top)
+    # The vertical approach is preserved: the neighbor shares x.
+    assert seg.points[1].x == pytest.approx(140.0)
+    assert seg.is_manhattan()
+
+    win.undo()  # undo the move
+    win.undo()  # undo the autoscale
+    assert seg.points[0].to_list() == [140.0, 100.0]
+
+
 def test_resize_can_shrink_back_after_growing(qapp, tmp_e2e_dir, monkeypatch) -> None:
     """Regression: after growing a box by dragging, it can be shrunk back.
 

@@ -374,20 +374,64 @@ def fit_box_to_text(box: ActivityBox) -> FRectangle:
     return FRectangle(box.bounds.x, box.bounds.y, width, height)
 
 
-def reattach_points_for_bounds(
-    seg: ArrowSegment, activity_id: str, bounds: FRectangle
-) -> list[Point]:
-    """A copy of seg.points with the activity-attached endpoints moved onto
-    the given bounds.
+def _face_at_point(
+    p: Point, bounds: FRectangle, leg: Point | None
+) -> PortSide | None:
+    """The box face a point sits on; corners resolve by the leg's axis.
 
-    The pin keeps its position along the face (clamped to the face extent)
-    and the adjacent leg stretches so the polyline stays Manhattan. Moving
-    or resizing a box must carry its connected arrows along - leaving the
-    endpoints behind detached the arrows from the box.
+    Original files can end an arrow on a different edge than the border
+    metadata claims (e.g. an endpoint on the TOP edge with a LEFT port
+    side), so the geometry decides, not the metadata.
+    """
+    tol = 1e-6
+    leg_vertical = leg is not None and math.isclose(leg.x, p.x, abs_tol=tol)
+    on_top = (
+        math.isclose(p.y, bounds.top, abs_tol=tol)
+        and bounds.left - tol <= p.x <= bounds.right + tol
+    )
+    on_bottom = (
+        math.isclose(p.y, bounds.bottom, abs_tol=tol)
+        and bounds.left - tol <= p.x <= bounds.right + tol
+    )
+    on_left = (
+        math.isclose(p.x, bounds.left, abs_tol=tol)
+        and bounds.top - tol <= p.y <= bounds.bottom + tol
+    )
+    on_right = (
+        math.isclose(p.x, bounds.right, abs_tol=tol)
+        and bounds.top - tol <= p.y <= bounds.bottom + tol
+    )
+    if on_top and (not on_left or leg_vertical):
+        return PortSide.TOP
+    if on_bottom and (not on_left or leg_vertical):
+        return PortSide.BOTTOM
+    if on_left:
+        return PortSide.LEFT
+    if on_right:
+        return PortSide.RIGHT
+    return None
+
+
+def reattach_points_for_bounds(
+    seg: ArrowSegment,
+    activity_id: str,
+    old_bounds: FRectangle,
+    new_bounds: FRectangle,
+) -> list[Point]:
+    """A copy of seg.points with the activity-attached endpoints carried
+    from the old bounds onto the new bounds.
+
+    The face is detected geometrically from the OLD bounds (which edge the
+    endpoint lies on), the pin keeps its position along that face (clamped
+    to the new face extent), and the adjacent leg keeps its original axis.
+    Any knock-on diagonal is repaired with ensure_manhattan, so the
+    polyline is always strictly orthogonal. Endpoints that still sit on
+    the new face are left untouched.
     """
     pts = [Point(p.x, p.y) for p in seg.points]
     if not pts:
         return pts
+    moved = False
     for port, idx, nbr in (
         (seg.start_port, 0, 1 if len(pts) > 1 else None),
         (seg.end_port, len(pts) - 1, len(pts) - 2 if len(pts) > 1 else None),
@@ -397,18 +441,35 @@ def reattach_points_for_bounds(
         if port.activity_id != activity_id:
             continue
         old = pts[idx]
-        if port.side in (PortSide.LEFT, PortSide.RIGHT):
-            x = bounds.left if port.side == PortSide.LEFT else bounds.right
-            y = min(max(old.y, bounds.top), bounds.bottom)
-            pts[idx] = Point(x, y)
-            if nbr is not None:
-                pts[nbr] = Point(pts[nbr].x, y)
+        leg = pts[nbr] if nbr is not None else None
+        face = _face_at_point(old, old_bounds, leg)
+        if face is None:
+            face = port.side  # detached point: trust the metadata
+        if face in (PortSide.LEFT, PortSide.RIGHT):
+            x = new_bounds.left if face == PortSide.LEFT else new_bounds.right
+            y = min(max(old.y, new_bounds.top), new_bounds.bottom)
+            new_pt = Point(x, y)
         else:
-            y = bounds.top if port.side == PortSide.TOP else bounds.bottom
-            x = min(max(old.x, bounds.left), bounds.right)
-            pts[idx] = Point(x, y)
-            if nbr is not None:
-                pts[nbr] = Point(x, pts[nbr].y)
+            y = new_bounds.top if face == PortSide.TOP else new_bounds.bottom
+            x = min(max(old.x, new_bounds.left), new_bounds.right)
+            new_pt = Point(x, y)
+        if math.isclose(new_pt.x, old.x, abs_tol=1e-6) and math.isclose(
+            new_pt.y, old.y, abs_tol=1e-6
+        ):
+            continue  # still on the face: nothing to move
+        pts[idx] = new_pt
+        moved = True
+        if nbr is None:
+            continue
+        # Keep the last leg on its original axis so the approach direction
+        # is preserved; ensure_manhattan repairs the leg beyond the neighbor.
+        if leg is not None and math.isclose(leg.x, old.x, abs_tol=1e-6):
+            pts[nbr] = Point(new_pt.x, pts[nbr].y)  # vertical leg stays vertical
+        elif leg is not None and math.isclose(leg.y, old.y, abs_tol=1e-6):
+            pts[nbr] = Point(pts[nbr].x, new_pt.y)  # horizontal stays horizontal
+    if moved:
+        pts = ensure_manhattan(pts)
+        pts = prune_collinear_points(pts)
     return pts
 
 
@@ -509,10 +570,12 @@ class MoveBoxCommand(GUICommand):
 
     def execute(self) -> None:
         b = self.box.bounds
-        self.box.bounds = FRectangle(self.new[0], self.new[1], b.width, b.height)
+        old_bounds = FRectangle(self.old[0], self.old[1], b.width, b.height)
+        new_bounds = FRectangle(self.new[0], self.new[1], b.width, b.height)
+        self.box.bounds = new_bounds
         for seg in self.segments:
             seg.points = reattach_points_for_bounds(
-                seg, self.box.id, self.box.bounds
+                seg, self.box.id, old_bounds, new_bounds
             )
 
     def undo(self) -> None:
@@ -539,7 +602,9 @@ class ResizeBoxCommand(GUICommand):
     def execute(self) -> None:
         self.box.bounds = self.new
         for seg in self.segments:
-            seg.points = reattach_points_for_bounds(seg, self.box.id, self.new)
+            seg.points = reattach_points_for_bounds(
+                seg, self.box.id, self.old, self.new
+            )
 
     def undo(self) -> None:
         self.box.bounds = self.old
@@ -789,9 +854,11 @@ class AutoscaleBlocksCommand(GUICommand):
     def execute(self) -> None:
         for box, bounds in zip(self.boxes, self.new, strict=True):
             box.bounds = bounds
-        for box, bounds in zip(self.boxes, self.new, strict=True):
+        for box, old_b, new_b in zip(self.boxes, self.old, self.new, strict=True):
             for seg in self.diag.activity_segments(box.id):
-                seg.points = reattach_points_for_bounds(seg, box.id, bounds)
+                seg.points = reattach_points_for_bounds(
+                    seg, box.id, old_b, new_b
+                )
 
     def undo(self) -> None:
         for box, bounds in zip(self.boxes, self.old, strict=True):
@@ -1844,7 +1911,7 @@ class EditorCanvas(QWidget):
                 self._ghost_bounds = ghost
                 diag = self._win.active_diagram()
                 self._ghost_segments = [
-                    reattach_points_for_bounds(seg, box.id, ghost)
+                    reattach_points_for_bounds(seg, box.id, box.bounds, ghost)
                     for seg in diag.activity_segments(box.id)
                 ]
         elif self._state == "resize" and self._resize is not None:
@@ -1871,7 +1938,7 @@ class EditorCanvas(QWidget):
             if box is not None:
                 diag = self._win.active_diagram()
                 self._ghost_segments = [
-                    reattach_points_for_bounds(seg, box.id, ghost)
+                    reattach_points_for_bounds(seg, box.id, orig, ghost)
                     for seg in diag.activity_segments(box.id)
                 ]
         elif self._state == "label_move" and self._label_move is not None:
