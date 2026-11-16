@@ -71,7 +71,6 @@ CANONICAL_PLUGINS = [
     "Attribute.IDEF0.DecompositionType",
     "Attribute.IDEF0.SectorPoint",
     "Attribute.IDEF0.SectorProperties",
-    "Attribute.IDEF0.TextLabel",
     "IDEF0",
     "Chart",
 ]

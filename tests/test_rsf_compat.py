@@ -94,7 +94,6 @@ def test_saved_file_preserves_original_structure(tmp_path: Path) -> None:
     o_plugins = {po[k] for k in po if k.startswith("Plugin_")}
     n_plugins = {pn[k] for k in pn if k.startswith("Plugin_")}
     assert o_plugins == n_plugins
-    assert "Attribute.IDEF0.TextLabel" in n_plugins
 
 
 def test_saved_file_has_original_open_tables(tmp_path: Path) -> None:
@@ -201,7 +200,13 @@ def test_blank_archive_has_original_infrastructure(tmp_path: Path) -> None:
         zipfile.ZipFile(out).read("data/application_metadata.xml")
     )
     plugins = {v for k, v in meta.items() if k.startswith("Plugin_")}
-    assert "Attribute.IDEF0.TextLabel" in plugins
+    # Only plugins the current Ramus source actually registers
+    # (verified by running its engine; TextLabel was never in this codebase).
+    for p in plugins:
+        assert p != "Attribute.IDEF0.TextLabel", (
+            "blank archives must not declare plugins the original source "
+            "does not register"
+        )
 
     from slop_ramus.persistence import open_rsf
 
