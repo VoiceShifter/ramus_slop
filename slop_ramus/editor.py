@@ -44,6 +44,7 @@ from PySide6.QtCore import (
     QPointF,
     QPropertyAnimation,
     QRectF,
+    QSize,
     Qt,
 )
 from PySide6.QtGui import (
@@ -158,7 +159,7 @@ def doc_to_diagram(doc: dict[str, Any], diagram_id: str = "d_root") -> Diagram:
         diag.add_activity(
             ActivityBox(
                 id=f"a{i + 1}",
-                node_number=str(i + 1),
+                node_number=f"A{i + 1}",
                 name=str(a.get("name", f"Activity {i + 1}")),
                 bounds=FRectangle(
                     x=float(a.get("x", 100.0)),
@@ -1238,15 +1239,46 @@ class EditorCanvas(QWidget):
             return "end"
         return None
 
+    def _grab_shaft(self, seg: ArrowSegment, p: Point, event: Any) -> None:
+        """Start manipulating an arrow shaft at point p.
+
+        Priority is the user's: an interior waypoint drags; Ctrl+drag inserts
+        a break; a plain drag slides the grabbed segment.
+        """
+        self._win.select(seg.id)
+        wp = self._waypoint_at(p, seg)
+        if wp is not None:
+            self._state = "waypoint_drag"
+            self._waypoint_drag = (seg.id, wp)
+            return
+        si = self._shaft_segment_at(p, seg)
+        if si is None:
+            return
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            # Ctrl+drag: insert a break point and drag it
+            self._state = "shaft_drag"
+            snap_p = p
+            if self._win.snap_enabled:
+                snap_p = Point(snap_to_grid(p.x), snap_to_grid(p.y))
+            self._shaft_drag = (seg.id, si + 1, snap_p)
+            self._ghost_points = self._ghost_arrow_points(seg, si + 1, p)
+        else:
+            # Plain drag: slide the grabbed segment
+            self._state = "shaft_move"
+            self._shaft_move = (seg.id, si, p)
+            self._ghost_points = self._slide_segment(seg, si, p, p)
+        self.update()
+
     def _slide_segment(
         self, seg: ArrowSegment, idx: int, press: Point, at: Point
     ) -> list[Point]:
         """Copy of seg.points with segment idx slid perpendicular to its run.
 
-        Port-attached endpoints glide along their box face or the diagram
-        border and clamp at its edges (legacy PaintSector.Pin.move +
-        isMoveableFunctionPoint semantics); the move is refused when it
-        would pull an attachment off its face.
+        The user's drag always wins: an attachment that can glide along its
+        face (or the border) does so and clamps at the face edges; an
+        attachment whose face is PERPENDICULAR to the movement stays pinned
+        and gets an elbow inserted, so the segment still moves where the user
+        dragged it instead of the edit being refused.
         """
         orig = seg.points
         if len(orig) < 2 or not (0 <= idx <= len(orig) - 2):
@@ -1268,14 +1300,15 @@ class EditorCanvas(QWidget):
 
         diag = self._win.active_diagram()
         client_h = sheet_metrics(diag.width, diag.height).client_h
-        lo, hi = -math.inf, math.inf
-        for pt_idx in (idx, idx + 1):
+
+        def face_slide_range(pt_idx: int) -> tuple[float, float] | None:
+            """Clamp range when the attachment can glide; None = pinned."""
             if pt_idx == 0:
                 port = seg.start_port
             elif pt_idx == len(orig) - 1:
                 port = seg.end_port
             else:
-                continue
+                return None
             if port.connection_type == ConnectionType.FUNCTION:
                 box = (
                     diag.find_activity(port.activity_id)
@@ -1283,37 +1316,61 @@ class EditorCanvas(QWidget):
                     else None
                 )
                 if box is None:
-                    continue
+                    return None
                 fb = box.bounds
                 if port.side in (PortSide.LEFT, PortSide.RIGHT):
-                    if axis != "y":
-                        return list(orig)
-                    lo, hi = max(lo, fb.top), min(hi, fb.bottom)
-                else:
-                    if axis != "x":
-                        return list(orig)
-                    lo, hi = max(lo, fb.left), min(hi, fb.right)
-            elif port.connection_type == ConnectionType.BORDER:
+                    return (fb.top, fb.bottom) if axis == "y" else None
+                return (fb.left, fb.right) if axis == "x" else None
+            if port.connection_type == ConnectionType.BORDER:
                 if port.side in (PortSide.LEFT, PortSide.RIGHT):
-                    if axis != "y":
-                        return list(orig)
-                    lo, hi = max(lo, 0.0), min(hi, client_h)
-                else:
-                    if axis != "x":
-                        return list(orig)
-                    lo, hi = max(lo, 0.0), min(hi, diag.width)
+                    return (0.0, client_h) if axis == "y" else None
+                return (0.0, diag.width) if axis == "x" else None
+            return None
+
+        lo, hi = -math.inf, math.inf
+        pinned: set[int] = set()
+        for pt_idx in (idx, idx + 1):
+            rng = face_slide_range(pt_idx)
+            if rng is None:
+                # Either an interior point (free) or a perpendicular face:
+                # only pin when it really is a port endpoint.
+                is_port = pt_idx == 0 or pt_idx == len(orig) - 1
+                if is_port:
+                    pinned.add(pt_idx)
+                continue
+            lo, hi = max(lo, rng[0]), min(hi, rng[1])
         if lo > hi:
-            return list(orig)
+            lo, hi = hi, lo
         target = max(lo, min(hi, target))
         if math.isclose(target, base, abs_tol=1e-9):
             return list(orig)
-        pts = [Point(pt.x, pt.y) for pt in orig]
-        if axis == "y":
-            pts[idx] = Point(pts[idx].x, target)
-            pts[idx + 1] = Point(pts[idx + 1].x, target)
-        else:
-            pts[idx] = Point(target, pts[idx].y)
-            pts[idx + 1] = Point(target, pts[idx + 1].y)
+
+        # Build the new polyline: the grabbed segment moves to `target`;
+        # pinned port endpoints keep their position and gain an elbow.
+        pts: list[Point] = []
+        for j, pt in enumerate(orig):
+            if j == idx:
+                if j in pinned:
+                    pts.append(Point(pt.x, pt.y))  # keep the port anchor
+                    pts.append(
+                        Point(pt.x, target) if axis == "y" else Point(target, pt.y)
+                    )
+                else:
+                    pts.append(
+                        Point(pt.x, target) if axis == "y" else Point(target, pt.y)
+                    )
+            elif j == idx + 1:
+                if j in pinned:
+                    pts.append(
+                        Point(pt.x, target) if axis == "y" else Point(target, pt.y)
+                    )
+                    pts.append(Point(pt.x, pt.y))  # keep the port anchor
+                else:
+                    pts.append(
+                        Point(pt.x, target) if axis == "y" else Point(target, pt.y)
+                    )
+            else:
+                pts.append(Point(pt.x, pt.y))
         return prune_collinear_points(pts)
 
     def _drop_target_at(
@@ -1835,7 +1892,15 @@ class EditorCanvas(QWidget):
             self._move = (box.id, box.bounds.x, box.bounds.y, p.x, p.y)
             return
 
-        # 3b. Arrow label -> select the arrow and prepare a label drag
+        # 3b. Arrow shaft -> select and grab it. This runs BEFORE the label
+        #     test: labels usually sit on top of their own line, and the user
+        #     aiming at the line must get the line, not the label.
+        seg = self._segment_at(p)
+        if seg is not None:
+            self._grab_shaft(seg, p, event)
+            return
+
+        # 3c. Arrow label -> select the arrow and prepare a label drag
         lbl = self._label_at(p)
         if lbl is not None:
             self._win.select(lbl.id)
@@ -1843,40 +1908,7 @@ class EditorCanvas(QWidget):
             self._label_move = (lbl.id, self._label_bounds(lbl), p.x, p.y)
             return
 
-        # 4. Arrow shaft -> select and grab it. Default drag MOVES the
-        #    grabbed segment (perpendicular slide: attachments glide along
-        #    their box face / the border, like the original's sector pins);
-        #    Ctrl+drag inserts a break point at the grab spot instead.
-        seg = self._segment_at(p)
-        if seg is not None:
-            self._win.select(seg.id)
-            wp = self._waypoint_at(p, seg)
-            if wp is not None:
-                self._state = "waypoint_drag"
-                self._waypoint_drag = (seg.id, wp)
-                return
-            si = self._shaft_segment_at(p, seg)
-            if si is None:
-                return
-            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-                # Ctrl+drag: insert a break point and drag it
-                self._state = "shaft_drag"
-                snap_p = p
-                if self._win.snap_enabled:
-                    snap_p = Point(snap_to_grid(p.x), snap_to_grid(p.y))
-                self._shaft_drag = (seg.id, si + 1, snap_p)
-                self._ghost_points = self._ghost_arrow_points(
-                    seg, si + 1, p
-                )
-            else:
-                # Default: slide the grabbed segment
-                self._state = "shaft_move"
-                self._shaft_move = (seg.id, si, p)
-                self._ghost_points = self._slide_segment(seg, si, p, p)
-            self.update()
-            return
-
-        # 4b. Border strip -> spawn an arrow from the boundary directly
+        # 4. Border strip -> spawn an arrow from the boundary directly
         #     (no mode change), like the original's border zones.
         strip = self._border_strip_at(p)
         if strip is not None:
@@ -2898,32 +2930,38 @@ class EditorWindow(QMainWindow):
         self._update_title()
 
     def _build_toolbar(self) -> None:
-        """Main toolbar: file, undo/redo, drawing-tool modes, zoom, navigation."""
-        from PySide6.QtWidgets import QStyle, QToolBar
+        """Main toolbar: file, undo/redo, drawing-tool modes, zoom, navigation.
 
-        style = self.style()
+        Icons come from the bundled Breeze set (``slop_ramus/icons/``) so the
+        toolbar looks the same everywhere - see ``slop_ramus/icons.py``.
+        """
+        from PySide6.QtWidgets import QToolBar
+
+        from slop_ramus.icons import icon as bundled_icon
+
         tb = QToolBar("Main")
         tb.setMovable(False)
-        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        tb.setIconSize(QSize(22, 22))
         self.addToolBar(tb)
 
-        def add(
-            text: str,
-            handler: Any,
-            icon: QStyle.StandardPixmap | None = None,
-        ) -> QAction:
+        def add(text: str, handler: Any, icon_name: str) -> QAction:
             act = QAction(text, self)
-            if icon is not None:
-                act.setIcon(style.standardIcon(icon))
+            ico = bundled_icon(icon_name)
+            if ico is not None:
+                act.setIcon(ico)
+            act.setToolTip(text)
+            act.setStatusTip(text)
             act.triggered.connect(handler)
             tb.addAction(act)
             return act
 
-        add("Open", self._open_dialog, QStyle.StandardPixmap.SP_DialogOpenButton)
-        add("Save", lambda: self.save(), QStyle.StandardPixmap.SP_DialogSaveButton)
+        add("New", self._new_model, "new")
+        add("Open", self._open_dialog, "open")
+        add("Save", lambda: self.save(), "save")
         tb.addSeparator()
-        add("Undo", self.undo, QStyle.StandardPixmap.SP_ArrowBack)
-        add("Redo", self.redo, QStyle.StandardPixmap.SP_ArrowForward)
+        add("Undo", self.undo, "undo")
+        add("Redo", self.redo, "redo")
         tb.addSeparator()
 
         from PySide6.QtGui import QActionGroup
@@ -2931,12 +2969,17 @@ class EditorWindow(QMainWindow):
         group = QActionGroup(self)
         for mode_name, label in (
             ("select", "Select"),
-            ("box", "Box"),
-            ("arrow", "Arrow"),
+            ("box", "Add Box"),
+            ("arrow", "Draw Arrow"),
         ):
             act = QAction(label, self)
+            ico = bundled_icon(mode_name)
+            if ico is not None:
+                act.setIcon(ico)
             act.setCheckable(True)
             act.setChecked(mode_name == self._mode)
+            act.setToolTip(label)
+            act.setStatusTip(label)
             act.triggered.connect(
                 lambda checked, m=mode_name: self.set_mode(m)
             )
@@ -2944,14 +2987,14 @@ class EditorWindow(QMainWindow):
             tb.addAction(act)
             self._mode_actions[mode_name] = act
         tb.addSeparator()
-        add("Zoom In", self.zoom_in)
-        add("Zoom Out", self.zoom_out)
-        add("Fit", self.zoom_fit)
+        add("Zoom In", self.zoom_in, "zoom_in")
+        add("Zoom Out", self.zoom_out, "zoom_out")
+        add("Fit", self.zoom_fit, "fit")
         tb.addSeparator()
-        add("Go Up", self.go_up)
-        add("Drill Down", self.drill_down)
+        add("Go Up", self.go_up, "go_up")
+        add("Drill Down", self.drill_down, "drill_down")
         tb.addSeparator()
-        add("Diagnostics", self.run_diagnostics)
+        add("Diagnostics", self.run_diagnostics, "diagnostics")
 
         # Settings button pinned to the rightmost end of the toolbar.
         spacer = QWidget(tb)
@@ -2959,7 +3002,33 @@ class EditorWindow(QMainWindow):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
         )
         tb.addWidget(spacer)
-        add("Settings", self.toggle_settings_drawer)
+        add("Settings", self.toggle_settings_drawer, "settings")
+
+    def _new_model(self) -> None:
+        """Start an empty model (context diagram with no boxes yet)."""
+        from PySide6.QtWidgets import QMessageBox
+
+        if self._dirty:
+            answer = QMessageBox.question(
+                self,
+                "Unsaved changes",
+                "Discard unsaved changes and start a new model?",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        self._root = Diagram("d_root", "Model", node_index="A0")
+        self._crumbs = [self._root]
+        self._path = None
+        self._fmt = None
+        self._rsf_archive = None
+        self._selected_id = None
+        self.undo_stack = GUIUndoStack()
+        self._dirty = False
+        self._id_seq = 0
+        self.properties.setPlainText("")
+        self._update_title()
+        self._update_status()
+        self.canvas.update()
 
     # -- settings drawer -----------------------------------------------------
 
@@ -3069,7 +3138,7 @@ class EditorWindow(QMainWindow):
         n = len(diag.activities)
         box = ActivityBox(
             id=f"a{self.next_id()}",
-            node_number=str(n + 1),
+            node_number=f"A{n + 1}",
             name=f"Activity {n + 1}",
             bounds=FRectangle(
                 STAIR_X0 + n * STAIR_DX,
@@ -3090,6 +3159,8 @@ class EditorWindow(QMainWindow):
         self._action(file_menu, "Save &As…", "Ctrl+Shift+S", lambda: self.save_as())
         self._action(file_menu, "Export &PNG…", "", lambda: self._export_dialog("png"))
         self._action(file_menu, "Export &SVG…", "", lambda: self._export_dialog("svg"))
+        self._action(file_menu, "Export All Levels (PNG)…", "", lambda: self._export_all_levels("png"))
+        self._action(file_menu, "Export All Levels (SVG)…", "", lambda: self._export_all_levels("svg"))
         file_menu.addSeparator()
         self._action(file_menu, "&Quit", "Ctrl+Q", self.close)
 
@@ -3139,6 +3210,45 @@ class EditorWindow(QMainWindow):
         )
         if path:
             self.load_path(path)
+
+    def _export_all_levels(self, fmt: str) -> None:
+        """Export every diagram in the hierarchy (root + all decompositions),
+        one file per level, named by node index - like the original Ramus."""
+        from pathlib import Path as P
+
+        from PySide6.QtWidgets import QFileDialog
+
+        base_dir = QFileDialog.getExistingDirectory(
+            self, f"Export all levels as {fmt.upper()} - choose directory"
+        )
+        if not base_dir:
+            return
+        try:
+            from slop_ramus.mcp.server import _render_doc
+
+            exported = []
+            for diag in self._root.all_diagrams():
+                node = diag.node_index or diag.id
+                safe = node.replace("/", "_").replace("\\", "_")
+                out_path = str(P(base_dir) / f"{safe}.{fmt}")
+                png_path = out_path if fmt in ("png", "both") else None
+                svg_path = out_path if fmt in ("svg", "both") else None
+                _render_doc(
+                    diagram_to_doc(diag),
+                    fmt,
+                    png_path,
+                    svg_path,
+                    diag.width,
+                    diag.height,
+                )
+                exported.append(f"{node} -> {out_path}")
+            self.statusBar().showMessage(
+                f"Exported {len(exported)} diagram(s) to {base_dir}"
+            )
+        except Exception as e:
+            QMessageBox.critical(
+                self, "Export error", f"Failed to export levels: {e}"
+            )
 
     def _export_dialog(self, fmt: str) -> None:
         from slop_ramus.mcp.server import _render_doc

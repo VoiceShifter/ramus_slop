@@ -97,10 +97,10 @@ def test_fit_tries_the_minimum_size(qapp) -> None:
     This box is sized so that only the minimum size fits; the fitter must
     return the minimum (and report a fit), not the size above it.
     """
-    reserved, _full = _box_rects(REAL_BOX_W, REAL_BOX_H)
-    # This name wraps to 28px at 6pt but 44px at 7pt against the 33.1px
+    reserved, _full = _box_rects(80.0, 60.0)
+    # This name wraps to 36px at 6pt but 56px at 7pt against the 38px
     # reserved rect, so only the minimum size fits (robust premise).
-    name = "Контролировать изменения и управлять рисками"
+    name = "Контролировать изменения и управлять рисками в проекте"
     base = QFont(BOX_FONT_FAMILY, BOX_FONT_SIZE)
 
     # Confirm the premise inside the reserved rect: the minimum size fits,
@@ -197,7 +197,7 @@ def test_label_height_grows_to_fit_wrapped_text(qapp) -> None:
     an explicit 10pt font here so the wrap maths match the pinned metrics.
     """
     name = "Базовые и актуализированные планы проектов"
-    stored_w, stored_h = 235.0, 25.0
+    stored_w, stored_h = 235.0, 18.0
     fm = QFontMetrics(QFont(BOX_FONT_FAMILY, FRAME_FONT_SIZE))
     needed = _wrapped_text_height(fm, name, stored_w, LABEL_FLAGS)
     assert needed > stored_h, "premise: the stored bounds are too short"

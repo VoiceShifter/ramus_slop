@@ -27,3 +27,9 @@ slop_ramus/.ripgreprc
 slop_ramus/.vscode
 slop_ramus/.zprofile
 slop_ramus/.zshrc
+
+# Export artifacts
+A-0.png
+A0.png
+to_be.png
+*.rsf.tmp

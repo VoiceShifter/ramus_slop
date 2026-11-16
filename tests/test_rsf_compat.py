@@ -14,6 +14,8 @@ from __future__ import annotations
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from slop_ramus.core.enums import ConnectionType, PortSide
 from slop_ramus.core.geometry import FRectangle, Point
 from slop_ramus.core.metamodel import ActivityBox, ArrowSegment, Diagram, Port
@@ -46,6 +48,8 @@ ORIGINAL_OPEN_TABLES = [
 
 
 def test_saved_file_preserves_original_structure(tmp_path: Path) -> None:
+    if not (PROJECT_ROOT / "as_is.rsf").exists():
+        pytest.skip("as_is.rsf not on disk")
     """A load+save round trip keeps every file of the original archive and
     re-serializes only the tables the save manages."""
     diagram, archive = load_rsf_with_archive(PROJECT_ROOT / "as_is.rsf")
@@ -97,6 +101,8 @@ def test_saved_file_preserves_original_structure(tmp_path: Path) -> None:
 
 
 def test_saved_file_has_original_open_tables(tmp_path: Path) -> None:
+    if not (PROJECT_ROOT / "as_is.rsf").exists():
+        pytest.skip("as_is.rsf not on disk")
     """Every table the original's open path loads exists after our save."""
     diagram, archive = load_rsf_with_archive(PROJECT_ROOT / "as_is.rsf")
     out = tmp_path / "roundtrip.rsf"
@@ -108,6 +114,8 @@ def test_saved_file_has_original_open_tables(tmp_path: Path) -> None:
 
 
 def test_saved_file_keeps_unmodelled_elements(tmp_path: Path) -> None:
+    if not (PROJECT_ROOT / "as_is.rsf").exists():
+        pytest.skip("as_is.rsf not on disk")
     """Elements this model does not own (the model tree root, other
     qualifiers) survive the merge - only owned rows are replaced."""
     from slop_ramus.persistence import open_rsf
@@ -136,6 +144,8 @@ def test_saved_file_keeps_unmodelled_elements(tmp_path: Path) -> None:
 
 
 def test_editor_save_keeps_original_archive(tmp_path: Path) -> None:
+    if not (PROJECT_ROOT / "as_is.rsf").exists():
+        pytest.skip("as_is.rsf not on disk")
     """The editor holds the loaded archive and passes it on save, so its
     .rsf output keeps the original's structure."""
     import os

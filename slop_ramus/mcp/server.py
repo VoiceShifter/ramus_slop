@@ -357,7 +357,7 @@ def _compute_balance(doc: dict[str, Any]) -> dict[str, Any]:
 def _new_activity(spec: dict[str, Any], index: int) -> dict[str, Any]:
     return {
         "name": spec.get("name") or f"Activity {index + 1}",
-        "node_number": str(index + 1),
+        "node_number": f"A{index + 1}",
         # Dominance-diagonal (staircase) default placement, like the
         # original's box placement - no more boxes floating top-left. The
         # 200/120 steps exceed the 160x80 default size, so consecutive

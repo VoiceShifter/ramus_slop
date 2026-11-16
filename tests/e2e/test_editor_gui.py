@@ -1199,7 +1199,7 @@ def test_edit_selected_box_applies_dialog_values(qapp, tmp_e2e_dir, monkeypatch)
 
     win.undo()
     assert box.name == "First"
-    assert box.node_number == "1"
+    assert box.node_number == "A1"
     assert box.background_color == "#FFFFFF"
     assert box.font_name == "Arial"
     assert box.font_size == 12
@@ -1678,4 +1678,73 @@ def test_resize_can_shrink_back_after_growing(qapp, tmp_e2e_dir, monkeypatch) ->
     req_w, req_h = (60.0, 40.0)  # max(MIN_BOX, text_required("First"))
     assert box.bounds.width == pytest.approx(req_w)
     assert box.bounds.height == pytest.approx(req_h)
+
+def test_editor_shaft_drag_wins_over_overlapping_label(qapp, tmp_e2e_dir, monkeypatch) -> None:
+    """Regression: clicking the arrow LINE where its label overlaps must grab
+    the shaft (and slide it), not the label. Labels sit on top of their own
+    line, so the label hit-test used to steal every shaft drag."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    canvas = win.canvas
+    diag = win.active_diagram()
+    seg = diag.segments[0]
+    original = [p.to_list() for p in seg.points]
+
+    # Put the label ON the line (the common case: labels are drawn over
+    # their own shaft), then grab the line at that spot.
+    mid_x = (seg.points[0].x + seg.points[1].x) / 2.0
+    mid_y = seg.points[0].y
+    seg.text_bounds = FRectangle(mid_x - 20.0, mid_y - 6.0, 60.0, 14.0)
+    assert seg.text_bounds.contains_point(Point(mid_x, mid_y)), (
+        "premise: the label rect covers the line at the grab point"
+    )
+
+    _mouse(canvas, QEvent.Type.MouseButtonPress, mid_x, mid_y)
+    assert canvas._state == "shaft_move", (
+        f"shaft drag must win over the label, got state {canvas._state!r}"
+    )
+    _mouse(canvas, QEvent.Type.MouseMove, mid_x, mid_y - 24.0)
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, mid_x, mid_y - 24.0)
+
+    assert [p.to_list() for p in seg.points] != original
+    assert seg.is_manhattan()
+    win.undo()
+    assert [p.to_list() for p in seg.points] == original
+
+
+def test_editor_slide_segment_perpendicular_port_keeps_anchor(qapp) -> None:
+    """A segment whose attachment face is perpendicular to the drag must still
+    move: the port anchor stays put and an elbow is inserted, instead of the
+    edit being refused by an internal routing rule."""
+    from slop_ramus.core.enums import ConnectionType, PortSide
+    from slop_ramus.core.geometry import FRectangle, Point
+    from slop_ramus.core.metamodel import ActivityBox, ArrowSegment, Port
+
+    win = EditorWindow()
+    win.resize(1180, 760)
+    win.show()
+    qapp.processEvents()
+    diag = win.active_diagram()
+    diag.add_activity(ActivityBox("b1", "A1", "Box", FRectangle(200, 100, 160, 80)))
+
+    # Arrow anchored on the box's TOP face but whose first segment is
+    # horizontal - the perpendicular case that used to be refused.
+    seg = ArrowSegment(
+        "s1", "st1", "Perp",
+        Port(PortSide.TOP, ConnectionType.FUNCTION, activity_id="b1"),
+        Port(PortSide.RIGHT, ConnectionType.BORDER),
+        points=[Point(280, 100), Point(400, 100), Point(400, 300)],
+    )
+    diag.add_segment(seg)
+    canvas = win.canvas
+
+    slid = canvas._slide_segment(seg, 0, Point(340, 100), Point(340, 140))
+
+    assert [p.to_list() for p in slid] != [p.to_list() for p in seg.points], (
+        "the drag was refused - user input must win"
+    )
+    # Port anchor preserved, and the grabbed segment moved down.
+    assert slid[0].x == 280.0 and slid[0].y == 100.0
+    assert any(abs(p.y - 139.0) < 0.01 for p in slid), (
+        f"segment did not move to the drag position: {[p.to_list() for p in slid]}"
+    )
 

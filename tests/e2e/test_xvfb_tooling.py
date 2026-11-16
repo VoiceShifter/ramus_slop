@@ -67,8 +67,9 @@ def test_capture_viewer_screenshot(tmp_e2e_dir) -> None:
         for x in range(0, img.width, 8)
         for y in range(0, img.height, 8)
     ]
-    white = sum(1 for p in samples if all(c > 240 for c in p))
-    assert white / len(samples) > 0.25
+    # The sheet is cream (255, 255, 235), not pure white - count it too.
+    sheet = sum(1 for p in samples if all(c > 230 for c in p))
+    assert sheet / len(samples) > 0.25
 
 
 def test_capture_rejects_unknown_app(tmp_e2e_dir) -> None:

@@ -780,10 +780,16 @@ def load_json(
     """Loads a Diagram hierarchy from disk or stream in .idef0.json format."""
     if isinstance(path_or_fp, (str, Path)):
         target_path = Path(path_or_fp)
-        with target_path.open("r", encoding="utf-8") as f:
-            data = json.load(f)
+        try:
+            with target_path.open("r", encoding="utf-8") as f:
+                data = json.load(f)
+        except OSError as e:
+            raise ValueError(f"Cannot read {target_path}: {e}") from e
     elif hasattr(path_or_fp, "read"):
-        data = json.load(path_or_fp)
+        try:
+            data = json.load(path_or_fp)
+        except (OSError, ValueError) as e:
+            raise ValueError(f"Cannot read JSON stream: {e}") from e
     else:
         raise TypeError(f"Unsupported source type: {type(path_or_fp).__name__}")
 

@@ -81,13 +81,14 @@ SHEET_H = 555.0
 TOP_FRACTION = 0.6  # TOP_PART_A = height / 5 * 0.6
 BOTTOM_FRACTION = 0.4  # BOTTOM_PART_A = height / 5 * 0.4
 
-FRAME_FONT_SIZE = 10
-BOX_FONT_SIZE = 12
+FRAME_FONT_SIZE = 8
+BOX_FONT_SIZE = 9
 BOX_FONT_FAMILY = "Arial"
 # Interior margin between a box border and its text, per side.
 BOX_TEXT_MARGIN = 3.0
 # Legacy Ramus DEFAULT_ARROW_FONT is Dialog 8pt (PaintSector.java).
 ARROW_FONT_SIZE = 8
+NODE_FONT_SIZE = 7  # node codes render smaller than titles
 
 STATUS_NAMES = ("DRAFT", "RECOMMENDED", "PUBLICATION", "")
 
@@ -551,9 +552,10 @@ def _paint_activity(
     painter.setBrush(Qt.BrushStyle.NoBrush)
     painter.drawText(text_rect, wrap_flags, name)
 
-    # Node code, right-aligned in the bottom-right corner
+    # Node code, right-aligned in the bottom-right corner,
+    # smaller than the title (like the original)
     if node:
-        painter.setFont(QFont(str(act.get("font_name", BOX_FONT_FAMILY)), BOX_FONT_SIZE))
+        painter.setFont(QFont(str(act.get("font_name", BOX_FONT_FAMILY)), NODE_FONT_SIZE))
         fm = painter.fontMetrics()
         code_h = fm.height() * 0.7
         painter.drawText(
@@ -602,9 +604,9 @@ def _paint_arrow(painter: Any, arr: dict[str, Any], dy: float) -> None:
     painter.setBrush(Qt.BrushStyle.NoBrush)
     painter.drawPolyline(QPolygonF([QPointF(p.x, p.y) for p in pts]))
 
-    # The original draws arrowheads ONLY where an arrow enters a function
-    # box - never at the diagram border and never at branch/join junctions
-    # (verified against the running application).
+    # Arrowheads at the arrow's terminus: at box entries AND at the diagram
+    # border (output arrows point outward toward the boundary). Only
+    # branch/join junctions (crosspoints) have no arrowhead.
     end_type = str(arr.get("end_type") or "").lower()
     if not end_type:
         target = arr.get("target")
@@ -612,7 +614,7 @@ def _paint_arrow(painter: Any, arr: dict[str, Any], dy: float) -> None:
             end_type = "border"
         else:
             end_type = "function"
-    if len(pts) >= 2 and end_type == "function":
+    if len(pts) >= 2 and end_type != "spot":
         tip, v1, v2 = compute_arrowhead_from_shaft(pts)
         poly = QPolygonF()
         poly.append(QPointF(tip.x, tip.y))

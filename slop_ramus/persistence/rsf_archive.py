@@ -239,6 +239,89 @@ def decode_visual_attributes(blob: bytes) -> dict[str, Any] | None:
     }
 
 
+def _typed_stroke_kind(stroke_style: int) -> str:
+    """STROKE_KIND field value for a stroke style (PaintSector.saveVisual)."""
+    if 18 <= stroke_style <= 20:
+        return "way"
+    if 15 <= stroke_style <= 17:
+        return "arrowed"
+    return "basic"
+
+
+def _typed_stroke_type(stroke_style: int) -> int | None:
+    """STROKE_TYPE field value (Way/ArrowedStroke type; None for basic)."""
+    if 18 <= stroke_style <= 20:
+        return stroke_style - 18
+    if 15 <= stroke_style <= 17:
+        return stroke_style - 15
+    return None
+
+
+def _typed_stroke_width(stroke_style: int) -> float:
+    """STROKE_WIDTH field value for a basic stroke (mirrors the blob encoder)."""
+    return min(4, max(0, stroke_style // 3)) + 0.5
+
+
+def _typed_stroke_dash(stroke_style: int) -> str | None:
+    """STROKE_DASH field value (comma-separated floats; None = solid)."""
+    pattern = stroke_style % 3 if 0 <= stroke_style <= 14 else 0
+    m = min(4, max(0, stroke_style // 3)) + 1
+    if pattern == 1:
+        return f"{5.0 * m},{5.0 * m}"
+    if pattern == 2:
+        return f"{5.0 * m},{5.0 * m},{float(m)},{5.0 * m}"
+    return None
+
+
+def decode_visual_from_fields(row: dict[str, Any]) -> dict[str, Any] | None:
+    """Decode typed visual fields (the modern format the original writes).
+
+    PaintSector.saveVisual stores stroke/font/color as typed SectorPersistent
+    fields (STROKE_KIND, STROKE_WIDTH, ..., FONT_NAME, COLOR); the
+    VISUAL_ATTRIBUTES blob is the deprecated fallback. Returns None when no
+    typed visual state exists (caller falls back to the blob).
+    """
+    if row.get("STROKE_KIND") is None:
+        return None
+
+    kind = str(row["STROKE_KIND"]).strip().lower()
+    stroke_style = 0
+    if kind == "basic":
+        width = row.get("STROKE_WIDTH")
+        width = float(width) if width is not None else 1.0
+        dash = str(row.get("STROKE_DASH") or "").strip()
+        dash_count = len([d for d in dash.split(",") if d.strip()]) if dash else 0
+        a = min(4, max(0, round(width - 0.5)))
+        if dash_count == 2:
+            stroke_style = 3 * a + 1  # dashed
+        elif dash_count == 4:
+            stroke_style = 3 * a + 2  # dash-dot
+        else:
+            stroke_style = 3 * a  # solid
+    elif kind == "way":
+        stroke_style = 18 + int(row.get("STROKE_TYPE") or 0)
+    elif kind == "arrowed":
+        stroke_style = 15 + int(row.get("STROKE_TYPE") or 0)
+
+    font_name = str(row.get("FONT_NAME") or "Arial")
+    font_size = int(row.get("FONT_SIZE") or 8)
+    font_style = FONT_STYLE_FROM_INT.get(int(row.get("FONT_STYLE") or 0), "plain")
+
+    color = "#000000"
+    c = row.get("COLOR")
+    if c is not None:
+        u = int(c) & 0xFFFFFFFF  # ARGB int (Color.getRGB())
+        color = f"#{(u >> 16) & 0xFF:02X}{(u >> 8) & 0xFF:02X}{u & 0xFF:02X}"
+
+    return {
+        "stroke_style": stroke_style,
+        "font_name": font_name,
+        "font_size": font_size,
+        "font_style": font_style,
+        "color": color,
+    }
+
+
 def encode_visual_attributes(
     stroke_style: int, font_name: str, font_size: int, font_style: str, color: str
 ) -> bytes:
@@ -532,8 +615,11 @@ class RSFArchive:
     @classmethod
     def from_file(cls, path: str | Path) -> RSFArchive:
         p = Path(path)
-        with open(p, "rb") as f:
-            archive = cls.from_bytes(f.read())
+        try:
+            with open(p, "rb") as f:
+                archive = cls.from_bytes(f.read())
+        except OSError as e:
+            raise ValueError(f"Cannot read RSF archive {p}: {e}") from e
         archive.source_path = str(p.resolve())
         return archive
 
@@ -621,9 +707,13 @@ class RSFArchive:
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp_file = dest.with_suffix(".rsf.tmp")
         data = self.to_bytes()
-        with open(tmp_file, "wb") as f:
-            f.write(data)
-        tmp_file.replace(dest)
+        try:
+            with open(tmp_file, "wb") as f:
+                f.write(data)
+            tmp_file.replace(dest)
+        except OSError as e:
+            tmp_file.unlink(missing_ok=True)
+            raise ValueError(f"Cannot write RSF archive {dest}: {e}") from e
         self.source_path = str(dest.resolve())
 
 
@@ -864,7 +954,7 @@ class RSFMetamodelMapper:
 
             act = ActivityBox(
                 id=str(eid),
-                node_number=str(idx),
+                node_number=f"{model_letter}{idx}",
                 name=name,
                 bounds=bounds,
                 background_color=bg_hex,
@@ -988,13 +1078,16 @@ class RSFMetamodelMapper:
                     if el_rec and el_rec.get("ELEMENT_NAME"):
                         st_name = str(el_rec["ELEMENT_NAME"])
 
-            # Visual attributes: stroke / font / color blob
-            vis = s_elem.get("VISUAL_ATTRIBUTES") if s_elem else None
-            visual = (
-                decode_visual_attributes(bytes(vis))
-                if isinstance(vis, (bytes, bytearray)) and vis
-                else None
-            )
+            # Visual attributes: typed fields first (the modern format the
+            # original writes), then the deprecated VISUAL_ATTRIBUTES blob.
+            visual = decode_visual_from_fields(s_elem) if s_elem else None
+            if visual is None:
+                vis = s_elem.get("VISUAL_ATTRIBUTES") if s_elem else None
+                visual = (
+                    decode_visual_attributes(bytes(vis))
+                    if isinstance(vis, (bytes, bytearray)) and vis
+                    else None
+                )
 
             segment = ArrowSegment(
                 id=str(sid),
@@ -1378,10 +1471,22 @@ class RSFMetamodelMapper:
                     sector_table.rows.append({
                         "ALTERNATIVE_TEXT": seg.stream_name,
                         "ATTRIBUTE_ID": ids["F_SECTOR_ATTRIBUTE"],
+                        "COLOR": color_hex_to_int32(seg.color),
                         "CREATE_POS": 0.0,
                         "CREATE_STATE": -1,
                         "ELEMENT_ID": sid,
+                        "FONT_NAME": seg.font_name,
+                        "FONT_SIZE": seg.font_size,
+                        "FONT_STYLE": FONT_STYLE_TO_INT.get(seg.font_style, 0),
                         "SHOW_TEXT": 1 if seg.show_text else 0,
+                        "STROKE_DASH": _typed_stroke_dash(seg.stroke_style),
+                        "STROKE_DASH_PHASE": 0.0,
+                        "STROKE_END_CAP": 2,
+                        "STROKE_KIND": _typed_stroke_kind(seg.stroke_style),
+                        "STROKE_LINE_JOIN": 0,
+                        "STROKE_MITER_LIMIT": 1.0,
+                        "STROKE_TYPE": _typed_stroke_type(seg.stroke_style),
+                        "STROKE_WIDTH": _typed_stroke_width(seg.stroke_style),
                         "TEXT_ALIGMENT": 0,
                         "VISUAL_ATTRIBUTES": encode_visual_attributes(
                             seg.stroke_style,
@@ -1532,8 +1637,12 @@ class RSFMetamodelMapper:
             ("STYLE", "INTEGER"), ("VALUE_BRANCH_ID", "BIGINT"),
         ]))
         archive.set_table("data/IDEF0/attribute_sectors.xml", mk_tbl("attribute_sectors", [
-            ("ALTERNATIVE_TEXT", "CLOB"), ("ATTRIBUTE_ID", "BIGINT"), ("CREATE_POS", "DOUBLE"),
-            ("CREATE_STATE", "INTEGER"), ("ELEMENT_ID", "BIGINT"), ("SHOW_TEXT", "INTEGER"),
+            ("ALTERNATIVE_TEXT", "CLOB"), ("ATTRIBUTE_ID", "BIGINT"), ("COLOR", "INTEGER"),
+            ("CREATE_POS", "DOUBLE"), ("CREATE_STATE", "INTEGER"), ("ELEMENT_ID", "BIGINT"),
+            ("FONT_NAME", "CLOB"), ("FONT_SIZE", "INTEGER"), ("FONT_STYLE", "INTEGER"),
+            ("SHOW_TEXT", "INTEGER"), ("STROKE_DASH", "CLOB"), ("STROKE_DASH_PHASE", "DOUBLE"),
+            ("STROKE_END_CAP", "INTEGER"), ("STROKE_KIND", "CLOB"), ("STROKE_LINE_JOIN", "INTEGER"),
+            ("STROKE_MITER_LIMIT", "DOUBLE"), ("STROKE_TYPE", "INTEGER"), ("STROKE_WIDTH", "DOUBLE"),
             ("TEXT_ALIGMENT", "INTEGER"), ("VISUAL_ATTRIBUTES", "VARBINARY"), ("VALUE_BRANCH_ID", "BIGINT"),
         ]))
         archive.set_table("data/IDEF0/attribute_sector_borders.xml", mk_tbl("attribute_sector_borders", [

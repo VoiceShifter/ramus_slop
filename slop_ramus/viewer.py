@@ -83,14 +83,10 @@ def load_document(path: str) -> dict[str, Any]:
 
 
 def _default_view(diagram: Diagram) -> Diagram:
-    """Return the diagram the original Ramus opens by default.
+    """Return the diagram to open by default: the top level (context).
 
-    A single-box root is the A-0 context view; the original's working view
-    is its decomposition (A0). """
-    if len(diagram.activities) == 1:
-        child = diagram.find_diagram(diagram.activities[0].decomposition_id or "")
-        if child is not None:
-            return child
+    The original Ramus opens the context (A-0) first, like opening a
+    document and seeing the title page before the contents."""
     return diagram
 
 

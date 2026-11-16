@@ -218,7 +218,8 @@ class TestF02TableToXMLSerializer:
         xml_str = TableToXML.dump_to_string(table)
         assert '<table generate-from-table="empty_test"' in xml_str
         assert "<fields>\n</fields>" in xml_str
-        assert "<data>\n</data>" in xml_str
+        # Zero-whitespace data section (original SAX parser compatible)
+        assert "<data></data>" in xml_str
 
         parsed = XMLToTable(xml_str).parse()
         assert parsed.name == "empty_test"
