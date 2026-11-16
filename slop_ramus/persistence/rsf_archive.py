@@ -116,6 +116,10 @@ ATTR_SECTOR_BORDER_END = 42
 ATTR_PROJECT_PREFERENCES = 45
 ATTR_ACTIVITY_NAME_DEFAULT = 55
 
+# Java Font style bits (Font.PLAIN/BOLD/ITALIC) <-> metamodel font_style
+FONT_STYLE_TO_INT = {"plain": 0, "bold": 1, "italic": 2, "bold_italic": 3}
+FONT_STYLE_FROM_INT = {v: k for k, v in FONT_STYLE_TO_INT.items()}
+
 ACTIVE_BRANCH_ID = 0
 DELETED_BRANCH_MAX = 2147483647
 
@@ -500,6 +504,7 @@ class RSFMetamodelMapper:
         text_table = archive.get_table("data/Core/attribute_texts.xml")
         rect_table = archive.get_table("data/IDEF0/attribute_rectangles.xml")
         color_table = archive.get_table("data/IDEF0/attribute_colors.xml")
+        font_table = archive.get_table("data/IDEF0/attribute_fonts.xml")
         sector_table = archive.get_table("data/IDEF0/attribute_sectors.xml")
         border_table = archive.get_table("data/IDEF0/attribute_sector_borders.xml")
         point_table = archive.get_table("data/IDEF0/attribute_sector_points.xml")
@@ -513,6 +518,7 @@ class RSFMetamodelMapper:
         texts = text_table.rows if text_table else []
         rects = rect_table.rows if rect_table else []
         colors = color_table.rows if color_table else []
+        fonts = font_table.rows if font_table else []
         sectors = sector_table.rows if sector_table else []
         borders = border_table.rows if border_table else []
         points = point_table.rows if point_table else []
@@ -600,6 +606,24 @@ class RSFMetamodelMapper:
             bg_hex = int32_to_color_hex(bg_int) if bg_int is not None else "#FFFFFF"
             fg_hex = int32_to_color_hex(fg_int) if fg_int is not None else "#000000"
 
+            f_row = next(
+                (
+                    f
+                    for f in fonts
+                    if f.get("ELEMENT_ID") == eid
+                    and f.get("ATTRIBUTE_ID") == ids["F_FONT"]
+                ),
+                None,
+            )
+            font_name = str(f_row["NAME"]) if f_row and f_row.get("NAME") else "Arial"
+            font_size = int(f_row["SIZE"]) if f_row and f_row.get("SIZE") else 12
+            style_int = (
+                int(f_row["STYLE"])
+                if f_row and f_row.get("STYLE") is not None
+                else 0
+            )
+            font_style = FONT_STYLE_FROM_INT.get(style_int, "plain")
+
             act = ActivityBox(
                 id=str(eid),
                 node_number=str(idx),
@@ -607,6 +631,9 @@ class RSFMetamodelMapper:
                 bounds=bounds,
                 background_color=bg_hex,
                 foreground_color=fg_hex,
+                font_name=font_name,
+                font_size=font_size,
+                font_style=font_style,
             )
             diagram.add_activity(act)
 
@@ -1013,9 +1040,9 @@ class RSFMetamodelMapper:
                     font_table.rows.append({
                         "ATTRIBUTE_ID": ids["F_FONT"],
                         "ELEMENT_ID": eid,
-                        "NAME": "Dialog",
-                        "SIZE": 10,
-                        "STYLE": 0,
+                        "NAME": act.font_name,
+                        "SIZE": act.font_size,
+                        "STYLE": FONT_STYLE_TO_INT.get(act.font_style, 0),
                         "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
                     })
 

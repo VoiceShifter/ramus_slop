@@ -9,6 +9,16 @@ Features (matching the tier1 GUI contracts, features 35-41):
     rename (double-click on box), delete (Del) with connected-arrow cleanup
   - Arrow drawing: press a port hotspot, release on another hotspot or the
     canvas border; routed by the core ManhattanRouter
+  - Arrow manipulation (original PaintSector.Pin semantics): drag a shaft
+    segment to slide it perpendicular (box-face attachments glide along
+    their face and clamp at its edges, border attachments slide along the
+    border); Ctrl+drag the shaft to insert a break point; drag an endpoint
+    handle of the selected arrow to detach it and re-attach it to another
+    box face or the border (the arrow re-routes through the ManhattanRouter)
+  - Pop-up property editors (the original's FunctionOptionsDialog /
+    ArrowOptionstDialog flow): double-click a box, arrow label, or arrow
+    shaft to edit it in a modal dialog; OK applies all edits as one
+    undoable command, Cancel leaves the model untouched
   - Undo/redo command stack (Ctrl+Z / Ctrl+Y)
   - 3 pt grid snapping (toggle)
   - Zoom (wheel / Ctrl+plus / Ctrl+minus / Ctrl+0 fit)
@@ -32,6 +42,8 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
     QAction,
     QColor,
+    QFont,
+    QFontMetrics,
     QMouseEvent,
     QPainter,
     QPaintEvent,
@@ -39,9 +51,9 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QFileDialog,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
     QMainWindow,
     QMessageBox,
@@ -52,17 +64,33 @@ from PySide6.QtWidgets import (
 
 from slop_ramus.core.balance import validate_icom_balance
 from slop_ramus.core.decomposition import PART_SPACE, decompose_activity
-from slop_ramus.core.enums import ConnectionType, PortSide
+from slop_ramus.core.enums import ConnectionType, PortSide, TunnelType
 from slop_ramus.core.geometry import FRectangle, Point
-from slop_ramus.core.metamodel import ActivityBox, ArrowSegment, Diagram, Port
+from slop_ramus.core.metamodel import (
+    ActivityBox,
+    ArrowSegment,
+    Crosspoint,
+    Diagram,
+    Port,
+)
 from slop_ramus.core.router import (
     ensure_manhattan,
     prune_collinear_points,
     route_arrow,
 )
+from slop_ramus.dialogs import (
+    ActivityPropertiesDialog,
+    ArrowPropertiesDialog,
+)
 from slop_ramus.mcp.server import _paint_scene
 from slop_ramus.persistence import load_json, load_rsf, save_json, save_rsf
-from slop_ramus.render import client_offset, sheet_metrics
+from slop_ramus.render import (
+    BOX_FONT_FAMILY,
+    FRAME_FONT_SIZE,
+    client_offset,
+    effective_label_bounds,
+    sheet_metrics,
+)
 from slop_ramus.viewer import _default_view, _dist_to_segment
 
 HIGHLIGHT_COLOR = "#0066CC"
@@ -70,6 +98,7 @@ HOTSPOT_COLOR = "#CC6600"
 HIT_TOLERANCE = 6.0
 HOTSPOT_RADIUS = 8.0
 HANDLE_RADIUS = 6.0
+ENDPOINT_GRAB_RADIUS = 10.0  # grab radius for arrow tip handles
 GRID = 3.0
 MIN_BOX_W = 60.0
 MIN_BOX_H = 40.0
@@ -122,6 +151,9 @@ def doc_to_diagram(doc: dict[str, Any], diagram_id: str = "d_root") -> Diagram:
                 ),
                 background_color=str(a.get("background_color", "#FFFFFF")),
                 foreground_color=str(a.get("foreground_color", "#000000")),
+                font_name=str(a.get("font_name", "Arial")),
+                font_size=int(a.get("font_size", 12)),
+                font_style=str(a.get("font_style", "plain")),
             )
         )
     for i, arr in enumerate(doc.get("arrows", [])):
@@ -215,6 +247,9 @@ def diagram_to_doc(diag: Diagram, expected: Any = None) -> dict[str, Any]:
                 "height": b.height,
                 "background_color": a.background_color,
                 "foreground_color": a.foreground_color,
+                "font_name": a.font_name,
+                "font_size": a.font_size,
+                "font_style": a.font_style,
             }
         )
     arrows = []
@@ -448,6 +483,145 @@ class ArrowPointsCommand(GUICommand):
         self.segment.points = list(self.old)
 
 
+class ArrowReattachCommand(GUICommand):
+    """Re-attach one end of an arrow to a new port and re-route its polyline.
+
+    When the old end sat on a junction crosspoint, the segment is removed
+    from that crosspoint's connection list (and restored on undo)."""
+
+    def __init__(
+        self,
+        segment: ArrowSegment,
+        old_start: Port,
+        old_end: Port,
+        old_points: list[Point],
+        new_start: Port,
+        new_end: Port,
+        new_points: list[Point],
+        old_crosspoint: Crosspoint | None = None,
+        old_cp_is_in: bool = False,
+    ) -> None:
+        self.segment = segment
+        self.old = (old_start, old_end, list(old_points))
+        self.new = (new_start, new_end, list(new_points))
+        self.old_crosspoint = old_crosspoint
+        self.old_cp_is_in = old_cp_is_in
+
+    def _apply(self, start_port: Port, end_port: Port, points: list[Point]) -> None:
+        self.segment.start_port = start_port
+        self.segment.end_port = end_port
+        self.segment.points = list(points)
+
+    def _unlink_crosspoint(self) -> None:
+        if self.old_crosspoint is None:
+            return
+        ids = (
+            self.old_crosspoint.in_segment_ids
+            if self.old_cp_is_in
+            else self.old_crosspoint.out_segment_ids
+        )
+        if self.segment.id in ids:
+            ids.remove(self.segment.id)
+
+    def _relink_crosspoint(self) -> None:
+        if self.old_crosspoint is None:
+            return
+        ids = (
+            self.old_crosspoint.in_segment_ids
+            if self.old_cp_is_in
+            else self.old_crosspoint.out_segment_ids
+        )
+        if self.segment.id not in ids:
+            ids.append(self.segment.id)
+
+    def execute(self) -> None:
+        self._unlink_crosspoint()
+        start_port, end_port, points = self.new
+        self._apply(start_port, end_port, points)
+
+    def undo(self) -> None:
+        start_port, end_port, points = self.old
+        self._apply(start_port, end_port, points)
+        self._relink_crosspoint()
+
+
+class ActivityPropertiesCommand(GUICommand):
+    """Apply a batch of activity property edits as one undo step."""
+
+    FIELDS = (
+        "name",
+        "node_number",
+        "background_color",
+        "foreground_color",
+        "font_name",
+        "font_size",
+        "font_style",
+    )
+
+    def __init__(
+        self, box: ActivityBox, old_values: dict[str, Any], new_values: dict[str, Any]
+    ) -> None:
+        self.box = box
+        self.old = {f: old_values[f] for f in self.FIELDS}
+        self.new = {f: new_values[f] for f in self.FIELDS}
+
+    def _apply(self, values: dict[str, Any]) -> None:
+        self.box.name = values["name"]
+        self.box.node_number = values["node_number"]
+        self.box.background_color = values["background_color"]
+        self.box.foreground_color = values["foreground_color"]
+        self.box.font_name = values["font_name"]
+        self.box.font_size = values["font_size"]
+        self.box.font_style = values["font_style"]
+
+    def execute(self) -> None:
+        self._apply(self.new)
+
+    def undo(self) -> None:
+        self._apply(self.old)
+
+
+class ArrowPropertiesCommand(GUICommand):
+    """Apply a batch of arrow property edits as one undo step."""
+
+    FIELDS = (
+        "text",
+        "stream_name",
+        "show_text",
+        "show_tilda",
+        "tilda_pos",
+        "color",
+        "stroke_style",
+        "text_bounds",
+    )
+
+    def __init__(
+        self,
+        segment: ArrowSegment,
+        old_values: dict[str, Any],
+        new_values: dict[str, Any],
+    ) -> None:
+        self.segment = segment
+        self.old = {f: old_values[f] for f in self.FIELDS}
+        self.new = {f: new_values[f] for f in self.FIELDS}
+
+    def _apply(self, values: dict[str, Any]) -> None:
+        self.segment.text = values["text"]
+        self.segment.stream_name = values["stream_name"]
+        self.segment.show_text = values["show_text"]
+        self.segment.show_tilda = values["show_tilda"]
+        self.segment.tilda_pos = values["tilda_pos"]
+        self.segment.color = values["color"]
+        self.segment.stroke_style = values["stroke_style"]
+        self.segment.text_bounds = values["text_bounds"]
+
+    def execute(self) -> None:
+        self._apply(self.new)
+
+    def undo(self) -> None:
+        self._apply(self.old)
+
+
 class DecomposeCommand(GUICommand):
     def __init__(self, parent: Diagram, child: Diagram, box: ActivityBox) -> None:
         self.parent = parent
@@ -614,8 +788,11 @@ class EditorCanvas(QWidget):
     """Interactive canvas over the active core Diagram.
 
     Interaction states: idle | move | resize | arrow | label_move |
-    label_resize. Changes are applied on mouse release by pushing commands
-    onto the window's undo stack; drags show a ghost preview.
+    label_resize | waypoint_drag | shaft_drag (Ctrl+drag inserts a break) |
+    shaft_move (default drag slides the grabbed segment) | endpoint_drag
+    (drag a tip handle of the selected arrow to re-attach it) | border_arrow.
+    Changes are applied on mouse release by pushing commands onto the
+    window's undo stack; drags show a ghost preview.
     """
 
     def __init__(self, window: EditorWindow, parent: QWidget | None = None) -> None:
@@ -637,6 +814,8 @@ class EditorCanvas(QWidget):
         # Arrow shaft manipulation and border-strip arrow spawning
         self._waypoint_drag: tuple[str, int] | None = None
         self._shaft_drag: tuple[str, int, Point] | None = None
+        self._shaft_move: tuple[str, int, Point] | None = None
+        self._endpoint: tuple[str, str] | None = None
         self._ghost_points: list[Point] | None = None
         self._border_src: PortSide | None = None
         self._hover_strip: PortSide | None = None
@@ -720,11 +899,30 @@ class EditorCanvas(QWidget):
         return None
 
     def _label_bounds(self, seg: ArrowSegment) -> FRectangle:
-        """The label's bounds rect (stored, or a default near the shaft)."""
-        if seg.text_bounds is not None:
-            return seg.text_bounds
+        """The label's effective bounds: what the renderer actually draws.
+
+        Stored bounds with the height grown to fit the wrapped text (or the
+        measured extent of an unclipped label), so the sizing marks always
+        enclose the rendered label - not the stale stored height.
+        """
         first = seg.points[0] if seg.points else Point(0.0, 0.0)
-        return FRectangle(first.x + 4.0, first.y - 16.0, 80.0, 16.0)
+        if seg.text_bounds is not None:
+            tx = seg.text_bounds.x
+            ty = seg.text_bounds.y
+            tw = seg.text_bounds.width
+            th = seg.text_bounds.height
+        else:
+            tx, ty, tw, th = first.x + 4.0, first.y - 16.0, 0.0, 16.0
+        fm = QFontMetrics(QFont(BOX_FONT_FAMILY, FRAME_FONT_SIZE))
+        flags = int(
+            Qt.AlignmentFlag.AlignLeft
+            | Qt.AlignmentFlag.AlignTop
+            | Qt.TextFlag.TextWordWrap
+        )
+        x, y, w, h = effective_label_bounds(
+            fm, seg.text or seg.stream_name or "", tx, ty, tw, th, flags
+        )
+        return FRectangle(x, y, w, h)
 
     def _label_at(self, p: Point) -> ArrowSegment | None:
         """Return the segment whose label rect contains point p."""
@@ -775,6 +973,137 @@ class EditorCanvas(QWidget):
                 return i
         return None
 
+    def _endpoint_at(self, p: Point, seg: ArrowSegment) -> str | None:
+        """'start' or 'end' when p grabs one of the segment's tip handles."""
+        if not seg.points:
+            return None
+        if p.distance_to(seg.points[0]) <= ENDPOINT_GRAB_RADIUS:
+            return "start"
+        if p.distance_to(seg.points[-1]) <= ENDPOINT_GRAB_RADIUS:
+            return "end"
+        return None
+
+    def _slide_segment(
+        self, seg: ArrowSegment, idx: int, press: Point, at: Point
+    ) -> list[Point]:
+        """Copy of seg.points with segment idx slid perpendicular to its run.
+
+        Port-attached endpoints glide along their box face or the diagram
+        border and clamp at its edges (legacy PaintSector.Pin.move +
+        isMoveableFunctionPoint semantics); the move is refused when it
+        would pull an attachment off its face.
+        """
+        orig = seg.points
+        if len(orig) < 2 or not (0 <= idx <= len(orig) - 2):
+            return list(orig)
+        a, b = orig[idx], orig[idx + 1]
+        if math.isclose(a.y, b.y, abs_tol=1e-6):
+            axis = "y"
+            base = a.y
+            delta = at.y - press.y
+        elif math.isclose(a.x, b.x, abs_tol=1e-6):
+            axis = "x"
+            base = a.x
+            delta = at.x - press.x
+        else:
+            return list(orig)
+        if self._win.snap_enabled:
+            delta = snap_to_grid(delta)
+        target = base + delta
+
+        diag = self._win.active_diagram()
+        client_h = sheet_metrics(diag.width, diag.height).client_h
+        lo, hi = -math.inf, math.inf
+        for pt_idx in (idx, idx + 1):
+            if pt_idx == 0:
+                port = seg.start_port
+            elif pt_idx == len(orig) - 1:
+                port = seg.end_port
+            else:
+                continue
+            if port.connection_type == ConnectionType.FUNCTION:
+                box = (
+                    diag.find_activity(port.activity_id)
+                    if port.activity_id
+                    else None
+                )
+                if box is None:
+                    continue
+                fb = box.bounds
+                if port.side in (PortSide.LEFT, PortSide.RIGHT):
+                    if axis != "y":
+                        return list(orig)
+                    lo, hi = max(lo, fb.top), min(hi, fb.bottom)
+                else:
+                    if axis != "x":
+                        return list(orig)
+                    lo, hi = max(lo, fb.left), min(hi, fb.right)
+            elif port.connection_type == ConnectionType.BORDER:
+                if port.side in (PortSide.LEFT, PortSide.RIGHT):
+                    if axis != "y":
+                        return list(orig)
+                    lo, hi = max(lo, 0.0), min(hi, client_h)
+                else:
+                    if axis != "x":
+                        return list(orig)
+                    lo, hi = max(lo, 0.0), min(hi, diag.width)
+        if lo > hi:
+            return list(orig)
+        target = max(lo, min(hi, target))
+        if math.isclose(target, base, abs_tol=1e-9):
+            return list(orig)
+        pts = [Point(pt.x, pt.y) for pt in orig]
+        if axis == "y":
+            pts[idx] = Point(pts[idx].x, target)
+            pts[idx + 1] = Point(pts[idx + 1].x, target)
+        else:
+            pts[idx] = Point(target, pts[idx].y)
+            pts[idx + 1] = Point(target, pts[idx + 1].y)
+        return prune_collinear_points(pts)
+
+    def _drop_target_at(
+        self, p: Point
+    ) -> tuple[ActivityBox | None, PortSide, Point] | None:
+        """Attachment target under point p: (box or None, side, point).
+
+        Priority: explicit port hotspot > box body (nearest face) > border
+        strip. None when p hovers free canvas.
+        """
+        hotspot = self._hotspot_at(p)
+        if hotspot is not None:
+            box, side, hpt = hotspot
+            return box, side, hpt
+        box = self._activity_at(p)
+        if box is not None:
+            found = find_nearest_port_hotspot(p, box.bounds, float("inf"))
+            if found is not None:
+                side, hpt = found
+                return box, side, hpt
+        strip = self._border_strip_at(p)
+        if strip is not None:
+            diag = self._win.active_diagram()
+            client_h = sheet_metrics(diag.width, diag.height).client_h
+            if strip == PortSide.LEFT:
+                return None, strip, Point(PART_SPACE, min(max(p.y, 0.0), client_h))
+            if strip == PortSide.RIGHT:
+                return (
+                    None,
+                    strip,
+                    Point(diag.width - PART_SPACE, min(max(p.y, 0.0), client_h)),
+                )
+            if strip == PortSide.TOP:
+                return (
+                    None,
+                    strip,
+                    Point(min(max(p.x, 0.0), diag.width), PART_SPACE),
+                )
+            return (
+                None,
+                strip,
+                Point(min(max(p.x, 0.0), diag.width), client_h - PART_SPACE),
+            )
+        return None
+
     def _ghost_arrow_points(
         self, seg: ArrowSegment, drag_index: int, at: Point
     ) -> list[Point]:
@@ -790,6 +1119,154 @@ class EditorCanvas(QWidget):
         pts = ensure_manhattan(pts)
         pts = prune_collinear_points(pts)
         return pts
+
+    def _port_box(self, diag: Diagram, port: Port) -> ActivityBox | None:
+        """The activity box a FUNCTION port is attached to, else None."""
+        if (
+            port.connection_type != ConnectionType.FUNCTION
+            or not port.activity_id
+        ):
+            return None
+        return diag.find_activity(port.activity_id)
+
+    def _endpoint_ghost(self, p: Point) -> list[Point] | None:
+        """Live preview polyline while dragging an arrow endpoint."""
+        if self._endpoint is None:
+            return None
+        seg_id, which = self._endpoint
+        seg = self._win.active_diagram().find_segment(seg_id)
+        if seg is None or not seg.points:
+            return None
+        fixed_pt = seg.points[-1] if which == "start" else seg.points[0]
+        fixed_port = seg.end_port if which == "start" else seg.start_port
+
+        tgt = self._drop_target_at(p)
+        if tgt is None:
+            # Free space: simple orthogonal preview to the cursor itself.
+            return ensure_manhattan(
+                [Point(fixed_pt.x, fixed_pt.y), Point(p.x, p.y)]
+            )
+        tgt_box, tgt_side, tgt_pt = tgt
+        dragged_port = (
+            Port(
+                side=tgt_side,
+                connection_type=ConnectionType.FUNCTION,
+                activity_id=tgt_box.id,
+            )
+            if tgt_box is not None
+            else Port(side=tgt_side, connection_type=ConnectionType.BORDER)
+        )
+        if which == "start":
+            start_port, end_port = dragged_port, fixed_port
+            start_pt, end_pt = tgt_pt, fixed_pt
+        else:
+            start_port, end_port = fixed_port, dragged_port
+            start_pt, end_pt = fixed_pt, tgt_pt
+        diag = self._win.active_diagram()
+        start_box = self._port_box(diag, start_port)
+        end_box = self._port_box(diag, end_port)
+        obstacles = [
+            b.bounds for b in diag.activities if b not in (start_box, end_box)
+        ]
+        try:
+            return route_arrow(
+                start_port=start_port,
+                end_port=end_port,
+                start_box=start_box,
+                end_box=end_box,
+                obstacles=obstacles or None,
+                start_point=start_pt,
+                end_point=end_pt,
+                diagram_width=diag.width,
+                diagram_height=diag.height,
+            )
+        except Exception:
+            return ensure_manhattan([start_pt, end_pt])
+
+    def _finish_endpoint_drag(self, p: Point) -> None:
+        """Complete an endpoint drag: re-attach the dragged end at the drop
+        target (box face or diagram border) and re-route the whole arrow
+        (legacy changeSector + regeneratePoints semantics).
+
+        Releasing on empty space cancels: the arrow snaps back unchanged.
+        """
+        if self._endpoint is None:
+            return
+        seg_id, which = self._endpoint
+        diag = self._win.active_diagram()
+        seg = diag.find_segment(seg_id)
+        if seg is None or not seg.points:
+            return
+
+        tgt = self._drop_target_at(p)
+        if tgt is None:
+            return  # released on empty space: snap back
+        tgt_box, tgt_side, tgt_pt = tgt
+
+        old_port = seg.start_port if which == "start" else seg.end_port
+        fixed_port = seg.end_port if which == "start" else seg.start_port
+        fixed_pt = seg.points[-1] if which == "start" else seg.points[0]
+
+        if tgt_box is not None:
+            new_port = Port(
+                side=tgt_side,
+                connection_type=ConnectionType.FUNCTION,
+                activity_id=tgt_box.id,
+            )
+        else:
+            new_port = Port(
+                side=tgt_side,
+                connection_type=ConnectionType.BORDER,
+                tunnel_type=old_port.tunnel_type
+                if old_port.connection_type == ConnectionType.BORDER
+                else TunnelType.NONE,
+            )
+        if new_port == old_port:
+            return  # dropped back on the same attachment: nothing to do
+
+        if which == "start":
+            start_port, end_port = new_port, fixed_port
+            start_pt, end_pt = tgt_pt, fixed_pt
+        else:
+            start_port, end_port = fixed_port, new_port
+            start_pt, end_pt = fixed_pt, tgt_pt
+
+        start_box = self._port_box(diag, start_port)
+        end_box = self._port_box(diag, end_port)
+        obstacles = [
+            b.bounds for b in diag.activities if b not in (start_box, end_box)
+        ]
+        try:
+            points = route_arrow(
+                start_port=start_port,
+                end_port=end_port,
+                start_box=start_box,
+                end_box=end_box,
+                obstacles=obstacles or None,
+                start_point=start_pt,
+                end_point=end_pt,
+                diagram_width=diag.width,
+                diagram_height=diag.height,
+            )
+        except Exception:
+            points = ensure_manhattan([start_pt, end_pt])
+
+        old_crosspoint = None
+        if old_port.connection_type == ConnectionType.SPOT and old_port.crosspoint_id:
+            old_crosspoint = diag.find_crosspoint(old_port.crosspoint_id)
+        self._win.push_command(
+            ArrowReattachCommand(
+                seg,
+                seg.start_port,
+                seg.end_port,
+                seg.points,
+                start_port,
+                end_port,
+                points,
+                old_crosspoint=old_crosspoint,
+                old_cp_is_in=(which == "end"),
+            )
+        )
 
     # -- painting ----------------------------------------------------------
 
@@ -844,6 +1321,25 @@ class EditorCanvas(QWidget):
                         painter.drawLine(
                             QPointF(seg.points[i].x, seg.points[i].y + dy),
                             QPointF(seg.points[i + 1].x, seg.points[i + 1].y + dy),
+                        )
+                    # Tip and waypoint handles: drag a tip handle to detach
+                    # and re-attach that end; drag an interior waypoint
+                    # handle to bend the shaft there.
+                    for i, hpt in enumerate(seg.points):
+                        if i in (0, len(seg.points) - 1):
+                            size = 8.0 / scale
+                            color = QColor(HOTSPOT_COLOR)
+                        else:
+                            size = 6.0 / scale
+                            color = QColor(HIGHLIGHT_COLOR)
+                        painter.fillRect(
+                            QRectF(
+                                hpt.x - size / 2.0,
+                                hpt.y + dy - size / 2.0,
+                                size,
+                                size,
+                            ),
+                            color,
                         )
                     # Label bounds + resize handle (move/resize the label
                     # like the original's text editing, just cleaner).
@@ -965,6 +1461,8 @@ class EditorCanvas(QWidget):
         self._border_src = None
         self._waypoint_drag = None
         self._shaft_drag = None
+        self._shaft_move = None
+        self._endpoint = None
         self.update()
 
     def _mode_arrow_click(self, p: Point) -> None:
@@ -1013,6 +1511,19 @@ class EditorCanvas(QWidget):
             self._mode_arrow_click(p)
             return
 
+        # 0. Tip handle of the SELECTED arrow -> endpoint re-attach drag
+        sel = self._win.selected_id()
+        if sel is not None:
+            sel_seg = self._win.active_diagram().find_segment(sel)
+            if sel_seg is not None:
+                which = self._endpoint_at(p, sel_seg)
+                if which is not None:
+                    self._state = "endpoint_drag"
+                    self._endpoint = (sel_seg.id, which)
+                    self._arrow_cur = p
+                    self.update()
+                    return
+
         # 1. Port hotspot on any box -> start arrow drawing
         hotspot = self._hotspot_at(p)
         if hotspot is not None:
@@ -1022,8 +1533,6 @@ class EditorCanvas(QWidget):
             self._arrow_cur = p
             self.update()
             return
-
-        sel = self._win.selected_id()
 
         # 1b. Label resize handle on the selected arrow's label
         if sel is not None:
@@ -1061,9 +1570,10 @@ class EditorCanvas(QWidget):
             self._label_move = (lbl.id, self._label_bounds(lbl), p.x, p.y)
             return
 
-        # 4. Arrow shaft -> select, and grab it: near an interior waypoint
-        #    that waypoint drags; on a segment a NEW break point is inserted
-        #    and dragged (splitting the shaft like the original).
+        # 4. Arrow shaft -> select and grab it. Default drag MOVES the
+        #    grabbed segment (perpendicular slide: attachments glide along
+        #    their box face / the border, like the original's sector pins);
+        #    Ctrl+drag inserts a break point at the grab spot instead.
         seg = self._segment_at(p)
         if seg is not None:
             self._win.select(seg.id)
@@ -1073,7 +1583,10 @@ class EditorCanvas(QWidget):
                 self._waypoint_drag = (seg.id, wp)
                 return
             si = self._shaft_segment_at(p, seg)
-            if si is not None:
+            if si is None:
+                return
+            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                # Ctrl+drag: insert a break point and drag it
                 self._state = "shaft_drag"
                 snap_p = p
                 if self._win.snap_enabled:
@@ -1082,7 +1595,12 @@ class EditorCanvas(QWidget):
                 self._ghost_points = self._ghost_arrow_points(
                     seg, si + 1, p
                 )
-                self.update()
+            else:
+                # Default: slide the grabbed segment
+                self._state = "shaft_move"
+                self._shaft_move = (seg.id, si, p)
+                self._ghost_points = self._slide_segment(seg, si, p, p)
+            self.update()
             return
 
         # 4b. Border strip -> spawn an arrow from the boundary directly
@@ -1143,6 +1661,14 @@ class EditorCanvas(QWidget):
             self._arrow_cur = p
         elif self._state == "border_arrow":
             self._arrow_cur = p
+        elif self._state == "endpoint_drag" and self._endpoint is not None:
+            self._arrow_cur = p
+            self._ghost_points = self._endpoint_ghost(p)
+        elif self._state == "shaft_move" and self._shaft_move is not None:
+            seg_id, idx, press_pt = self._shaft_move
+            seg = self._win.active_diagram().find_segment(seg_id)
+            if seg is not None:
+                self._ghost_points = self._slide_segment(seg, idx, press_pt, p)
         elif self._state == "waypoint_drag" and self._waypoint_drag is not None:
             seg_id, idx = self._waypoint_drag
             seg = self._win.active_diagram().find_segment(seg_id)
@@ -1241,6 +1767,13 @@ class EditorCanvas(QWidget):
                     self._win.push_command(
                         ArrowPointsCommand(seg, self._ghost_points)
                     )
+        elif state == "shaft_move" and self._shaft_move is not None and self._ghost_points is not None:
+            seg_id, _, _ = self._shaft_move
+            seg = self._win.active_diagram().find_segment(seg_id)
+            if seg is not None and self._ghost_points != list(seg.points):
+                self._win.push_command(ArrowPointsCommand(seg, self._ghost_points))
+        elif state == "endpoint_drag" and self._endpoint is not None:
+            self._finish_endpoint_drag(p)
         elif state == "border_arrow" and self._border_src is not None:
             self._create_border_arrow(self._border_src, p)
 
@@ -1253,6 +1786,8 @@ class EditorCanvas(QWidget):
         self._ghost_label = None
         self._waypoint_drag = None
         self._shaft_drag = None
+        self._shaft_move = None
+        self._endpoint = None
         self._ghost_points = None
         self._border_src = None
         self.update()
@@ -1509,14 +2044,22 @@ class EditorCanvas(QWidget):
         if event.button() != Qt.MouseButton.LeftButton:
             return
         p = self._to_logical(event.position())
+        # Double-click opens the pop-up properties editor, like the
+        # original's editActive (double-click a function or a sector).
         box = self._activity_at(p)
         if box is not None:
-            self._win.rename_selected()
+            self._win.select(box.id)
+            self._win.edit_selected()
             return
         lbl = self._label_at(p)
         if lbl is not None:
             self._win.select(lbl.id)
-            self._win.rename_selected()
+            self._win.edit_selected()
+            return
+        seg = self._segment_at(p)
+        if seg is not None:
+            self._win.select(seg.id)
+            self._win.edit_selected()
             return
         if self._win.mode == "select":
             self._win.add_box_at(p.x, p.y)
@@ -1760,8 +2303,62 @@ class EditorWindow(QMainWindow):
         self.push_command(AddBoxCommand(diag, box))
         self.select(box.id)
 
+    def edit_selected(self) -> None:
+        """Open the pop-up properties editor for the selected box or arrow.
+
+        The original opens FunctionOptionsDialog on a double-clicked function
+        and ArrowOptionstDialog on a double-clicked sector (MovingArea.
+        editActive); this is the same flow: a modal dialog, and one undoable
+        command carrying all the edits when the user presses OK.
+        """
+        diag = self.active_diagram()
+        sel = self._selected_id
+        if sel is None:
+            return
+        box = diag.find_activity(sel)
+        if box is not None:
+            old = {
+                "name": box.name,
+                "node_number": box.node_number,
+                "background_color": box.background_color,
+                "foreground_color": box.foreground_color,
+                "font_name": box.font_name,
+                "font_size": box.font_size,
+                "font_style": box.font_style,
+            }
+            dlg = ActivityPropertiesDialog(self, box)
+            if dlg.exec() == QDialog.DialogCode.Accepted:
+                new = dlg.values()
+                if any(new[k] != old[k] for k in old):
+                    self.push_command(ActivityPropertiesCommand(box, old, new))
+            return
+        seg = diag.find_segment(sel)
+        if seg is not None:
+            old = {
+                "text": seg.text,
+                "stream_name": seg.stream_name,
+                "show_text": seg.show_text,
+                "show_tilda": seg.show_tilda,
+                "tilda_pos": seg.tilda_pos,
+                "color": seg.color,
+                "stroke_style": seg.stroke_style,
+                "text_bounds": seg.text_bounds,
+            }
+            dlg = ArrowPropertiesDialog(self, seg)
+            if dlg.exec() == QDialog.DialogCode.Accepted:
+                new = dlg.values()
+                if any(new[k] != old[k] for k in old):
+                    self.push_command(ArrowPropertiesCommand(seg, old, new))
+
     def rename_selected(self, new_name: str | None = None) -> None:
-        """Rename the selected activity or arrow (prompts when no name given)."""
+        """Quick-rename: set the selected element's name directly.
+
+        With no name given, opens the full properties editor instead
+        (edit_selected).
+        """
+        if new_name is None:
+            self.edit_selected()
+            return
         diag = self.active_diagram()
         sel = self._selected_id
         if sel is None:
@@ -1770,18 +2367,6 @@ class EditorWindow(QMainWindow):
         seg = diag.find_segment(sel) if box is None else None
         if box is None and seg is None:
             return
-        if box is not None:
-            current = box.name
-        else:
-            assert seg is not None
-            current = seg.text or seg.stream_name
-        if new_name is None:
-            text, ok = QInputDialog.getText(
-                self, "Rename", "New name:", text=current
-            )
-            if not ok:
-                return
-            new_name = text
         if not new_name:
             return
         if box is not None:
@@ -1954,7 +2539,11 @@ class EditorWindow(QMainWindow):
             else:
                 seg = diag.find_segment(self._selected_id)
                 if seg is not None:
-                    sel = f" | selected: {seg.text or seg.stream_name}"
+                    sel = (
+                        f" | selected: {seg.text or seg.stream_name}"
+                        " (drag shaft: move | Ctrl+drag: break |"
+                        " drag tip: re-attach)"
+                    )
         self.statusBar().showMessage(
             f"{crumbs} | {len(diag.activities)} activities, "
             f"{len(diag.segments)} arrows{sel} | zoom {self._zoom:.0%}"
@@ -2051,7 +2640,7 @@ class EditorWindow(QMainWindow):
         self._action(edit_menu, "&Redo", "Ctrl+Y", self.redo)
         edit_menu.addSeparator()
         self._action(edit_menu, "Add &Box", "Ctrl+N", self.add_box_staircase)
-        self._action(edit_menu, "&Rename Selected", "F2", self.rename_selected)
+        self._action(edit_menu, "&Edit Selected…", "F2", self.edit_selected)
         self._action(edit_menu, "&Delete Selected", "Del", self.delete_selected)
         edit_menu.addSeparator()
         self._snap_action = QAction("&Snap to Grid", self)

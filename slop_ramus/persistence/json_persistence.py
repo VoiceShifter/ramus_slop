@@ -147,6 +147,12 @@ IDEF0_JSON_SCHEMA: dict[str, Any] = {
                     "type": "string",
                     "pattern": "^#[0-9A-Fa-f]{6}$",
                 },
+                "font_name": {"type": "string", "default": "Arial"},
+                "font_size": {"type": "integer", "minimum": 6, "maximum": 72},
+                "font_style": {
+                    "type": "string",
+                    "enum": ["plain", "bold", "italic", "bold_italic"],
+                },
                 "style": {
                     "type": "object",
                     "properties": {
@@ -331,7 +337,8 @@ DIAGRAM_KEY_ORDER = [
 ]
 BOX_KEY_ORDER = [
     "id", "node_number", "name", "bounds", "status", "decomposition_id",
-    "background_color", "foreground_color", "style",
+    "background_color", "foreground_color", "font_name", "font_size",
+    "font_style", "style",
 ]
 SEGMENT_KEY_ORDER = [
     "id", "stream_id", "stream_name", "start_port", "end_port", "points",
@@ -412,6 +419,9 @@ def activity_to_json(box: ActivityBox) -> OrderedDict:
         "decomposition_id": box.decomposition_id,
         "background_color": box.background_color,
         "foreground_color": box.foreground_color,
+        "font_name": box.font_name,
+        "font_size": box.font_size,
+        "font_style": box.font_style,
     }
     return _sort_dict_keys(d, BOX_KEY_ORDER)
 
@@ -597,8 +607,13 @@ def crosspoint_from_json(data: dict[str, Any]) -> Crosspoint:
 
 def activity_from_json(data: dict[str, Any]) -> ActivityBox:
     bounds = rect_from_json(data["bounds"])
-    bg = data.get("background_color") or data.get("style", {}).get("background_color", "#FFFFFF")
-    fg = data.get("foreground_color") or data.get("style", {}).get("foreground_color", "#000000")
+    style = data.get("style") or {}
+    bg = data.get("background_color") or style.get("background_color", "#FFFFFF")
+    fg = data.get("foreground_color") or style.get("foreground_color", "#000000")
+    font = style.get("font") or {}
+    font_name = data.get("font_name") or font.get("name", "Arial")
+    font_size = data.get("font_size") or font.get("size", 12)
+    font_style = data.get("font_style") or font.get("style", "plain")
 
     return ActivityBox(
         id=str(data["id"]),
@@ -609,6 +624,9 @@ def activity_from_json(data: dict[str, Any]) -> ActivityBox:
         status=str(data.get("status", "WORK")),
         background_color=bg,
         foreground_color=fg,
+        font_name=str(font_name),
+        font_size=int(font_size),
+        font_style=str(font_style),
     )
 
 

@@ -20,11 +20,13 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QEvent, Qt
-from PySide6.QtGui import QMouseEvent
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtGui import QFont, QFontMetrics, QMouseEvent
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from slop_ramus.core.enums import ConnectionType, PortSide
 from slop_ramus.core.geometry import FRectangle, Point
+from slop_ramus.core.metamodel import ActivityBox, ArrowSegment, Diagram, Port
+from slop_ramus.dialogs import ActivityPropertiesDialog, ArrowPropertiesDialog
 from slop_ramus.editor import (
     DiagnosticEngine,
     EditorCanvas,
@@ -34,6 +36,7 @@ from slop_ramus.editor import (
     snap_to_grid,
 )
 from slop_ramus.persistence import load_json, load_rsf
+from slop_ramus.render import effective_label_bounds
 
 # conftest.py already inserts the project root into sys.path.
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -108,7 +111,13 @@ def _loaded_window(qapp, tmp_e2e_dir, monkeypatch) -> EditorWindow:
     return win
 
 
-def _mouse(canvas: EditorCanvas, kind: QEvent.Type, x: float, y: float) -> None:
+def _mouse(
+    canvas: EditorCanvas,
+    kind: QEvent.Type,
+    x: float,
+    y: float,
+    modifiers: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier,
+) -> None:
     """Synthesize a mouse event at logical canvas coordinates."""
     pos = canvas.map_to_widget(x, y)
     event = QMouseEvent(
@@ -122,7 +131,7 @@ def _mouse(canvas: EditorCanvas, kind: QEvent.Type, x: float, y: float) -> None:
             if kind != QEvent.Type.MouseButtonRelease
             else Qt.MouseButton.NoButton
         ),
-        Qt.KeyboardModifier.NoModifier,
+        modifiers,
     )
     if kind == QEvent.Type.MouseButtonPress:
         canvas.mousePressEvent(event)
@@ -800,28 +809,59 @@ def test_editor_border_strip_release_empty_cancels(qapp, tmp_e2e_dir, monkeypatc
     assert len(diag.segments) == n_segments
 
 
-def test_editor_shaft_drag_inserts_break(qapp, tmp_e2e_dir, monkeypatch) -> None:
-    """Dragging the middle of a straight shaft inserts a break point there
-    (the arrow bends at the grab point, like the original's splitSector);
-    the polyline stays strictly Manhattan; undo restores the original."""
+def test_editor_shaft_drag_moves_segment(qapp, tmp_e2e_dir, monkeypatch) -> None:
+    """Dragging the middle of a straight shaft now MOVES the grabbed
+    segment (perpendicular slide) instead of inserting a break: the point
+    count is unchanged, the box-face attachment glides along the face and
+    clamps at its edge (legacy PaintSector.Pin.move semantics); undo
+    restores the original geometry."""
     win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
     canvas = win.canvas
     diag = win.active_diagram()
     seg = diag.segments[0]  # Flow: [260,140],[330,140],[330,300],[400,300]
-    original = list(seg.points)
+    original = [p.to_list() for p in seg.points]
     assert len(original) == 4
 
-    # Press mid-shaft on the first (horizontal) segment, drag down, release
+    # Press mid-shaft on the first (horizontal) segment, drag down past the
+    # First box's bottom face edge (y=180), release
     _mouse(canvas, QEvent.Type.MouseButtonPress, 295.0, 140.0)
-    _mouse(canvas, QEvent.Type.MouseMove, 295.0, 180.0)
-    _mouse(canvas, QEvent.Type.MouseButtonRelease, 295.0, 180.0)
+    _mouse(canvas, QEvent.Type.MouseMove, 295.0, 185.0)
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, 295.0, 185.0)
 
-    assert len(seg.points) > len(original)  # a break was inserted
+    # No break inserted: same point count, the segment slid instead
+    assert len(seg.points) == 4
+    assert seg.points[0].x == 260.0  # attachment stays on the right face
+    assert seg.points[0].y == pytest.approx(180.0)  # clamped to face bottom
+    assert seg.points[1].y == pytest.approx(180.0)
     assert seg.is_manhattan()  # strictly orthogonal
     assert win.selected_id() == seg.id
 
     win.undo()
-    assert [p.to_list() for p in seg.points] == [p.to_list() for p in original]
+    assert [p.to_list() for p in seg.points] == original
+
+
+def test_editor_shaft_ctrl_drag_inserts_break(qapp, tmp_e2e_dir, monkeypatch) -> None:
+    """Ctrl+drag on the shaft inserts a break point there (the pre-change
+    default): the arrow bends at the grab point, stays Manhattan, and undo
+    restores the original polyline."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    canvas = win.canvas
+    diag = win.active_diagram()
+    seg = diag.segments[0]  # Flow: [260,140],[330,140],[330,300],[400,300]
+    original = [p.to_list() for p in seg.points]
+    assert len(original) == 4
+
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    _mouse(canvas, QEvent.Type.MouseButtonPress, 295.0, 140.0, modifiers=ctrl)
+    _mouse(canvas, QEvent.Type.MouseMove, 295.0, 180.0, modifiers=ctrl)
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, 295.0, 180.0, modifiers=ctrl)
+
+    assert len(seg.points) > 4  # a break was inserted
+    assert seg.is_manhattan()  # strictly orthogonal
+    assert win.selected_id() == seg.id
+
+    win.undo()
+    assert [p.to_list() for p in seg.points] == original
 
 
 def test_editor_waypoint_drag_moves_bend(qapp, tmp_e2e_dir, monkeypatch) -> None:
@@ -848,6 +888,97 @@ def test_editor_waypoint_drag_moves_bend(qapp, tmp_e2e_dir, monkeypatch) -> None
 
     win.undo()
     assert [p.to_list() for p in seg.points] == original
+
+
+def _select_flow_arrow(canvas: EditorCanvas) -> None:
+    """Plain click on the Flow shaft: selects the arrow (no edit happens)."""
+    _mouse(canvas, QEvent.Type.MouseButtonPress, 295.0, 140.0)
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, 295.0, 140.0)
+
+
+def test_editor_endpoint_drag_reattaches_to_box(qapp, tmp_e2e_dir, monkeypatch) -> None:
+    """Dragging the selected arrow's tip handle onto another face
+    re-attaches it: the end port moves to the new box/side and the arrow
+    re-routes; undo restores the original attachment and geometry."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    canvas = win.canvas
+    diag = win.active_diagram()
+    seg = diag.segments[0]
+    original = [p.to_list() for p in seg.points]
+    # End tip sits on Second's left face at (400, 300)
+    assert seg.end_port.connection_type == ConnectionType.FUNCTION
+    assert seg.end_port.side == PortSide.LEFT
+
+    _select_flow_arrow(canvas)
+    assert win.selected_id() == seg.id
+
+    # Grab the tip and drop it on Second's TOP face hotspot (480, 260)
+    _mouse(canvas, QEvent.Type.MouseButtonPress, 405.0, 305.0)
+    _mouse(canvas, QEvent.Type.MouseMove, 480.0, 265.0)
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, 480.0, 265.0)
+
+    assert seg.end_port.connection_type == ConnectionType.FUNCTION
+    assert seg.end_port.activity_id == diag.activities[1].id
+    assert seg.end_port.side == PortSide.TOP
+    assert seg.points[-1].x == pytest.approx(480.0)
+    assert seg.points[-1].y == pytest.approx(260.0)
+    assert seg.points[0].x == pytest.approx(260.0)  # start end untouched
+    assert seg.is_manhattan()
+
+    win.undo()
+    assert seg.end_port.side == PortSide.LEFT
+    assert [p.to_list() for p in seg.points] == original
+
+
+def test_editor_endpoint_drag_reattaches_to_border(qapp, tmp_e2e_dir, monkeypatch) -> None:
+    """Dragging the arrow's tail handle off its box onto the left border
+    turns it into a boundary arrow (BORDER port on the border line);
+    undo restores the box attachment."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    canvas = win.canvas
+    diag = win.active_diagram()
+    seg = diag.segments[0]
+    original = [p.to_list() for p in seg.points]
+    # Start tip sits on First's right face at (260, 140)
+    assert seg.start_port.connection_type == ConnectionType.FUNCTION
+
+    _select_flow_arrow(canvas)
+
+    _mouse(canvas, QEvent.Type.MouseButtonPress, 262.0, 142.0)
+    _mouse(canvas, QEvent.Type.MouseMove, 10.0, 140.0)
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, 10.0, 140.0)
+
+    assert seg.start_port.connection_type == ConnectionType.BORDER
+    assert seg.start_port.side == PortSide.LEFT
+    assert seg.points[0].x == pytest.approx(7.0)  # PART_SPACE border line
+    assert seg.points[0].y == pytest.approx(140.0)
+    assert seg.is_manhattan()
+
+    win.undo()
+    assert seg.start_port.connection_type == ConnectionType.FUNCTION
+    assert [p.to_list() for p in seg.points] == original
+
+
+def test_editor_endpoint_drag_empty_space_cancels(qapp, tmp_e2e_dir, monkeypatch) -> None:
+    """Releasing an endpoint drag on empty canvas snaps the arrow back:
+    ports and geometry are unchanged and nothing lands on the undo stack."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    canvas = win.canvas
+    diag = win.active_diagram()
+    seg = diag.segments[0]
+    original = [p.to_list() for p in seg.points]
+
+    _select_flow_arrow(canvas)
+
+    _mouse(canvas, QEvent.Type.MouseButtonPress, 405.0, 305.0)
+    _mouse(canvas, QEvent.Type.MouseMove, 600.0, 500.0)
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, 600.0, 500.0)
+
+    assert seg.end_port.connection_type == ConnectionType.FUNCTION
+    assert seg.end_port.side == PortSide.LEFT
+    assert [p.to_list() for p in seg.points] == original
+    assert not win.undo()  # nothing was pushed
+
 
 def test_editor_strip_to_box_body_real_events(qapp, tmp_e2e_dir, monkeypatch) -> None:
     """END-TO-END with real Qt event delivery (QTest): pressing in the LEFT
@@ -882,4 +1013,329 @@ def test_editor_strip_to_box_body_real_events(qapp, tmp_e2e_dir, monkeypatch) ->
     assert seg.start_port.side == PortSide.LEFT
     assert seg.end_port.connection_type == ConnectionType.FUNCTION
     assert seg.end_port.activity_id == diag.activities[0].id
+
+
+# ---------------------------------------------------------------------------
+# Pop-up property editors (dialogs.py + edit_selected wiring)
+# ---------------------------------------------------------------------------
+
+
+class _StubActivityDialog:
+    """Test double for ActivityPropertiesDialog; records construction."""
+
+    instances: list[_StubActivityDialog] = []
+    result: int = QDialog.DialogCode.Accepted
+
+    def __init__(self, parent, activity) -> None:
+        self.activity = activity
+        type(self).instances.append(self)
+
+    def exec(self) -> int:
+        return type(self).result
+
+    def values(self) -> dict:
+        return {
+            "name": "Dialog Name",
+            "node_number": "9",
+            "background_color": "#123456",
+            "foreground_color": "#654321",
+            "font_name": "Times New Roman",
+            "font_size": 14,
+            "font_style": "bold",
+        }
+
+
+class _StubArrowDialog:
+    """Test double for ArrowPropertiesDialog; records construction."""
+
+    instances: list[_StubArrowDialog] = []
+    result: int = QDialog.DialogCode.Accepted
+
+    def __init__(self, parent, segment) -> None:
+        self.segment = segment
+        type(self).instances.append(self)
+
+    def exec(self) -> int:
+        return type(self).result
+
+    def values(self) -> dict:
+        return {
+            "text": "Dialog Label",
+            "stream_name": "Dialog Label",
+            "show_text": False,
+            "show_tilda": True,
+            "tilda_pos": 0.3,
+            "color": "#FF0000",
+            "stroke_style": 5,
+            "text_bounds": None,
+        }
+
+
+def _make_segment(text_bounds=None) -> ArrowSegment:
+    return ArrowSegment(
+        id="s1",
+        stream_id="st1",
+        stream_name="Old",
+        start_port=Port(side=PortSide.LEFT, connection_type=ConnectionType.BORDER),
+        end_port=Port(side=PortSide.RIGHT, connection_type=ConnectionType.BORDER),
+        points=[Point(10.0, 10.0), Point(100.0, 10.0)],
+        text="Old",
+        show_text=True,
+        show_tilda=False,
+        tilda_pos=0.5,
+        stroke_style=0,
+        color="#000000",
+        text_bounds=text_bounds,
+    )
+
+
+def test_activity_dialog_collects_values(qapp) -> None:
+    """The activity dialog prefills from the box and reports edited values."""
+    box = ActivityBox(
+        id="a1",
+        node_number="1",
+        name="Old Name",
+        bounds=FRectangle(0.0, 0.0, 160.0, 80.0),
+        background_color="#FFFFFF",
+        foreground_color="#000000",
+    )
+    dlg = ActivityPropertiesDialog(None, box)
+    dlg._name_edit.setPlainText("New Name")
+    dlg._node_edit.setText("A1")
+    values = dlg.values()
+    assert values["name"] == "New Name"
+    assert values["node_number"] == "A1"
+    assert values["background_color"].upper() == "#FFFFFF"
+    assert values["foreground_color"].upper() == "#000000"
+
+
+def test_arrow_dialog_collects_values(qapp) -> None:
+    """The arrow dialog prefills from the segment and reports edited values."""
+    seg = _make_segment()
+    dlg = ArrowPropertiesDialog(None, seg)
+    dlg._text_edit.setPlainText("New Label")
+    dlg._show_text_check.setChecked(False)
+    dlg._show_tilda_check.setChecked(True)
+    dlg._tilda_pos_spin.setValue(0.25)
+    dlg._style_combo.setCurrentIndex(5)
+    dlg._bounds_spins["X"].setValue(24.0)
+    values = dlg.values()
+    assert values["text"] == "New Label"
+    assert values["stream_name"] == "New Label"
+    assert values["show_text"] is False
+    assert values["show_tilda"] is True
+    assert values["tilda_pos"] == pytest.approx(0.25)
+    assert values["stroke_style"] == 5
+    # Prefill is the effective (measured) extent of the unclipped label;
+    # X was edited to 24
+    fm = QFontMetrics(QFont("Arial", 10))
+    flags = int(
+        Qt.AlignmentFlag.AlignLeft
+        | Qt.AlignmentFlag.AlignTop
+        | Qt.TextFlag.TextWordWrap
+    )
+    ex, ey, ew, eh = effective_label_bounds(fm, "Old", 14.0, -6.0, 0.0, 16.0, flags)
+    assert values["text_bounds"] == FRectangle(24.0, ey, ew, eh)
+
+
+def test_arrow_dialog_keeps_unstored_bounds(qapp) -> None:
+    """A segment without stored bounds keeps them unstored when the bounds
+    fields are untouched (the label keeps rendering unclipped)."""
+    seg = _make_segment(text_bounds=None)
+    dlg = ArrowPropertiesDialog(None, seg)
+    dlg._text_edit.setPlainText("Renamed")  # touch only the text
+    assert dlg.values()["text_bounds"] is None
+
+
+def test_arrow_dialog_stores_edited_bounds(qapp) -> None:
+    """Editing a bounds field stores explicit bounds."""
+    seg = _make_segment(text_bounds=None)
+    dlg = ArrowPropertiesDialog(None, seg)
+    dlg._bounds_spins["Width"].setValue(120.0)
+    fm = QFontMetrics(QFont("Arial", 10))
+    flags = int(
+        Qt.AlignmentFlag.AlignLeft
+        | Qt.AlignmentFlag.AlignTop
+        | Qt.TextFlag.TextWordWrap
+    )
+    ex, ey, ew, eh = effective_label_bounds(fm, "Old", 14.0, -6.0, 0.0, 16.0, flags)
+    assert dlg.values()["text_bounds"] == FRectangle(ex, ey, 120.0, eh)
+
+
+def test_edit_selected_box_applies_dialog_values(qapp, tmp_e2e_dir, monkeypatch) -> None:
+    """edit_selected on a box opens the dialog and applies its values as one
+    undoable command."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    diag = win.active_diagram()
+    box = diag.activities[0]
+    win.select(box.id)
+
+    _StubActivityDialog.instances.clear()
+    monkeypatch.setattr(
+        "slop_ramus.editor.ActivityPropertiesDialog", _StubActivityDialog
+    )
+    win.edit_selected()
+
+    assert len(_StubActivityDialog.instances) == 1
+    assert box.name == "Dialog Name"
+    assert box.node_number == "9"
+    assert box.background_color == "#123456"
+    assert box.foreground_color == "#654321"
+    assert box.font_name == "Times New Roman"
+    assert box.font_size == 14
+    assert box.font_style == "bold"
+
+    win.undo()
+    assert box.name == "First"
+    assert box.node_number == "1"
+    assert box.background_color == "#FFFFFF"
+    assert box.font_name == "Arial"
+    assert box.font_size == 12
+    assert box.font_style == "plain"
+
+
+def test_edit_selected_arrow_applies_dialog_values(qapp, tmp_e2e_dir, monkeypatch) -> None:
+    """edit_selected on an arrow opens the dialog and applies label,
+    tilda, color and line style as one undoable command."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    diag = win.active_diagram()
+    seg = diag.segments[0]
+    win.select(seg.id)
+
+    _StubArrowDialog.instances.clear()
+    monkeypatch.setattr("slop_ramus.editor.ArrowPropertiesDialog", _StubArrowDialog)
+    win.edit_selected()
+
+    assert len(_StubArrowDialog.instances) == 1
+    assert seg.text == "Dialog Label"
+    assert seg.stream_name == "Dialog Label"
+    assert seg.show_text is False
+    assert seg.show_tilda is True
+    assert seg.tilda_pos == pytest.approx(0.3)
+    assert seg.color == "#FF0000"
+    assert seg.stroke_style == 5
+
+    win.undo()
+    assert seg.text == "Flow"
+    assert seg.show_tilda is False
+    assert seg.stroke_style == 0
+
+
+def test_edit_selected_cancel_changes_nothing(qapp, tmp_e2e_dir, monkeypatch) -> None:
+    """A cancelled dialog leaves the model untouched (nothing to undo)."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    diag = win.active_diagram()
+    box = diag.activities[0]
+    win.select(box.id)
+
+    _StubActivityDialog.instances.clear()
+    monkeypatch.setattr(
+        "slop_ramus.editor.ActivityPropertiesDialog", _StubActivityDialog
+    )
+    monkeypatch.setattr(_StubActivityDialog, "result", QDialog.DialogCode.Rejected)
+    win.edit_selected()
+
+    assert len(_StubActivityDialog.instances) == 1
+    assert box.name == "First"
+    assert not win.undo()  # nothing was pushed
+
+
+def _dblclick(canvas: EditorCanvas, x: float, y: float) -> None:
+    """Synthesize a double-click event at logical canvas coordinates."""
+    pos = canvas.map_to_widget(x, y)
+    event = QMouseEvent(
+        QEvent.Type.MouseButtonDblClick,
+        pos,
+        pos,
+        pos,
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    canvas.mouseDoubleClickEvent(event)
+
+
+def test_double_click_box_opens_property_editor(qapp, tmp_e2e_dir, monkeypatch) -> None:
+    """Double-clicking a box opens the pop-up editor (the original's
+    editActive flow) and applies the dialog's values."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    canvas = win.canvas
+    diag = win.active_diagram()
+    box = diag.activities[0]
+
+    _StubActivityDialog.instances.clear()
+    monkeypatch.setattr(
+        "slop_ramus.editor.ActivityPropertiesDialog", _StubActivityDialog
+    )
+    _dblclick(canvas, 180.0, 140.0)  # First box body
+
+    assert len(_StubActivityDialog.instances) == 1
+    assert win.selected_id() == box.id
+    assert box.name == "Dialog Name"
+
+
+def test_editor_doc_round_trip_preserves_font(qapp, tmp_e2e_dir) -> None:
+    """The per-activity font survives the doc format round trip."""
+    diag = Diagram(id="d1", title="Font Doc", node_index="A0")
+    diag.add_activity(
+        ActivityBox(
+            id="a1",
+            node_number="1",
+            name="Fonted",
+            bounds=FRectangle(0.0, 0.0, 100.0, 50.0),
+            font_name="Times New Roman",
+            font_size=11,
+            font_style="bold",
+        )
+    )
+    doc = diagram_to_doc(diag)
+    assert doc["activities"][0]["font_name"] == "Times New Roman"
+    assert doc["activities"][0]["font_size"] == 11
+    assert doc["activities"][0]["font_style"] == "bold"
+
+    restored = doc_to_diagram(doc)
+    box = restored.activities[0]
+    assert box.font_name == "Times New Roman"
+    assert box.font_size == 11
+    assert box.font_style == "bold"
+
+
+def test_editor_label_marks_match_rendered_text(qapp, tmp_e2e_dir, monkeypatch) -> None:
+    """Regression: the label sizing marks enclose the rendered text. The
+    editor's label bounds grow the stored height to fit the wrapped label,
+    exactly like the renderer - not the stale stored height."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    canvas = win.canvas
+    diag = win.active_diagram()
+    seg = diag.segments[0]  # Flow, label text "Flow"
+    # Stored bounds far too small for the wrapped label
+    seg.text_bounds = FRectangle(280.0, 120.0, 40.0, 10.0)
+
+    fm = QFontMetrics(QFont("Arial", 10))
+    flags = int(
+        Qt.AlignmentFlag.AlignLeft
+        | Qt.AlignmentFlag.AlignTop
+        | Qt.TextFlag.TextWordWrap
+    )
+    ex, ey, ew, eh = effective_label_bounds(
+        fm, "Flow", 280.0, 120.0, 40.0, 10.0, flags
+    )
+    assert eh > 10.0  # premise: the stored height is too small
+    assert canvas._label_bounds(seg) == FRectangle(ex, ey, ew, eh)
+
+
+def test_double_click_arrow_opens_property_editor(qapp, tmp_e2e_dir, monkeypatch) -> None:
+    """Double-clicking an arrow shaft opens the arrow pop-up editor."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    canvas = win.canvas
+    diag = win.active_diagram()
+    seg = diag.segments[0]
+
+    _StubArrowDialog.instances.clear()
+    monkeypatch.setattr("slop_ramus.editor.ArrowPropertiesDialog", _StubArrowDialog)
+    _dblclick(canvas, 295.0, 140.0)  # Flow shaft (below the label bounds)
+
+    assert len(_StubArrowDialog.instances) == 1
+    assert win.selected_id() == seg.id
+    assert seg.text == "Dialog Label"
 

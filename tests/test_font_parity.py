@@ -1,0 +1,123 @@
+"""Per-activity font parity: the font survives every persistence format.
+
+The original Ramus stores a Font per function (attribute_fonts.xml: Java
+family name, point size, style bits PLAIN/BOLD/ITALIC). These tests pin the
+round trips: metamodel dict, native .idef0.json (both the flat keys and the
+legacy style.font nesting), legacy .rsf archives, and the real original file.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from slop_ramus.core.geometry import FRectangle
+from slop_ramus.core.metamodel import ActivityBox, Diagram
+from slop_ramus.persistence import load_json, load_rsf, save_json, save_rsf
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _diagram() -> Diagram:
+    d = Diagram(id="d1", title="Font Parity", node_index="A0")
+    d.add_activity(
+        ActivityBox(
+            id="a1",
+            node_number="1",
+            name="Fonted Activity",
+            bounds=FRectangle(10.0, 20.0, 160.0, 80.0),
+            background_color="#FFF8DC",
+            foreground_color="#8B0000",
+            font_name="Times New Roman",
+            font_size=14,
+            font_style="bold_italic",
+        )
+    )
+    return d
+
+
+def test_metamodel_dict_round_trip() -> None:
+    box = _diagram().activities[0]
+    restored = ActivityBox.from_dict(box.to_dict())
+    assert restored.font_name == "Times New Roman"
+    assert restored.font_size == 14
+    assert restored.font_style == "bold_italic"
+    assert restored.background_color == "#FFF8DC"
+    assert restored.foreground_color == "#8B0000"
+
+
+def test_defaults_are_plain_arial_12() -> None:
+    box = ActivityBox(
+        id="a1", node_number="1", name="N", bounds=FRectangle(0.0, 0.0, 10.0, 10.0)
+    )
+    assert box.font_name == "Arial"
+    assert box.font_size == 12
+    assert box.font_style == "plain"
+
+
+def test_json_round_trip(tmp_path: Path) -> None:
+    path = tmp_path / "font.idef0.json"
+    save_json(_diagram(), path)
+    box = load_json(path).activities[0]
+    assert box.font_name == "Times New Roman"
+    assert box.font_size == 14
+    assert box.font_style == "bold_italic"
+
+
+def test_json_reads_legacy_style_font(tmp_path: Path) -> None:
+    """Legacy files carry the font under style.font (the schema's old home)."""
+    doc = {
+        "schema_version": "1.0.0",
+        "metadata": {"title": "Legacy"},
+        "streams": [],
+        "model": {
+            "context_diagram": {
+                "id": "d1",
+                "node_index": "A0",
+                "activities": [
+                    {
+                        "id": "a1",
+                        "node_number": "1",
+                        "name": "Legacy",
+                        "bounds": {
+                            "x": 0.0,
+                            "y": 0.0,
+                            "width": 100.0,
+                            "height": 50.0,
+                        },
+                        "style": {
+                            "font": {"name": "Courier New", "size": 9, "style": "italic"}
+                        },
+                    }
+                ],
+                "segments": [],
+            },
+            "decompositions": [],
+        },
+    }
+    path = tmp_path / "legacy.idef0.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    box = load_json(path).activities[0]
+    assert box.font_name == "Courier New"
+    assert box.font_size == 9
+    assert box.font_style == "italic"
+
+
+def test_rsf_round_trip(tmp_path: Path) -> None:
+    path = tmp_path / "font.rsf"
+    save_rsf(_diagram(), path)
+    box = load_rsf(path).activities[0]
+    assert box.font_name == "Times New Roman"
+    assert box.font_size == 14
+    assert box.font_style == "bold_italic"
+
+
+def test_rsf_loads_original_fonts() -> None:
+    """The real original-Ramus archive stores Dialog/9 fonts on its boxes."""
+    root = load_rsf(PROJECT_ROOT / "to_be.rsf")
+    diag = root.find_diagram("5")
+    assert diag is not None  # the A0 decomposition of the real model
+    box = next(a for a in diag.activities if a.name.startswith("Комплексно"))
+    assert box.font_name == "Dialog"
+    assert box.font_size == 9
+    assert box.font_style == "plain"

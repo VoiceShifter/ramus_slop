@@ -319,6 +319,9 @@ class ActivityBox:
     status: str = "WORK"
     background_color: str = "#FFFFFF"
     foreground_color: str = "#000000"
+    font_name: str = "Arial"
+    font_size: int = 12
+    font_style: str = "plain"  # plain | bold | italic | bold_italic
 
     @property
     def is_decomposed(self) -> bool:
@@ -334,6 +337,9 @@ class ActivityBox:
             "status": self.status,
             "background_color": self.background_color,
             "foreground_color": self.foreground_color,
+            "font_name": self.font_name,
+            "font_size": self.font_size,
+            "font_style": self.font_style,
         }
 
     @classmethod
@@ -347,6 +353,9 @@ class ActivityBox:
             status=str(data.get("status", "WORK")),
             background_color=str(data.get("background_color", "#FFFFFF")),
             foreground_color=str(data.get("foreground_color", "#000000")),
+            font_name=str(data.get("font_name", "Arial")),
+            font_size=int(data.get("font_size", 12)),
+            font_style=str(data.get("font_style", "plain")),
         )
 
 
@@ -389,7 +398,7 @@ class Diagram:
 
     def all_diagrams(self) -> list[Diagram]:
         """Return a flat list of this diagram and all nested decompositions."""
-        res = [self]
+        res: list[Diagram] = [self]
         for child in self.child_diagrams:
             res.extend(child.all_diagrams())
         return res

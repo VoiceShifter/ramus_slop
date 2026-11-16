@@ -1,0 +1,249 @@
+"""Regression tests for text fitting in the IDEF0 sheet renderer.
+
+Both bugs covered here were visible in a real model (``to_be.rsf``): activity
+boxes are 110x55 and carry long Russian names, and stream labels saved by the
+original Ramus have one-line-high bounds (``235x25``) for text that wraps to
+two or three lines.
+
+1. ``_paint_activity`` shrank the box name only while ``size > 6``, so the
+   minimum size was never tried. When 7pt was still too tall the loop exited
+   leaving the font at 7pt and drew text that was known not to fit, slicing it
+   mid-line.
+2. ``_paint_arrow`` clipped labels to their stored bounds, so any label whose
+   text wrapped (renamed, or saved by the original with a one-line box) was
+   sliced at the bottom.
+"""
+
+from __future__ import annotations
+
+import pytest
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter
+from PySide6.QtWidgets import QApplication
+
+from slop_ramus.render import (
+    BOX_FONT_FAMILY,
+    BOX_FONT_SIZE,
+    FRAME_FONT_SIZE,
+    TEXT_FIT_MIN_SIZE,
+    _paint_activity,
+    _paint_arrow,
+    _wrapped_text_height,
+    fit_font_to_rects,
+    sheet_metrics,
+)
+
+# The real names and geometry from to_be.rsf diagram A0.
+REAL_BOX_NAMES = [
+    "Стратегически отбирать и инициировать проекты",
+    "Комплексно планировать проект, ресурсы и риски",
+    "Исполнять проект и осуществлять мониторинг",
+    "Контролировать изменения и управлять рисками",
+    "Принимать результаты и закрывать проект",
+]
+REAL_BOX_W, REAL_BOX_H = 110.0, 55.0
+
+WRAP_FLAGS = int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap)
+LABEL_FLAGS = int(
+    Qt.AlignmentFlag.AlignLeft
+    | Qt.AlignmentFlag.AlignTop
+    | Qt.TextFlag.TextWordWrap
+)
+
+
+@pytest.fixture
+def qapp(headless_env: str):
+    """One QApplication for the module (fonts and metrics require it)."""
+    inst = QApplication.instance()
+    yield inst if inst is not None else QApplication([])
+
+
+def _box_rects(w: float, h: float) -> tuple[QRectF, QRectF]:
+    """The reserved (node-code aware) and full interior rects used by the painter."""
+    probe = QFont(BOX_FONT_FAMILY, BOX_FONT_SIZE)
+    code_h = QFontMetrics(probe).height() * 0.7
+    reserved = QRectF(5.0, 5.0, w - 10.0, h - 10.0 - (code_h + 4.0))
+    full = QRectF(5.0, 5.0, w - 10.0, h - 10.0)
+    return reserved, full
+
+
+def test_fit_never_returns_text_that_does_not_fit(qapp) -> None:
+    """Every returned font/rect pair must actually contain the wrapped text."""
+    reserved, full = _box_rects(REAL_BOX_W, REAL_BOX_H)
+    base = QFont(BOX_FONT_FAMILY, BOX_FONT_SIZE)
+    for name in REAL_BOX_NAMES:
+        font, rect, fits = fit_font_to_rects(
+            base, name, [reserved, full], WRAP_FLAGS, BOX_FONT_SIZE
+        )
+        fm = QFontMetrics(font)
+        br = fm.boundingRect(rect.toRect(), WRAP_FLAGS, name)
+        assert fits, f"{name!r} did not fit at any size"
+        assert br.width() <= rect.width()
+        assert br.height() <= rect.height()
+
+
+def test_fit_tries_the_minimum_size(qapp) -> None:
+    """Regression: the old loop stopped at `size > 6` and never tried 6pt.
+
+    This box is sized so that only the minimum size fits; the fitter must
+    return the minimum (and report a fit), not the size above it.
+    """
+    reserved, _full = _box_rects(REAL_BOX_W, REAL_BOX_H)
+    name = "Комплексно планировать проект, ресурсы и риски"
+    base = QFont(BOX_FONT_FAMILY, BOX_FONT_SIZE)
+
+    # Confirm the premise inside the reserved rect: the minimum size fits,
+    # the next size up does not. This is exactly the situation the old loop
+    # mishandled (it exited at 7pt and drew text needing 33px in 29px).
+    min_font = QFont(base)
+    min_font.setPointSize(TEXT_FIT_MIN_SIZE)
+    min_h = QFontMetrics(min_font).boundingRect(
+        reserved.toRect(), WRAP_FLAGS, name
+    ).height()
+    bigger = QFont(base)
+    bigger.setPointSize(TEXT_FIT_MIN_SIZE + 1)
+    bigger_h = QFontMetrics(bigger).boundingRect(
+        reserved.toRect(), WRAP_FLAGS, name
+    ).height()
+    assert min_h <= reserved.height() < bigger_h
+
+    font, rect, fits = fit_font_to_rects(
+        base, name, [reserved], WRAP_FLAGS, BOX_FONT_SIZE
+    )
+    assert fits
+    assert font.pointSize() == TEXT_FIT_MIN_SIZE
+
+
+def test_fit_prefers_the_largest_size(qapp) -> None:
+    """A short box must not settle for a small font in the reserved rect when
+    a larger font fits the full interior."""
+    reserved, full = _box_rects(REAL_BOX_W, REAL_BOX_H)
+    base = QFont(BOX_FONT_FAMILY, BOX_FONT_SIZE)
+    name = "Принимать результаты и закрывать проект"
+    font, rect, fits = fit_font_to_rects(
+        base, name, [reserved, full], WRAP_FLAGS, BOX_FONT_SIZE
+    )
+    assert fits
+    # The chosen size must be the largest that fits either rect.
+    for bigger_size in range(font.pointSize() + 1, BOX_FONT_SIZE + 1):
+        probe = QFont(base)
+        probe.setPointSize(bigger_size)
+        fm = QFontMetrics(probe)
+        for candidate in (reserved, full):
+            br = fm.boundingRect(candidate.toRect(), WRAP_FLAGS, name)
+            assert not (
+                br.width() <= candidate.width()
+                and br.height() <= candidate.height()
+            ), f"{bigger_size}pt would also have fit"
+
+
+def test_box_text_is_not_sliced_at_the_border(qapp) -> None:
+    """End-to-end: a long name in a 110x55 box must not paint into the bottom
+    border. Ink is measured from a real render of the box."""
+    w, h = REAL_BOX_W, REAL_BOX_H
+    name = "Комплексно планировать проект, ресурсы и риски"
+    pad = 20
+    img = QImage(int(w) + 2 * pad, int(h) + 2 * pad, QImage.Format.Format_ARGB32)
+    img.fill(QColor("#FFFFEB"))
+    painter = QPainter(img)
+    _paint_activity(
+        painter,
+        {
+            "name": name,
+            "node_number": "2",
+            "x": float(pad),
+            "y": float(pad),
+            "width": w,
+            "height": h,
+        },
+        0.0,
+    )
+    painter.end()
+
+    def dark(x: int, y: int) -> bool:
+        c = img.pixelColor(x, y)
+        return c.red() < 120 and c.green() < 120 and c.blue() < 120
+
+    # Rows containing ink strictly inside the box (inset past the border).
+    rows = [
+        y
+        for y in range(pad + 3, pad + int(h) - 2)
+        if any(dark(x, y) for x in range(pad + 8, pad + int(w) - 8))
+    ]
+    assert rows, "no text was painted"
+    bottom_border_y = pad + int(h)
+    assert rows[-1] < bottom_border_y - 1, (
+        f"text ink reaches y={rows[-1]}, the box bottom border is at "
+        f"{bottom_border_y}"
+    )
+
+
+def test_label_height_grows_to_fit_wrapped_text(qapp) -> None:
+    """Regression: stored label bounds are a minimum, not a hard clip.
+
+    ``to_be.rsf`` stores 235x25 bounds for a two-line label; the renderer must
+    grow the drawing rect so the second line is not sliced.
+    """
+    name = "Базовые и актуализированные планы проектов"
+    stored_w, stored_h = 235.0, 25.0
+    fm = QFontMetrics(QFont(BOX_FONT_FAMILY, FRAME_FONT_SIZE))
+    needed = _wrapped_text_height(fm, name, stored_w, LABEL_FLAGS)
+    assert needed > stored_h, "premise: the stored bounds are too short"
+
+    img = QImage(400, 200, QImage.Format.Format_ARGB32)
+    img.fill(QColor("#FFFFEB"))
+    painter = QPainter(img)
+    _paint_arrow(
+        painter,
+        {
+            "name": name,
+            "points": [[10.0, 10.0], [380.0, 10.0]],
+            "show_text": True,
+            "text_x": 20.0,
+            "text_y": 40.0,
+            "text_width": stored_w,
+            "text_height": stored_h,
+        },
+        0.0,
+    )
+    painter.end()
+
+    def dark(x: int, y: int) -> bool:
+        c = img.pixelColor(x, y)
+        return c.red() < 120 and c.green() < 120 and c.blue() < 120
+
+    # Ink must extend below the stored bottom (40 + 25 = 65) - proving the
+    # rect grew - and must stop before the grown bottom.
+    ink_rows = [y for y in range(35, 40 + int(needed) + 10) if any(dark(x, y) for x in range(20, 260))]
+    assert ink_rows, "no label text was painted"
+    assert max(ink_rows) > 40 + stored_h - 1, "label was clipped to stored bounds"
+    assert max(ink_rows) < 40 + needed, "label ink exceeds the fitted height"
+
+
+def test_short_box_uses_full_interior(qapp) -> None:
+    """A box too short for the node-code strip gives the name the full
+    interior instead of a sliver of it."""
+    reserved, full = _box_rects(REAL_BOX_W, REAL_BOX_H)
+    assert reserved.height() < full.height()
+    base = QFont(BOX_FONT_FAMILY, BOX_FONT_SIZE)
+    name = "Принимать результаты и закрывать проект"
+    font, rect, fits = fit_font_to_rects(
+        base, name, [reserved, full], WRAP_FLAGS, BOX_FONT_SIZE
+    )
+    assert fits
+    # Restricting the name to the reserved rect forces a smaller font; the
+    # full interior lets it stay larger.
+    reserved_only_font, _r, reserved_only_fits = fit_font_to_rects(
+        base, name, [reserved], WRAP_FLAGS, BOX_FONT_SIZE
+    )
+    assert reserved_only_fits
+    assert font.pointSize() > reserved_only_font.pointSize()
+    assert rect.height() == pytest.approx(full.height())
+
+
+def test_sheet_metrics_unchanged(qapp) -> None:
+    """Guard: the title-block metrics the box text is offset by."""
+    m = sheet_metrics(800.0, 555.0)
+    assert m.header_h == pytest.approx(66.6)
+    assert m.footer_h == pytest.approx(44.4)
+    assert m.client_h == pytest.approx(444.0)

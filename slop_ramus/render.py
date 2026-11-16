@@ -133,6 +133,84 @@ def _num(val: Any, default: float) -> float:
         return default
 
 
+# Smallest point size the box-name fitter will shrink to. Text that still
+# does not fit at this size is drawn at it anyway rather than being sliced.
+TEXT_FIT_MIN_SIZE = 6
+
+
+def _wrapped_text_height(fm: Any, text: str, width: float, flags: int) -> int:
+    """Height needed to draw `text` word-wrapped at `width`."""
+    from PySide6.QtCore import QRect
+
+    return fm.boundingRect(
+        QRect(0, 0, max(1, int(width)), 100000), flags, text
+    ).height()
+
+
+def effective_label_bounds(
+    fm: Any,
+    text: str,
+    tx: float,
+    ty: float,
+    tw: float,
+    th: float,
+    flags: int,
+) -> tuple[float, float, float, float]:
+    """The bounds a label actually renders at (client-area coordinates).
+
+    Stored bounds (``tw > 0``) set the wrap width and the anchor; the height
+    is the stored height grown to fit the wrapped text. Unstored bounds
+    (``tw <= 0``) render as a single unclipped line at baseline ``ty + 10``:
+    the measured extent of that line is returned. The editor draws its label
+    sizing marks from these bounds so they always enclose the rendered text.
+    """
+    if tw > 0.0:
+        needed = _wrapped_text_height(fm, text, tw, flags)
+        return (tx, ty, tw, max(th, float(needed)))
+    advance = float(fm.horizontalAdvance(text))
+    ascent = float(fm.ascent())
+    descent = float(fm.descent())
+    return (tx, ty + 10.0 - ascent, advance, ascent + descent)
+
+
+def fit_font_to_rects(
+    base_font: Any,
+    text: str,
+    rects: list[Any],
+    flags: int,
+    start_size: int,
+    min_size: int = TEXT_FIT_MIN_SIZE,
+) -> tuple[Any, Any, bool]:
+    """Largest point size at which `text` fits one of `rects`.
+
+    Sizes are tried largest first, and for each size the rects in preference
+    order - so the text stays as large as possible while preferring the
+    preferred rect on a tie. Every size down to `min_size` is tried,
+    `min_size` included - the previous loop stopped one size short and then
+    drew text that was known not to fit, slicing it mid-line.
+
+    Returns ``(font, rect, fits)``; when nothing fits, the minimum size and the
+    last rect are returned with ``fits=False``.
+    """
+    from PySide6.QtGui import QFont, QFontMetrics
+
+    last_font = QFont(base_font)
+    last_font.setPointSize(int(min_size))
+    last_rect = rects[-1]
+    size = max(int(start_size), int(min_size))
+    while size >= min_size:
+        font = QFont(base_font)
+        font.setPointSize(size)
+        fm = QFontMetrics(font)
+        for rect in rects:
+            br = fm.boundingRect(rect.toRect(), flags, text)
+            if br.width() <= rect.width() and br.height() <= rect.height():
+                return font, rect, True
+            last_font, last_rect = font, rect
+        size -= 1
+    return last_font, last_rect, False
+
+
 # ---------------------------------------------------------------------------
 # Frame pieces
 # ---------------------------------------------------------------------------
@@ -369,21 +447,24 @@ def _paint_activity(
         w - 10.0,
         h - 10.0 - (code_h + 4.0 if node else 0.0),
     )
+    # Short boxes cannot spare the node-code strip: the name may then use the
+    # whole interior instead of being squeezed into a sliver of it.
+    full_rect = QRectF(x + 5.0, y + 5.0, w - 10.0, h - 10.0)
 
-    # Shrink the font until the wrapped name fits the text area (the
-    # original shrinks text instead of eliding it with an ellipsis).
+    # Shrink the font until the wrapped name fits the text area, so a box is
+    # never left showing a slice of its name. The original instead wrapped at
+    # the saved size and dropped the lines that did not fit.
     name = str(act.get("name", ""))
     wrap_flags = int(
         Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap
     )
-    size = int(act.get("font_size", BOX_FONT_SIZE))
-    while size > 6:
-        font.setPointSize(size)
-        fm = QFontMetrics(font)
-        br = fm.boundingRect(text_rect.toRect(), wrap_flags, name)
-        if br.width() <= text_rect.width() and br.height() <= text_rect.height():
-            break
-        size -= 1
+    font, text_rect, _fits = fit_font_to_rects(
+        font,
+        name,
+        [text_rect, full_rect],
+        wrap_flags,
+        int(_num(act.get("font_size"), BOX_FONT_SIZE)),
+    )
 
     painter.setFont(font)
     painter.setPen(QPen(QColor(str(act.get("foreground_color", BLACK)))))
@@ -465,17 +546,19 @@ def _paint_arrow(painter: Any, arr: dict[str, Any], dy: float) -> None:
         ty = _num(arr.get("text_y"), pts[0].y - 16.0) + dy
         tw = _num(arr.get("text_width"), 0.0)
         th = _num(arr.get("text_height"), 16.0)
+        label_flags = int(
+            Qt.AlignmentFlag.AlignLeft
+            | Qt.AlignmentFlag.AlignTop
+            | Qt.TextFlag.TextWordWrap
+        )
         if tw > 0.0:
-            # Stored bounds: draw clipped inside them (like the original).
-            painter.drawText(
-                QRectF(tx, ty, tw, th),
-                int(
-                    Qt.AlignmentFlag.AlignLeft
-                    | Qt.AlignmentFlag.AlignTop
-                    | Qt.TextFlag.TextWordWrap
-                ),
-                str(arr["name"]),
+            # Stored bounds set the wrap width and the anchor; the height is a
+            # minimum, grown to fit - otherwise a label whose text was renamed
+            # (or saved by the original with a one-line box) is sliced.
+            ex, ey, ew, eh = effective_label_bounds(
+                painter.fontMetrics(), str(arr["name"]), tx, ty, tw, th, label_flags
             )
+            painter.drawText(QRectF(ex, ey, ew, eh), label_flags, str(arr["name"]))
         else:
             # No stored bounds: draw the full label unclipped.
             painter.drawText(QPointF(tx, ty + 10.0), str(arr["name"]))

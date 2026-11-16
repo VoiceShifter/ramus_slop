@@ -110,6 +110,9 @@ def _diagram_to_doc(diagram: Diagram) -> dict[str, Any]:
                 "height": b.height,
                 "background_color": a.background_color,
                 "foreground_color": a.foreground_color,
+                "font_name": a.font_name,
+                "font_size": a.font_size,
+                "font_style": a.font_style,
             }
         )
     arrows = []
