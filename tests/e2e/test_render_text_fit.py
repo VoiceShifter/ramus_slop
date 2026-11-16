@@ -1,6 +1,6 @@
 """Regression tests for text fitting in the IDEF0 sheet renderer.
 
-Both bugs covered here were visible in a real model (``to_be.rsf``): activity
+Both bugs covered here were visible in a real model (``as_is.rsf``): activity
 boxes are 110x55 and carry long Russian names, and stream labels saved by the
 original Ramus have one-line-high bounds (``235x25``) for text that wraps to
 two or three lines.
@@ -35,7 +35,7 @@ from slop_ramus.render import (
     sheet_metrics,
 )
 
-# The real names and geometry from to_be.rsf diagram A0.
+# The real names and geometry from as_is.rsf diagram A0.
 REAL_BOX_NAMES = [
     "Стратегически отбирать и инициировать проекты",
     "Комплексно планировать проект, ресурсы и риски",
@@ -192,7 +192,7 @@ def test_box_text_is_not_sliced_at_the_border(qapp) -> None:
 def test_label_height_grows_to_fit_wrapped_text(qapp) -> None:
     """Regression: stored label bounds are a minimum, not a hard clip.
 
-    ``to_be.rsf`` stores 235x25 bounds for a two-line label; the renderer must
+    ``as_is.rsf`` stores 235x25 bounds for a two-line label; the renderer must
     grow the drawing rect so the second line is not sliced. The arrow carries
     an explicit 10pt font here so the wrap maths match the pinned metrics.
     """

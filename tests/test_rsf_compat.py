@@ -48,11 +48,11 @@ ORIGINAL_OPEN_TABLES = [
 def test_saved_file_preserves_original_structure(tmp_path: Path) -> None:
     """A load+save round trip keeps every file of the original archive and
     re-serializes only the tables the save manages."""
-    diagram, archive = load_rsf_with_archive(PROJECT_ROOT / "to_be.rsf")
+    diagram, archive = load_rsf_with_archive(PROJECT_ROOT / "as_is.rsf")
     out = tmp_path / "roundtrip.rsf"
     save_rsf(diagram, out, original_archive=archive)
 
-    orig = zipfile.ZipFile(PROJECT_ROOT / "to_be.rsf")
+    orig = zipfile.ZipFile(PROJECT_ROOT / "as_is.rsf")
     saved = zipfile.ZipFile(out)
 
     orig_names = set(orig.namelist())
@@ -98,7 +98,7 @@ def test_saved_file_preserves_original_structure(tmp_path: Path) -> None:
 
 def test_saved_file_has_original_open_tables(tmp_path: Path) -> None:
     """Every table the original's open path loads exists after our save."""
-    diagram, archive = load_rsf_with_archive(PROJECT_ROOT / "to_be.rsf")
+    diagram, archive = load_rsf_with_archive(PROJECT_ROOT / "as_is.rsf")
     out = tmp_path / "roundtrip.rsf"
     save_rsf(diagram, out, original_archive=archive)
 
@@ -112,11 +112,11 @@ def test_saved_file_keeps_unmodelled_elements(tmp_path: Path) -> None:
     qualifiers) survive the merge - only owned rows are replaced."""
     from slop_ramus.persistence import open_rsf
 
-    diagram, archive = load_rsf_with_archive(PROJECT_ROOT / "to_be.rsf")
+    diagram, archive = load_rsf_with_archive(PROJECT_ROOT / "as_is.rsf")
     out = tmp_path / "merged.rsf"
     save_rsf(diagram, out, original_archive=archive)
 
-    orig_table = open_rsf(PROJECT_ROOT / "to_be.rsf").get_table(
+    orig_table = open_rsf(PROJECT_ROOT / "as_is.rsf").get_table(
         "data/elements.xml"
     )
     saved_table = open_rsf(out).get_table("data/elements.xml")
@@ -147,7 +147,7 @@ def test_editor_save_keeps_original_archive(tmp_path: Path) -> None:
 
     if QApplication.instance() is None:
         QApplication([])
-    src = PROJECT_ROOT / "to_be.rsf"
+    src = PROJECT_ROOT / "as_is.rsf"
     dst = tmp_path / "edited.rsf"
     win = EditorWindow(str(src))
     assert win._rsf_archive is not None

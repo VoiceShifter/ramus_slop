@@ -322,25 +322,31 @@ class TableToXML:
                 f'  <field id="{f.id}" name="{escape_attr(f.name)}" '
                 f'type="{escape_attr(f.type)}"/>\n'
             )
-        parts.append("</fields>\n")
-        parts.append("<data>\n")
-
+        parts.append("</fields>")
+        # The original writes the ENTIRE <data> section on one line with
+        # zero whitespace: its SAX parser accumulates inter-tag characters
+        # into the field value buffer, so any newline or indent between
+        # <row> or <f> tags ends up inside Long.parseLong("\n  1").
+        data_parts: list[str] = ["<data>"]
         for row in self.table.rows:
-            parts.append("  <row>\n")
+            row_parts: list[str] = ["<row>"]
             for f in self.table.fields:
                 val = row.get(f.name)
                 if val is not None:
                     serialized = serialize_field_value(val, f.type)
                     if serialized is not None:
                         if serialized == "":
-                            parts.append(f'    <f id="{f.id}"/>\n')
+                            row_parts.append(f'<f id="{f.id}"/>')
                         else:
-                            parts.append(
-                                f'    <f id="{f.id}">{escape(serialized)}</f>\n'
+                            row_parts.append(
+                                f'<f id="{f.id}">{escape(serialized)}</f>'
                             )
-            parts.append("  </row>\n")
+            row_parts.append("</row>")
+            data_parts.append("".join(row_parts))
+        data_parts.append("</data>")
+        parts.append("".join(data_parts))
 
-        parts.append("</data>\n</table>\n")
+        parts.append("\n</table>\n")
         return "".join(parts)
 
     def write(

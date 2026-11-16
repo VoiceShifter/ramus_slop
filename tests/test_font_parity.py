@@ -119,12 +119,12 @@ def test_rsf_round_trip(tmp_path: Path) -> None:
 
 def test_rsf_loads_original_fonts() -> None:
     """The real original-Ramus archive stores Dialog/9 fonts on its boxes."""
-    root = load_rsf(PROJECT_ROOT / "to_be.rsf")
+    root = load_rsf(PROJECT_ROOT / "as_is.rsf")
     diag = root.find_diagram("5")
     assert diag is not None  # the A0 decomposition of the real model
-    box = next(a for a in diag.activities if a.name.startswith("Комплексно"))
+    box = next(a for a in diag.activities if a.name.startswith("Принятие"))
     assert box.font_name == "Dialog"
-    assert box.font_size == 9
+    assert box.font_size == 10
     assert box.font_style == "plain"
 
 

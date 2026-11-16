@@ -947,7 +947,11 @@ class RSFMetamodelMapper:
                     )
                 show_tilda = bool(int(s_prop.get("SHOW_TILDA", 0) or 0))
                 tilda_pos = float(s_prop.get("TILDA_POS", 0.5) or 0.5)
-                show_text = bool(int(s_prop.get("SHOW_TEXT", 1) or 1))
+                # SHOW_TEXT=0 means the label is hidden (merged-arrow branches
+                # carry the stream but must not repeat its label). The old
+                # `or 1` fallback treated 0 as falsy and showed every label.
+                _show_text = s_prop.get("SHOW_TEXT")
+                show_text = bool(int(_show_text)) if _show_text is not None else True
             else:
                 v1_info = v1_sectors_data.get(sid, {})
                 pt_objs = v1_info.get("points", [])
