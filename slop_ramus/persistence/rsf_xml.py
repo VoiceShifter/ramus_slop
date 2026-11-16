@@ -99,6 +99,10 @@ _DATE_PATTERNS = (
     "%m/%d/%Y",
     "%Y-%m-%d %H:%M:%S",
     "%Y-%m-%dT%H:%M:%S",
+    # ISO-8601 with milliseconds and UTC marker, as written by newer
+    # original-Ramus builds (e.g. 2026-09-23T10:00:00.000Z).
+    "%Y-%m-%dT%H:%M:%S.%fZ",
+    "%Y-%m-%dT%H:%M:%S.%f",
     "%Y-%m-%d",
 )
 
@@ -305,46 +309,51 @@ class TableToXML:
 
     def to_xml_string(self, encoding: str = "UTF-8") -> str:
         """Serializes table to complete XML string matching legacy TableToXML.java."""
-        buf = io.StringIO()
-        self.write(buf, encoding=encoding)
-        return buf.getvalue()
-
-    def write(self, stream: io.TextIOBase | io.BytesIO | io.BufferedIOBase, encoding: str = "UTF-8") -> None:
-        """Writes XML to text or binary stream."""
-        is_binary = isinstance(stream, (io.BytesIO, io.BufferedIOBase, io.RawIOBase))
-
-        def _write(s: str) -> None:
-            if is_binary:
-                stream.write(s.encode(encoding))
-            else:
-                stream.write(s)
-
-        _write(f'<?xml version="1.0" encoding="{encoding}"?>\n')
-        _write(
+        parts: list[str] = []
+        parts.append(f'<?xml version="1.0" encoding="{encoding}"?>\n')
+        parts.append(
             f'<table generate-from-table="{escape_attr(self.table.name)}" '
             f'generate-time="{escape_attr(self.table.generate_time)}" '
             f'prefix="{escape_attr(self.table.prefix)}">\n'
         )
-        _write("<fields>\n")
+        parts.append("<fields>\n")
         for f in self.table.fields:
-            _write(f'  <field id="{f.id}" name="{escape_attr(f.name)}" type="{escape_attr(f.type)}"/>\n')
-        _write("</fields>\n")
-        _write("<data>\n")
+            parts.append(
+                f'  <field id="{f.id}" name="{escape_attr(f.name)}" '
+                f'type="{escape_attr(f.type)}"/>\n'
+            )
+        parts.append("</fields>\n")
+        parts.append("<data>\n")
 
         for row in self.table.rows:
-            _write("  <row>\n")
+            parts.append("  <row>\n")
             for f in self.table.fields:
                 val = row.get(f.name)
                 if val is not None:
                     serialized = serialize_field_value(val, f.type)
                     if serialized is not None:
                         if serialized == "":
-                            _write(f'    <f id="{f.id}"/>\n')
+                            parts.append(f'    <f id="{f.id}"/>\n')
                         else:
-                            _write(f'    <f id="{f.id}">{escape(serialized)}</f>\n')
-            _write("  </row>\n")
+                            parts.append(
+                                f'    <f id="{f.id}">{escape(serialized)}</f>\n'
+                            )
+            parts.append("  </row>\n")
 
-        _write("</data>\n</table>\n")
+        parts.append("</data>\n</table>\n")
+        return "".join(parts)
+
+    def write(
+        self,
+        stream: io.TextIOBase | io.BytesIO | io.BufferedIOBase,
+        encoding: str = "UTF-8",
+    ) -> None:
+        """Writes XML to text or binary stream."""
+        content = self.to_xml_string(encoding)
+        if isinstance(stream, (io.BytesIO, io.BufferedIOBase, io.RawIOBase)):
+            stream.write(content.encode(encoding))
+        else:
+            stream.write(content)
 
     @classmethod
     def dump_to_string(cls, table: RSFTable, encoding: str = "UTF-8") -> str:

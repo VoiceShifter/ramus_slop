@@ -71,6 +71,7 @@ CANONICAL_PLUGINS = [
     "Attribute.IDEF0.DecompositionType",
     "Attribute.IDEF0.SectorPoint",
     "Attribute.IDEF0.SectorProperties",
+    "Attribute.IDEF0.TextLabel",
     "IDEF0",
     "Chart",
 ]
@@ -514,6 +515,7 @@ class RSFArchive:
     def __init__(self) -> None:
         self._raw_files: dict[str, bytes] = {}
         self._tables: dict[str, RSFTable] = {}
+        self._dirty_tables: set[str] = set()
         self._metadata: dict[str, str] = {}
         self._sequences: dict[str, str] = {}
         self.application_version: str = APPLICATION_VERSION
@@ -551,11 +553,21 @@ class RSFArchive:
                 pass
 
         for name, content in self._raw_files.items():
-            if name.startswith("data/") and name.endswith(".xml") and not name.endswith("metadata.xml") and not name.endswith("sequences.xml"):
+            # NB: only the metadata/sequences property files are excluded
+            # here - an earlier version skipped any *metadata.xml, which
+            # silently dropped the attributes_data_metadata and
+            # formulas*_data_metadata tables the original Ramus loads.
+            if (
+                name.startswith("data/")
+                and name.endswith(".xml")
+                and name not in ("data/application_metadata.xml", "data/sequences.xml")
+            ):
                 try:
                     table = XMLToTable.parse_from_string(content.decode("utf-8", errors="replace"))
                     self._tables[name] = table
                 except Exception:
+                    # Unparseable tables stay in _raw_files and are written
+                    # back verbatim by to_bytes.
                     pass
 
     def get_table(self, table_zip_path: str) -> Optional[RSFTable]:
@@ -564,6 +576,17 @@ class RSFArchive:
 
     def set_table(self, table_zip_path: str, table: RSFTable) -> None:
         self._tables[table_zip_path] = table
+        self._dirty_tables.add(table_zip_path)
+
+    def mark_table_dirty(self, table_zip_path: str) -> None:
+        """Mark a parsed table as modified so to_bytes re-serializes it.
+
+        Untouched tables are written back as their ORIGINAL raw bytes, so
+        values this code never round-trips (date formats, exotic fields)
+        survive a load+save byte-identically.
+        """
+        if table_zip_path in self._tables:
+            self._dirty_tables.add(table_zip_path)
 
     def to_bytes(self) -> bytes:
         """Serialize complete archive to ZIP byte stream with DEFLATE compression."""
@@ -576,13 +599,19 @@ class RSFArchive:
             zf.writestr("data/sequences.xml", seq_bytes)
 
             written_paths = {"data/application_metadata.xml", "data/sequences.xml"}
-            for path, table in self._tables.items():
+            # Modified tables are re-serialized; every other file (untouched
+            # tables, tables that failed to parse, user/ and properties/
+            # files) is written back as its original raw bytes.
+            for path in self._dirty_tables:
+                table = self._tables.get(path)
+                if table is None:
+                    continue
                 xml_content = TableToXML.dump_to_string(table)
                 zf.writestr(path, xml_content.encode("utf-8"))
                 written_paths.add(path)
 
             for raw_path, content in self._raw_files.items():
-                if raw_path not in written_paths and not (raw_path.startswith("data/") and raw_path.endswith(".xml")):
+                if raw_path not in written_paths:
                     zf.writestr(raw_path, content)
 
         return buf.getvalue()
@@ -648,6 +677,31 @@ _CANON_QUALS = {
 }
 
 _QUAL_FALLBACKS = {name: spec[0] for name, spec in _CANON_QUALS.items()}
+
+# Qualifier -> attribute links for blank archives, mirroring the original
+# Ramus files (positions preserved; only attributes from _CANON_ATTRS).
+_CANON_QUAL_ATTR_LINKS = [
+    # F_SECTORS (6)
+    (6, 1, 7), (6, 36, 1), (6, 37, 0), (6, 38, 5), (6, 39, 6),
+    (6, 41, 2), (6, 42, 4), (6, 43, 3),
+    # F_STREAMS (7)
+    (7, 1, 2), (7, 40, 1),
+    # F_BASE_FUNCTIONS (8)
+    (8, 1, 18), (8, 20, 17), (8, 23, 1), (8, 24, 7), (8, 25, 3),
+    (8, 26, 6), (8, 27, 13), (8, 45, 2),
+    # F_MODEL_TREE (9)
+    (9, 1, 0), (9, 8, 1),
+]
+
+
+def _stable_element_id(kind: str, model_id: str) -> int:
+    """Deterministic 31-bit element id for non-numeric model ids.
+
+    Original files key elements by numeric id; editor-created elements have
+    string ids, and a fresh random id per save would orphan the previous
+    save's rows when merging into an existing archive.
+    """
+    return uuid.uuid5(uuid.NAMESPACE_OID, f"{kind}:{model_id}").int & 0x7FFFFFFF
 
 
 def _resolve_ids(archive: "RSFArchive") -> dict:
@@ -1102,34 +1156,64 @@ class RSFMetamodelMapper:
         pref_table = archive.get_table("data/IDEF0/attribute_model_preferences.xml")
         vis_table = archive.get_table("data/IDEF0/attribute_visual_datas.xml")
 
-        # Clear existing dynamic diagram elements
-        if elem_table is not None:
-            elem_table.rows.clear()
-        if text_table is not None:
-            text_table.rows.clear()
-        if rect_table is not None:
-            rect_table.rows.clear()
-        if color_table is not None:
-            color_table.rows.clear()
-        if font_table is not None:
-            font_table.rows.clear()
-        if sector_table is not None:
-            sector_table.rows.clear()
-        if border_table is not None:
-            border_table.rows.clear()
-        if point_table is not None:
-            point_table.rows.clear()
-        if prop_table is not None:
-            prop_table.rows.clear()
-        if other_table is not None:
-            other_table.rows.clear()
-        if hier_table is not None:
-            hier_table.rows.clear()
-        if vis_table is not None:
-            vis_table.rows.clear()
+        # These tables are rewritten below; every other file in the archive
+        # is written back byte-identically (see RSFArchive.to_bytes).
+        for managed_path in (
+            "data/elements.xml",
+            "data/Core/attribute_texts.xml",
+            "data/IDEF0/attribute_rectangles.xml",
+            "data/IDEF0/attribute_colors.xml",
+            "data/IDEF0/attribute_fonts.xml",
+            "data/IDEF0/attribute_sectors.xml",
+            "data/IDEF0/attribute_sector_borders.xml",
+            "data/IDEF0/attribute_sector_points.xml",
+            "data/IDEF0/attribute_sector_properties.xml",
+            "data/Core/attribute_other_elements.xml",
+            "data/Core/attribute_hierarchicals.xml",
+            "data/IDEF0/attribute_visual_datas.xml",
+            "data/IDEF0/attribute_model_preferences.xml",
+        ):
+            archive.mark_table_dirty(managed_path)
+
+        # Elements this model owns: their old rows are replaced below. Rows
+        # for any OTHER element (model tree, reports, charts, elements of
+        # unmodelled qualifiers) are preserved, so a file saved from a loaded
+        # archive stays complete and openable in the original Ramus.
+        def _model_eid(kind: str, model_id: str) -> int:
+            if model_id.isdigit():
+                return int(model_id)
+            return _stable_element_id(kind, model_id)
+
+        diag_eid = int(diagram.id) if diagram.id.isdigit() else 3
+        owned_ids: set[int] = {diag_eid}
+        for d in diagram.all_diagrams():
+            for act in d.activities:
+                owned_ids.add(_model_eid("activity", act.id))
+            for st in d.streams:
+                if st.id.isdigit():
+                    owned_ids.add(int(st.id))
+                elif st.legacy_id:
+                    owned_ids.add(int(st.legacy_id))
+                else:
+                    owned_ids.add(_stable_element_id("stream", st.id))
+            for seg in d.segments:
+                owned_ids.add(_model_eid("sector", seg.id))
+
+        for table in (
+            elem_table, text_table, rect_table, color_table, font_table,
+            sector_table, border_table, point_table, prop_table,
+            other_table, hier_table, vis_table,
+        ):
+            if table is not None:
+                table.rows[:] = [
+                    r for r in table.rows if r.get("ELEMENT_ID") not in owned_ids
+                ]
+        if pref_table is not None:
+            pref_table.rows[:] = [
+                r for r in pref_table.rows if r.get("ELEMENT_ID") != diag_eid
+            ]
 
         # Base Diagram Function Element
-        diag_eid = int(diagram.id) if diagram.id.isdigit() else 3
         if elem_table is not None:
             elem_table.rows.append({
                 "ELEMENT_ID": diag_eid,
@@ -1184,7 +1268,7 @@ class RSFMetamodelMapper:
             owner_eids.append(d_owner_eid)
             prev_act_eid = -1
             for act in d.activities:
-                eid = int(act.id) if act.id.isdigit() else uuid.uuid4().int & 0x7FFFFFFF
+                eid = _model_eid("activity", act.id)
                 act_eid_map[act.id] = eid
                 if elem_table is not None:
                     elem_table.rows.append({
@@ -1253,7 +1337,9 @@ class RSFMetamodelMapper:
                 if st.id in seen_stream_ids:
                     continue
                 seen_stream_ids.add(st.id)
-                sid = int(st.id) if st.id.isdigit() else (st.legacy_id or (uuid.uuid4().int & 0x7FFFFFFF))
+                sid = int(st.id) if st.id.isdigit() else (
+                    st.legacy_id or _stable_element_id("stream", st.id)
+                )
                 stream_id_map[st.id] = sid
                 if elem_table is not None:
                     elem_table.rows.append({
@@ -1276,7 +1362,7 @@ class RSFMetamodelMapper:
         # activity's element id).
         for d, d_owner_eid in zip(all_diags, owner_eids):
             for seg in d.segments:
-                sid = int(seg.id) if seg.id.isdigit() else uuid.uuid4().int & 0x7FFFFFFF
+                sid = _model_eid("sector", seg.id)
                 if elem_table is not None:
                     elem_table.rows.append({
                         "ELEMENT_ID": sid,
@@ -1515,6 +1601,68 @@ class RSFMetamodelMapper:
             })
         archive.set_table("data/qualifiers.xml", qual_tbl)
 
+        # Qualifier-to-attribute links: without this table the original
+        # Ramus attaches NO attributes to any qualifier, so its IDEF0
+        # plugin finds nothing and the file cannot function there.
+        qual_attr_tbl = mk_tbl("qualifiers_attributes", [
+            ("QUALIFIER_ID", "BIGINT"), ("ATTRIBUTE_ID", "BIGINT"),
+            ("ATTRIBUTE_SYSTEM", "BOOLEAN"), ("ATTRIBUTE_POSITION", "BIGINT"),
+            ("CREATED_BRANCH_ID", "BIGINT"),
+        ])
+        for qid, aid, pos in _CANON_QUAL_ATTR_LINKS:
+            qual_attr_tbl.rows.append({
+                "QUALIFIER_ID": qid,
+                "ATTRIBUTE_ID": aid,
+                "ATTRIBUTE_SYSTEM": True,
+                "ATTRIBUTE_POSITION": pos,
+                "CREATED_BRANCH_ID": ACTIVE_BRANCH_ID,
+            })
+        archive.set_table("data/qualifiers_attributes.xml", qual_attr_tbl)
+
+        # Empty infrastructure tables the original's open path loads
+        # (missing tables are skipped there, but present-and-empty is what
+        # the original itself writes for a new model).
+        archive.set_table("data/branches.xml", mk_tbl("branches", [
+            ("BRANCH_ID", "BIGINT"), ("CREATION_USER", "CLOB"), ("REASON", "CLOB"),
+            ("BRANCH_TYPE", "INTEGER"), ("MODULE_NAME", "CLOB"),
+            ("CREATION_TIME", "TIMESTAMP"),
+        ]))
+        archive.set_table("data/streams.xml", mk_tbl("streams", [
+            ("STREAM_ID", "CLOB"), ("CREATED_BRANCH_ID", "BIGINT"),
+            ("REMOVED_BRANCH_ID", "BIGINT"),
+        ]))
+        archive.set_table("data/application_preferencies.xml", mk_tbl("application_preferencies", [
+            ("OPTION_KEY", "CHAR"), ("OPTION_VALUE", "CHAR"),
+        ]))
+        archive.set_table("data/formulas.xml", mk_tbl("formulas", [
+            ("ELEMENT_ID", "BIGINT"), ("ATTRIBUTE_ID", "BIGINT"),
+            ("AUTORECALCULATE", "BOOLEAN"), ("FORMULA", "CLOB"),
+        ]))
+        archive.set_table("data/formula_dependences.xml", mk_tbl("formula_dependences", [
+            ("SOURCE_ELEMENT_ID", "BIGINT"), ("SOURCE_ATTRIBUTE_ID", "BIGINT"),
+            ("ELEMENT_ID", "BIGINT"), ("ATTRIBUTE_ID", "BIGINT"),
+        ]))
+        archive.set_table("data/attributes_data_metadata.xml", mk_tbl("attributes_data_metadata", [
+            ("ELEMENT_ID", "BIGINT"), ("ATTRIBUTE_ID", "BIGINT"),
+            ("BRANCH_ID", "BIGINT"),
+        ]))
+        archive.set_table("data/attributes_history.xml", mk_tbl("attributes_history", [
+            ("ATTRIBUTE_ID", "BIGINT"), ("ATTRIBUTE_NAME", "CLOB"),
+            ("CREATED_BRANCH_ID", "BIGINT"), ("REMOVED_BRANCH_ID", "BIGINT"),
+        ]))
+        archive.set_table("data/qualifiers_history.xml", mk_tbl("qualifiers_history", [
+            ("QUALIFIER_ID", "BIGINT"), ("QUALIFIER_NAME", "CLOB"),
+            ("ATTRIBUTE_FOR_NAME", "BIGINT"), ("CREATED_BRANCH_ID", "BIGINT"),
+        ]))
+        archive.set_table("data/formulas_data_metadata.xml", mk_tbl("formulas_data_metadata", [
+            ("ELEMENT_ID", "BIGINT"), ("ATTRIBUTE_ID", "BIGINT"),
+            ("BRANCH_ID", "BIGINT"),
+        ]))
+        archive.set_table("data/formula_dependences_data_metadata.xml", mk_tbl("formula_dependences_data_metadata", [
+            ("ELEMENT_ID", "BIGINT"), ("ATTRIBUTE_ID", "BIGINT"),
+            ("BRANCH_ID", "BIGINT"),
+        ]))
+
         return archive
 
 
@@ -1540,6 +1688,20 @@ def load_rsf(
     """Load an IDEF0 Diagram from a Ramus .rsf archive."""
     archive = open_rsf(file_or_path)
     return RSFMetamodelMapper.load_diagram(archive, diagram_id)
+
+
+def load_rsf_with_archive(
+    file_or_path: str | Path | BinaryIO | bytes,
+    diagram_id: str | None = None,
+) -> tuple[Diagram, RSFArchive]:
+    """Load a diagram together with its archive.
+
+    Keeping the archive lets a later save update the original file's
+    structure (qualifiers, attributes, user files...) instead of
+    rebuilding a blank one the original Ramus cannot fully open.
+    """
+    archive = open_rsf(file_or_path)
+    return RSFMetamodelMapper.load_diagram(archive, diagram_id), archive
 
 
 def save_rsf(

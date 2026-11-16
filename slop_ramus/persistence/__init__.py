@@ -23,6 +23,7 @@ from slop_ramus.persistence.rsf_archive import (
     RSFArchive,
     RSFMetamodelMapper,
     load_rsf,
+    load_rsf_with_archive,
     open_rsf,
     save_rsf,
 )
@@ -74,5 +75,6 @@ __all__ = [
     "PropertiesCodec",
     "open_rsf",
     "load_rsf",
+    "load_rsf_with_archive",
     "save_rsf",
 ]

@@ -93,7 +93,12 @@ from slop_ramus.dialogs import (
     ArrowPropertiesDialog,
 )
 from slop_ramus.mcp.server import _paint_scene
-from slop_ramus.persistence import load_json, load_rsf, save_json, save_rsf
+from slop_ramus.persistence import (
+    load_json,
+    load_rsf_with_archive,
+    save_json,
+    save_rsf,
+)
 from slop_ramus.render import (
     ARROW_FONT_SIZE,
     BOX_FONT_FAMILY,
@@ -2411,6 +2416,7 @@ class EditorWindow(QMainWindow):
         self._fmt: str | None = None
         self._expected: Any = None
         self._dirty = False
+        self._rsf_archive = None
         self._autoscale_blocks = False
         self._settings_open = False
         self._settings_drawer: QFrame | None = None
@@ -2508,11 +2514,15 @@ class EditorWindow(QMainWindow):
 
     def load_path(self, path: str) -> bool:
         """Load any supported format into the editor (replaces current model)."""
+        rsf_archive = None
         try:
             with open(path, "rb") as f:
                 head = f.read(2)
             if head == b"PK":
-                diagram = load_rsf(path)
+                # Keep the loaded archive: saving updates it in place, so the
+                # original file's structure (qualifiers, attributes, user
+                # files...) survives and the result opens in original Ramus.
+                diagram, rsf_archive = load_rsf_with_archive(path)
                 fmt = "rsf"
             else:
                 with open(path, encoding="utf-8") as f:
@@ -2531,6 +2541,8 @@ class EditorWindow(QMainWindow):
         except Exception as e:
             QMessageBox.critical(self, "Open error", f"Failed to open {path}:\n{e}")
             return False
+
+        self._rsf_archive = rsf_archive
 
         self._root = diagram
         # Open the A0 working view by default (a single-box root is the A-0
@@ -2584,7 +2596,7 @@ class EditorWindow(QMainWindow):
     def _save_to(self, path: str, fmt: str) -> bool:
         try:
             if fmt == "rsf":
-                save_rsf(self._root, path)
+                save_rsf(self._root, path, original_archive=self._rsf_archive)
             elif fmt == "idef0":
                 save_json(self._root, path)
             else:
