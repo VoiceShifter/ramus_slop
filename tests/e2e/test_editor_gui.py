@@ -1748,3 +1748,48 @@ def test_editor_slide_segment_perpendicular_port_keeps_anchor(qapp) -> None:
         f"segment did not move to the drag position: {[p.to_list() for p in slid]}"
     )
 
+def test_toolbar_icons_visible_in_light_and_dark_themes(qapp) -> None:
+    """Regression: Breeze SVGs paint with fill:currentColor + a fixed dark
+    grey, so on a dark UI theme the icons were dark-on-dark and invisible.
+    The loader must recolour them to the palette's text colour."""
+    from PySide6.QtGui import QColor, QPalette
+
+    from slop_ramus.icons import icon
+
+    def rendered_color() -> tuple[int, int, int] | None:
+        ico = icon("save")
+        assert ico is not None, "bundled save icon missing"
+        img = ico.pixmap(22, 22).toImage()
+        counts: dict[tuple[int, int, int], int] = {}
+        for x in range(img.width()):
+            for y in range(img.height()):
+                c = img.pixelColor(x, y)
+                if c.alpha() > 128:
+                    key = (c.red(), c.green(), c.blue())
+                    counts[key] = counts.get(key, 0) + 1
+        if not counts:
+            return None
+        return max(counts, key=lambda k: counts[k])
+
+    original = qapp.palette()
+
+    # Light theme: dark strokes on a light toolbar
+    light = QPalette(original)
+    light.setColor(QPalette.ColorRole.Window, QColor("#efefef"))
+    light.setColor(QPalette.ColorRole.WindowText, QColor("#000000"))
+    qapp.setPalette(light)
+    light_fg = rendered_color()
+    assert light_fg is not None, "icon rendered no visible pixels (light theme)"
+    assert sum(light_fg) < 300, f"light theme icon not dark enough: {light_fg}"
+
+    # Dark theme: light strokes on a dark toolbar
+    dark = QPalette(original)
+    dark.setColor(QPalette.ColorRole.Window, QColor("#2b2b2b"))
+    dark.setColor(QPalette.ColorRole.WindowText, QColor("#f0f0f0"))
+    qapp.setPalette(dark)
+    dark_fg = rendered_color()
+    assert dark_fg is not None, "icon rendered no visible pixels (dark theme)"
+    assert sum(dark_fg) > 450, f"dark theme icon not light enough: {dark_fg}"
+
+    qapp.setPalette(original)
+
