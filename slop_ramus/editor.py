@@ -1,0 +1,2138 @@
+"""IDEF0 diagram editor (PySide6) — editing counterpart to the read-only viewer.
+
+Usage:
+    python -m slop_ramus.editor [model_path]
+
+Editing model is the core metamodel Diagram (hierarchical, ports, persistence).
+Features (matching the tier1 GUI contracts, features 35-41):
+  - Box authoring: add (double-click), move (drag), resize (8 handles),
+    rename (double-click on box), delete (Del) with connected-arrow cleanup
+  - Arrow drawing: press a port hotspot, release on another hotspot or the
+    canvas border; routed by the core ManhattanRouter
+  - Undo/redo command stack (Ctrl+Z / Ctrl+Y)
+  - 3 pt grid snapping (toggle)
+  - Zoom (wheel / Ctrl+plus / Ctrl+minus / Ctrl+0 fit)
+  - Hierarchy: decompose selected activity (Ctrl+D), drill down (Ctrl+Down),
+    go to parent (Ctrl+Up), breadcrumbs in the status bar
+  - Diagnostics (Ctrl+E): FIPS 183 box-count range, mandatory Control/Output,
+    ICOM balance against the parent diagram
+  - Save back to the loaded format: MCP document JSON, legacy .rsf ZIP,
+    or native .idef0.json (full hierarchy)
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import sys
+from typing import Any
+
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import (
+    QAction,
+    QColor,
+    QMouseEvent,
+    QPainter,
+    QPaintEvent,
+    QPen,
+)
+from PySide6.QtWidgets import (
+    QApplication,
+    QFileDialog,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QPlainTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from slop_ramus.core.balance import validate_icom_balance
+from slop_ramus.core.decomposition import PART_SPACE, decompose_activity
+from slop_ramus.core.enums import ConnectionType, PortSide
+from slop_ramus.core.geometry import FRectangle, Point
+from slop_ramus.core.metamodel import ActivityBox, ArrowSegment, Diagram, Port
+from slop_ramus.core.router import (
+    ensure_manhattan,
+    prune_collinear_points,
+    route_arrow,
+)
+from slop_ramus.mcp.server import _paint_scene
+from slop_ramus.persistence import load_json, load_rsf, save_json, save_rsf
+from slop_ramus.render import client_offset, sheet_metrics
+from slop_ramus.viewer import _default_view, _dist_to_segment
+
+HIGHLIGHT_COLOR = "#0066CC"
+HOTSPOT_COLOR = "#CC6600"
+HIT_TOLERANCE = 6.0
+HOTSPOT_RADIUS = 8.0
+HANDLE_RADIUS = 6.0
+GRID = 3.0
+MIN_BOX_W = 60.0
+MIN_BOX_H = 40.0
+DEFAULT_BOX_W = 160.0
+DEFAULT_BOX_H = 80.0
+LABEL_MIN_W = 24.0  # minimum label bounds size (logical units)
+LABEL_MIN_H = 12.0
+# Width of the border strips where pressing spawns an arrow directly from
+# the diagram boundary (no mode change), like the original's BORDER_WIDTH.
+BORDER_STRIP = 20.0
+# Dominance-diagonal (staircase) placement for new boxes, like the original.
+# Slot n sits at (STAIR_X0 + n*STAIR_DX, STAIR_Y0 + n*STAIR_DY) with the
+# STAIR_BOX_W x STAIR_BOX_H size. Steps exceed the box size so consecutive
+# boxes never overlap and their output/input ports always have a routing
+# channel (FIPS 183 dominance diagonal). Constants are snap-aligned.
+STAIR_X0 = 102.0
+STAIR_Y0 = 42.0
+STAIR_DX = 150.0
+STAIR_DY = 80.0
+STAIR_BOX_W = 120.0
+STAIR_BOX_H = 60.0
+MODES = ("select", "box", "arrow")
+
+
+# ---------------------------------------------------------------------------
+# Format conversion: MCP document JSON <-> core Diagram
+# ---------------------------------------------------------------------------
+
+
+def doc_to_diagram(doc: dict[str, Any], diagram_id: str = "d_root") -> Diagram:
+    """Map an MCP document JSON dict to a core Diagram (single level)."""
+    diag = Diagram(
+        id=diagram_id,
+        title=str(doc.get("model_name", "Model")),
+        node_index="A0",
+        width=float(doc.get("width", 1100.0)),
+        height=float(doc.get("height", 800.0)),
+    )
+    for i, a in enumerate(doc.get("activities", [])):
+        diag.add_activity(
+            ActivityBox(
+                id=f"a{i + 1}",
+                node_number=str(i + 1),
+                name=str(a.get("name", f"Activity {i + 1}")),
+                bounds=FRectangle(
+                    x=float(a.get("x", 100.0)),
+                    y=float(a.get("y", 100.0)),
+                    width=float(a.get("width", DEFAULT_BOX_W)),
+                    height=float(a.get("height", DEFAULT_BOX_H)),
+                ),
+                background_color=str(a.get("background_color", "#FFFFFF")),
+                foreground_color=str(a.get("foreground_color", "#000000")),
+            )
+        )
+    for i, arr in enumerate(doc.get("arrows", [])):
+        name = str(arr.get("name", f"Arrow {i + 1}"))
+        points = [
+            Point(float(p[0]), float(p[1])) for p in arr.get("points", [])
+        ]
+        start_port = _doc_endpoint_to_port(arr.get("source"), diag)
+        end_port = _doc_endpoint_to_port(arr.get("target"), diag)
+        text_bounds = None
+        if "text_x" in arr and float(arr.get("text_width", 0.0) or 0.0) > 0.0:
+            text_bounds = FRectangle(
+                x=float(arr.get("text_x", 150.0)),
+                y=float(arr.get("text_y", 90.0)),
+                width=float(arr.get("text_width", 80.0)),
+                height=float(arr.get("text_height", 16.0)),
+            )
+        diag.add_segment(
+            ArrowSegment(
+                id=f"s{i + 1}",
+                stream_id=f"st{i + 1}",
+                stream_name=name,
+                start_port=start_port,
+                end_port=end_port,
+                points=points,
+                text=name,
+                text_bounds=text_bounds,
+                show_text=bool(arr.get("show_text", True)),
+                show_tilda=bool(arr.get("show_tilda", False)),
+                tilda_pos=float(arr.get("tilda_pos", 0.5)),
+                color=str(arr.get("color", "#000000")),
+            )
+        )
+    return diag
+
+
+def _doc_endpoint_to_port(ep: Any, diag: Diagram) -> Port:
+    """Convert a document endpoint descriptor to a core Port."""
+    if not isinstance(ep, dict):
+        return Port(side=PortSide.LEFT, connection_type=ConnectionType.BORDER)
+    side = PortSide.from_str(str(ep.get("side", "left")))
+    if "activity_index" in ep:
+        idx = int(ep["activity_index"])
+        if 0 <= idx < len(diag.activities):
+            return Port(
+                side=side,
+                connection_type=ConnectionType.FUNCTION,
+                activity_id=diag.activities[idx].id,
+            )
+    elif "activity_name" in ep:
+        for a in diag.activities:
+            if a.name == ep["activity_name"]:
+                return Port(
+                    side=side,
+                    connection_type=ConnectionType.FUNCTION,
+                    activity_id=a.id,
+                )
+    return Port(side=side, connection_type=ConnectionType.BORDER)
+
+
+def _side_name(side: PortSide) -> str:
+    """Geometric side name used by the document format (left/right/top/bottom)."""
+    return side.name.lower()
+
+
+def _port_to_doc_endpoint(port: Port, diag: Diagram) -> dict[str, Any]:
+    """Convert a core Port to a document endpoint descriptor."""
+    if port.connection_type == ConnectionType.FUNCTION and port.activity_id:
+        for i, a in enumerate(diag.activities):
+            if a.id == port.activity_id:
+                return {
+                    "type": "activity",
+                    "activity_index": i,
+                    "side": _side_name(port.side),
+                }
+    return {"type": "border", "side": _side_name(port.side)}
+
+
+def diagram_to_doc(diag: Diagram, expected: Any = None) -> dict[str, Any]:
+    """Map a core Diagram to the MCP document JSON format (single level)."""
+    activities = []
+    for a in diag.activities:
+        b = a.bounds
+        activities.append(
+            {
+                "name": a.name,
+                "node_number": a.node_number,
+                "x": b.x,
+                "y": b.y,
+                "width": b.width,
+                "height": b.height,
+                "background_color": a.background_color,
+                "foreground_color": a.foreground_color,
+            }
+        )
+    arrows = []
+    for s in diag.segments:
+        first = s.points[0] if s.points else None
+        arrows.append(
+            {
+                "name": s.text or s.stream_name,
+                "source": _port_to_doc_endpoint(s.start_port, diag),
+                "target": _port_to_doc_endpoint(s.end_port, diag),
+                "points": [p.to_list() for p in s.points],
+                "end_type": s.end_port.connection_type.name.lower(),
+                "color": s.color,
+                "show_text": s.show_text,
+                "show_tilda": s.show_tilda,
+                "tilda_pos": s.tilda_pos,
+                "text_x": (
+                    s.text_bounds.x
+                    if s.text_bounds is not None
+                    else (first.x if first else 150.0)
+                ),
+                "text_y": (
+                    s.text_bounds.y
+                    if s.text_bounds is not None
+                    else ((first.y - 16.0) if first else 90.0)
+                ),
+                "text_width": (
+                    s.text_bounds.width if s.text_bounds is not None else 0.0
+                ),
+                "text_height": (
+                    s.text_bounds.height if s.text_bounds is not None else 16.0
+                ),
+            }
+        )
+    return {
+        "model_name": diag.title or diag.node_index or "Model",
+        "activities": activities,
+        "arrows": arrows,
+        "expected_boundary_streams": expected,
+    }
+
+
+# ---------------------------------------------------------------------------
+# GUI helper contracts (ported from the tier1 feature 35-41 reference specs)
+# ---------------------------------------------------------------------------
+
+
+def snap_to_grid(value: float, grid: float = GRID) -> float:
+    """Snap value to the nearest multiple of grid (default 3 pt)."""
+    return round(value / grid) * grid
+
+
+def clamp_box_dimensions(
+    w: float, h: float, min_w: float = MIN_BOX_W, min_h: float = MIN_BOX_H
+) -> tuple[float, float]:
+    """Clamp activity box resizing to IDEF0 minimum dimensions."""
+    return max(w, min_w), max(h, min_h)
+
+
+def compute_resize_handles(b: FRectangle) -> dict[str, Point]:
+    """Coordinates of all 8 standard perimeter resize handles."""
+    return {
+        "NW": Point(b.x, b.y),
+        "N": Point(b.x + b.width / 2.0, b.y),
+        "NE": Point(b.right, b.y),
+        "E": Point(b.right, b.y + b.height / 2.0),
+        "SE": Point(b.right, b.bottom),
+        "S": Point(b.x + b.width / 2.0, b.bottom),
+        "SW": Point(b.x, b.bottom),
+        "W": Point(b.x, b.y + b.height / 2.0),
+    }
+
+
+def compute_port_hotspots(b: FRectangle) -> dict[PortSide, Point]:
+    """Center coordinates of the 4 ICOM port connection faces."""
+    return {
+        PortSide.RIGHT: Point(b.right, b.y + b.height / 2.0),
+        PortSide.BOTTOM: Point(b.x + b.width / 2.0, b.bottom),
+        PortSide.LEFT: Point(b.x, b.y + b.height / 2.0),
+        PortSide.TOP: Point(b.x + b.width / 2.0, b.y),
+    }
+
+
+def find_nearest_port_hotspot(
+    pt: Point, b: FRectangle, max_radius: float = HOTSPOT_RADIUS
+) -> tuple[PortSide, Point] | None:
+    """Closest port hotspot within max_radius, or None."""
+    hotspots = compute_port_hotspots(b)
+    best_side: PortSide | None = None
+    best_dist = float("inf")
+    best_pt = Point(0.0, 0.0)
+    for side, hpt in hotspots.items():
+        d = pt.distance_to(hpt)
+        if d < best_dist:
+            best_dist = d
+            best_side = side
+            best_pt = hpt
+    if best_dist <= max_radius and best_side is not None:
+        return best_side, best_pt
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Command pattern (ported from the tier1 feature 40 reference spec)
+# ---------------------------------------------------------------------------
+
+
+class GUICommand:
+    """Abstract undoable command."""
+
+    def execute(self) -> None:
+        pass
+
+    def undo(self) -> None:
+        pass
+
+    def redo(self) -> None:
+        self.execute()
+
+
+class AddBoxCommand(GUICommand):
+    def __init__(self, diag: Diagram, box: ActivityBox) -> None:
+        self.diag = diag
+        self.box = box
+
+    def execute(self) -> None:
+        self.diag.add_activity(self.box)
+
+    def undo(self) -> None:
+        self.diag.remove_activity(self.box.id)
+
+
+class MoveBoxCommand(GUICommand):
+    def __init__(self, box: ActivityBox, new_x: float, new_y: float) -> None:
+        self.box = box
+        self.old = (box.bounds.x, box.bounds.y)
+        self.new = (new_x, new_y)
+
+    def execute(self) -> None:
+        b = self.box.bounds
+        self.box.bounds = FRectangle(self.new[0], self.new[1], b.width, b.height)
+
+    def undo(self) -> None:
+        b = self.box.bounds
+        self.box.bounds = FRectangle(self.old[0], self.old[1], b.width, b.height)
+
+
+class ResizeBoxCommand(GUICommand):
+    def __init__(self, box: ActivityBox, new_bounds: FRectangle) -> None:
+        self.box = box
+        self.old = box.bounds
+        self.new = new_bounds
+
+    def execute(self) -> None:
+        self.box.bounds = self.new
+
+    def undo(self) -> None:
+        self.box.bounds = self.old
+
+
+class DeleteActivityCommand(GUICommand):
+    """Deletes an activity box together with its connected arrow segments."""
+
+    def __init__(self, diag: Diagram, box: ActivityBox) -> None:
+        self.diag = diag
+        self.box = box
+        self.segments = list(diag.activity_segments(box.id))
+
+    def execute(self) -> None:
+        for seg in self.segments:
+            self.diag.remove_segment(seg.id)
+        self.diag.remove_activity(self.box.id)
+
+    def undo(self) -> None:
+        self.diag.add_activity(self.box)
+        for seg in self.segments:
+            self.diag.add_segment(seg)
+
+
+class AddArrowCommand(GUICommand):
+    def __init__(self, diag: Diagram, segment: ArrowSegment) -> None:
+        self.diag = diag
+        self.segment = segment
+
+    def execute(self) -> None:
+        self.diag.add_segment(self.segment)
+
+    def undo(self) -> None:
+        self.diag.remove_segment(self.segment.id)
+
+
+class DeleteArrowCommand(GUICommand):
+    def __init__(self, diag: Diagram, segment: ArrowSegment) -> None:
+        self.diag = diag
+        self.segment = segment
+
+    def execute(self) -> None:
+        self.diag.remove_segment(self.segment.id)
+
+    def undo(self) -> None:
+        self.diag.add_segment(self.segment)
+
+
+class LabelBoundsCommand(GUICommand):
+    """Move or resize an arrow label's bounds rect (one undoable change)."""
+
+    def __init__(self, segment: ArrowSegment, new_bounds: FRectangle) -> None:
+        self.segment = segment
+        self.old = segment.text_bounds
+        self.new = new_bounds
+
+    def execute(self) -> None:
+        self.segment.text_bounds = self.new
+
+    def undo(self) -> None:
+        self.segment.text_bounds = self.old
+
+
+class ArrowPointsCommand(GUICommand):
+    """Replace an arrow's polyline (move a waypoint / add a break)."""
+
+    def __init__(self, segment: ArrowSegment, new_points: list[Point]) -> None:
+        self.segment = segment
+        self.old = list(segment.points)
+        self.new = list(new_points)
+
+    def execute(self) -> None:
+        self.segment.points = list(self.new)
+
+    def undo(self) -> None:
+        self.segment.points = list(self.old)
+
+
+class DecomposeCommand(GUICommand):
+    def __init__(self, parent: Diagram, child: Diagram, box: ActivityBox) -> None:
+        self.parent = parent
+        self.child = child
+        self.box = box
+
+    def execute(self) -> None:
+        self.parent.add_child_diagram(self.child)
+        self.box.decomposition_id = self.child.id
+
+    def undo(self) -> None:
+        self.parent.child_diagrams = [
+            c for c in self.parent.child_diagrams if c.id != self.child.id
+        ]
+        self.box.decomposition_id = None
+
+
+class GUIUndoStack:
+    """Command history with undo/redo stacks."""
+
+    def __init__(self) -> None:
+        self._undo_stack: list[GUICommand] = []
+        self._redo_stack: list[GUICommand] = []
+
+    def push(self, cmd: GUICommand) -> None:
+        cmd.execute()
+        self._undo_stack.append(cmd)
+        self._redo_stack.clear()
+
+    def undo(self) -> bool:
+        if not self._undo_stack:
+            return False
+        cmd = self._undo_stack.pop()
+        cmd.undo()
+        self._redo_stack.append(cmd)
+        return True
+
+    def redo(self) -> bool:
+        if not self._redo_stack:
+            return False
+        cmd = self._redo_stack.pop()
+        cmd.redo()
+        self._undo_stack.append(cmd)
+        return True
+
+    @property
+    def can_undo(self) -> bool:
+        return len(self._undo_stack) > 0
+
+    @property
+    def can_redo(self) -> bool:
+        return len(self._redo_stack) > 0
+
+
+# ---------------------------------------------------------------------------
+# Diagnostics (ported from the tier1 feature 41 reference spec)
+# ---------------------------------------------------------------------------
+
+
+class DiagnosticReport:
+    def __init__(self, issues: list[dict[str, Any]]) -> None:
+        self.issues = issues
+
+    @property
+    def is_valid(self) -> bool:
+        return not any(i["severity"] == "ERROR" for i in self.issues)
+
+    @property
+    def errors(self) -> list[dict[str, Any]]:
+        return [i for i in self.issues if i["severity"] == "ERROR"]
+
+    @property
+    def warnings(self) -> list[dict[str, Any]]:
+        return [i for i in self.issues if i["severity"] == "WARNING"]
+
+
+class DiagnosticEngine:
+    """Evaluates FIPS 183 and ICOM diagnostic rules on diagrams."""
+
+    @staticmethod
+    def validate(
+        diagram: Diagram, parent_diagram: Diagram | None = None
+    ) -> DiagnosticReport:
+        issues: list[dict[str, Any]] = []
+
+        if diagram.node_index != "A-0":
+            count = len(diagram.activities)
+            if count < 3 or count > 6:
+                issues.append(
+                    {
+                        "code": "FIPS183_BOX_COUNT_RANGE",
+                        "severity": "WARNING",
+                        "message": f"Activity count {count} is outside FIPS 183 "
+                        "recommended range (3-6)",
+                    }
+                )
+
+        for box in diagram.activities:
+            has_ctrl = any(
+                s.end_port.activity_id == box.id
+                and s.end_port.side == PortSide.TOP
+                for s in diagram.segments
+            )
+            has_out = any(
+                s.start_port.activity_id == box.id
+                and s.start_port.side == PortSide.RIGHT
+                for s in diagram.segments
+            )
+            if not has_ctrl:
+                issues.append(
+                    {
+                        "code": "ICOM_CONTROL_MISSING",
+                        "severity": "ERROR",
+                        "message": f"Activity {box.id} lacks mandatory "
+                        "Control (Top) input arrow",
+                        "activity_id": box.id,
+                    }
+                )
+            if not has_out:
+                issues.append(
+                    {
+                        "code": "ICOM_OUTPUT_MISSING",
+                        "severity": "ERROR",
+                        "message": f"Activity {box.id} lacks mandatory "
+                        "Output (Right) arrow",
+                        "activity_id": box.id,
+                    }
+                )
+
+        if parent_diagram is not None:
+            rep = validate_icom_balance(parent_diagram, diagram)
+            if not rep.is_balanced:
+                issues.append(
+                    {
+                        "code": "ICOM_BALANCE_MISMATCH",
+                        "severity": "ERROR",
+                        "message": "Child decomposition does not match parent "
+                        "ICOM streams",
+                        "missing": rep.missing_on_decomposition,
+                        "phantom": rep.phantom_on_decomposition,
+                    }
+                )
+
+        return DiagnosticReport(issues)
+
+
+# ---------------------------------------------------------------------------
+# Editor canvas
+# ---------------------------------------------------------------------------
+
+_HANDLE_ANCHORS: dict[str, str] = {
+    "NW": "SE",
+    "N": "S",
+    "NE": "SW",
+    "E": "W",
+    "SE": "NW",
+    "S": "N",
+    "SW": "NE",
+    "W": "E",
+}
+
+
+class EditorCanvas(QWidget):
+    """Interactive canvas over the active core Diagram.
+
+    Interaction states: idle | move | resize | arrow | label_move |
+    label_resize. Changes are applied on mouse release by pushing commands
+    onto the window's undo stack; drags show a ghost preview.
+    """
+
+    def __init__(self, window: EditorWindow, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._win = window
+        self.setMinimumSize(400, 300)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._state = "idle"
+        self._move: tuple[str, float, float, float, float] | None = None
+        self._resize: tuple[str, str, FRectangle] | None = None
+        self._arrow_src: tuple[str, PortSide, Point] | None = None
+        self._arrow_cur: Point = Point(0.0, 0.0)
+        self._ghost_bounds: FRectangle | None = None
+        self._label_move: tuple[str, FRectangle, float, float] | None = None
+        self._label_resize: tuple[str, FRectangle] | None = None
+        self._ghost_label: FRectangle | None = None
+        self._mode_src: tuple[str, PortSide, Point] | None = None
+        # Arrow shaft manipulation and border-strip arrow spawning
+        self._waypoint_drag: tuple[str, int] | None = None
+        self._shaft_drag: tuple[str, int, Point] | None = None
+        self._ghost_points: list[Point] | None = None
+        self._border_src: PortSide | None = None
+        self._hover_strip: PortSide | None = None
+
+    # -- coordinate mapping ------------------------------------------------
+
+    def _fit(self) -> tuple[float, float, float]:
+        diag = self._win.active_diagram()
+        w, h = diag.width, diag.height
+        scale = min(self.width() / w, self.height() / h) * self._win.zoom
+        ox = (self.width() - w * scale) / 2.0
+        oy = (self.height() - h * scale) / 2.0
+        return scale, ox, oy
+
+    def _client_offset(self) -> float:
+        diag = self._win.active_diagram()
+        return client_offset(diag.width, diag.height)
+
+    def map_to_widget(self, x: float, y: float) -> QPointF:
+        """Map logical *client-area* coordinates to widget pixels."""
+        scale, ox, oy = self._fit()
+        return QPointF(ox + x * scale, oy + (y + self._client_offset()) * scale)
+
+    def _to_logical(self, pos: QPointF) -> Point:
+        """Map widget pixels to logical *client-area* coordinates."""
+        scale, ox, oy = self._fit()
+        # Round to 9 decimals: the widget<->logical transform introduces
+        # float representation noise that would otherwise leak into the model.
+        return Point(
+            round((pos.x() - ox) / scale, 9),
+            round((pos.y() - oy) / scale - self._client_offset(), 9),
+        )
+
+    # -- hit testing -------------------------------------------------------
+
+    def _activity_at(self, p: Point) -> ActivityBox | None:
+        diag = self._win.active_diagram()
+        for box in reversed(diag.activities):
+            if box.bounds.contains_point(p):
+                return box
+        return None
+
+    def _segment_at(self, p: Point) -> ArrowSegment | None:
+        diag = self._win.active_diagram()
+        best: ArrowSegment | None = None
+        best_dist = HIT_TOLERANCE
+        for seg in diag.segments:
+            for i in range(len(seg.points) - 1):
+                d = _dist_to_segment(
+                    p.x,
+                    p.y,
+                    seg.points[i].x,
+                    seg.points[i].y,
+                    seg.points[i + 1].x,
+                    seg.points[i + 1].y,
+                )
+                if d <= best_dist:
+                    best_dist = d
+                    best = seg
+        return best
+
+    def _hotspot_at(self, p: Point) -> tuple[ActivityBox, PortSide, Point] | None:
+        diag = self._win.active_diagram()
+        best: tuple[ActivityBox, PortSide, Point] | None = None
+        best_dist = HOTSPOT_RADIUS
+        for box in diag.activities:
+            found = find_nearest_port_hotspot(p, box.bounds, best_dist)
+            if found is not None:
+                side, hpt = found
+                d = p.distance_to(hpt)
+                if d <= best_dist:
+                    best_dist = d
+                    best = (box, side, hpt)
+        return best
+
+    def _handle_at(self, p: Point, bounds: FRectangle) -> str | None:
+        handles = compute_resize_handles(bounds)
+        for key, hpt in handles.items():
+            if p.distance_to(hpt) <= HANDLE_RADIUS:
+                return key
+        return None
+
+    def _label_bounds(self, seg: ArrowSegment) -> FRectangle:
+        """The label's bounds rect (stored, or a default near the shaft)."""
+        if seg.text_bounds is not None:
+            return seg.text_bounds
+        first = seg.points[0] if seg.points else Point(0.0, 0.0)
+        return FRectangle(first.x + 4.0, first.y - 16.0, 80.0, 16.0)
+
+    def _label_at(self, p: Point) -> ArrowSegment | None:
+        """Return the segment whose label rect contains point p."""
+        diag = self._win.active_diagram()
+        for seg in reversed(diag.segments):
+            if (
+                seg.show_text
+                and (seg.text or seg.stream_name)
+                and self._label_bounds(seg).contains_point(p)
+            ):
+                return seg
+        return None
+
+    def _label_handle_at(self, p: Point, bounds: FRectangle) -> bool:
+        """True if p grabs the label's bottom-right resize handle."""
+        return p.distance_to(Point(bounds.right, bounds.bottom)) <= HANDLE_RADIUS
+
+    def _border_strip_at(self, p: Point) -> PortSide | None:
+        """The border strip containing p, if any (arrow spawn zones)."""
+        diag = self._win.active_diagram()
+        client_h = sheet_metrics(diag.width, diag.height).client_h
+        if p.x <= BORDER_STRIP:
+            return PortSide.LEFT
+        if p.y <= BORDER_STRIP:
+            return PortSide.TOP
+        if p.y >= client_h - BORDER_STRIP:
+            return PortSide.BOTTOM
+        if p.x >= diag.width - BORDER_STRIP:
+            return PortSide.RIGHT
+        return None
+
+    def _waypoint_at(self, p: Point, seg: ArrowSegment) -> int | None:
+        """Index of an interior waypoint of seg near p, if any."""
+        for i in range(1, len(seg.points) - 1):
+            if p.distance_to(seg.points[i]) <= HANDLE_RADIUS:
+                return i
+        return None
+
+    def _shaft_segment_at(self, p: Point, seg: ArrowSegment) -> int | None:
+        """Index i such that p lies on the segment points[i]..points[i+1]."""
+        for i in range(len(seg.points) - 1):
+            d = _dist_to_segment(
+                p.x, p.y,
+                seg.points[i].x, seg.points[i].y,
+                seg.points[i + 1].x, seg.points[i + 1].y,
+            )
+            if d <= HIT_TOLERANCE:
+                return i
+        return None
+
+    def _ghost_arrow_points(
+        self, seg: ArrowSegment, drag_index: int, at: Point
+    ) -> list[Point]:
+        """seg's polyline with point[drag_index] moved to `at`, re-orthogonalized."""
+        snap = self._win.snap_enabled
+        nx, ny = at.x, at.y
+        if snap:
+            nx, ny = snap_to_grid(nx), snap_to_grid(ny)
+        pts = [
+            Point(pt.x, pt.y) if j != drag_index else Point(nx, ny)
+            for j, pt in enumerate(seg.points)
+        ]
+        pts = ensure_manhattan(pts)
+        pts = prune_collinear_points(pts)
+        return pts
+
+    # -- painting ----------------------------------------------------------
+
+    def paintEvent(self, _event: QPaintEvent) -> None:
+        diag = self._win.active_diagram()
+        painter = QPainter(self)
+        scale, ox, oy = self._fit()
+        painter.translate(ox, oy)
+        painter.scale(scale, scale)
+        _paint_scene(painter, diagram_to_doc(diag), diag.width, diag.height)
+        dy = client_offset(diag.width, diag.height)
+
+        # Selection highlight
+        sel = self._win.selected_id()
+        if sel is not None:
+            box = diag.find_activity(sel)
+            pen = QPen(
+                QColor(HIGHLIGHT_COLOR), 2.0 / scale, Qt.PenStyle.DashLine
+            )
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            if box is not None:
+                painter.drawRect(
+                    QRectF(
+                        box.bounds.x, box.bounds.y + dy,
+                        box.bounds.width, box.bounds.height,
+                    )
+                )
+                # Resize handles
+                painter.setBrush(QColor(HIGHLIGHT_COLOR))
+                for hpt in compute_resize_handles(box.bounds).values():
+                    r = HANDLE_RADIUS / scale
+                    painter.drawRect(
+                        QRectF(hpt.x - r / 2, hpt.y + dy - r / 2, r, r)
+                    )
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                # Port hotspots
+                painter.setPen(QPen(QColor(HOTSPOT_COLOR)))
+                painter.setBrush(QColor(HOTSPOT_COLOR))
+                for hpt in compute_port_hotspots(box.bounds).values():
+                    painter.drawEllipse(
+                        QPointF(hpt.x, hpt.y + dy),
+                        HOTSPOT_RADIUS / scale / 2,
+                        HOTSPOT_RADIUS / scale / 2,
+                    )
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+            else:
+                seg = diag.find_segment(sel)
+                if seg is not None:
+                    painter.setPen(pen)
+                    for i in range(len(seg.points) - 1):
+                        painter.drawLine(
+                            QPointF(seg.points[i].x, seg.points[i].y + dy),
+                            QPointF(seg.points[i + 1].x, seg.points[i + 1].y + dy),
+                        )
+                    # Label bounds + resize handle (move/resize the label
+                    # like the original's text editing, just cleaner).
+                    if seg.show_text and (seg.text or seg.stream_name):
+                        lb = self._label_bounds(seg)
+                        painter.setPen(
+                            QPen(
+                                QColor(HIGHLIGHT_COLOR),
+                                1.0 / scale,
+                                Qt.PenStyle.DashLine,
+                            )
+                        )
+                        painter.setBrush(Qt.BrushStyle.NoBrush)
+                        painter.drawRect(
+                            QRectF(lb.x, lb.y + dy, lb.width, lb.height)
+                        )
+                        painter.setBrush(QColor(HIGHLIGHT_COLOR))
+                        r = HANDLE_RADIUS / scale
+                        painter.drawRect(
+                            QRectF(lb.right - r / 2, lb.bottom + dy - r / 2, r, r)
+                        )
+                        painter.setBrush(Qt.BrushStyle.NoBrush)
+
+        # Ghost preview while dragging
+        if self._ghost_bounds is not None:
+            g = self._ghost_bounds
+            painter.setPen(
+                QPen(QColor(HIGHLIGHT_COLOR), 1.5 / scale, Qt.PenStyle.DotLine)
+            )
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(QRectF(g.x, g.y + dy, g.width, g.height))
+
+        # Hovered border strip highlight (arrow spawn zones)
+        if self._state == "idle" and self._hover_strip is not None:
+            # Strips live in the CLIENT area only (below the header, above
+            # the footer) - offset by the header height like all overlays.
+            client_h = sheet_metrics(diag.width, diag.height).client_h
+            strip = self._hover_strip
+            if strip == PortSide.LEFT:
+                strip_rect = QRectF(0.0, dy, BORDER_STRIP, client_h)
+            elif strip == PortSide.TOP:
+                strip_rect = QRectF(0.0, dy, diag.width, BORDER_STRIP)
+            elif strip == PortSide.BOTTOM:
+                strip_rect = QRectF(
+                    0.0, dy + client_h - BORDER_STRIP, diag.width, BORDER_STRIP
+                )
+            else:
+                strip_rect = QRectF(
+                    diag.width - BORDER_STRIP, dy, BORDER_STRIP, client_h
+                )
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(HOTSPOT_COLOR))
+            painter.setOpacity(0.12)
+            painter.drawRect(strip_rect)
+            painter.setOpacity(1.0)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+
+        # Ghost polyline while dragging a waypoint / inserting a break
+        if self._ghost_points is not None:
+            painter.setPen(
+                QPen(QColor(HIGHLIGHT_COLOR), 2.0 / scale, Qt.PenStyle.DashLine)
+            )
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            for i in range(len(self._ghost_points) - 1):
+                painter.drawLine(
+                    QPointF(self._ghost_points[i].x, self._ghost_points[i].y + dy),
+                    QPointF(
+                        self._ghost_points[i + 1].x,
+                        self._ghost_points[i + 1].y + dy,
+                    ),
+                )
+
+        # Ghost label while dragging the label bounds
+        if self._ghost_label is not None:
+            gl = self._ghost_label
+            painter.setPen(
+                QPen(QColor(HIGHLIGHT_COLOR), 1.5 / scale, Qt.PenStyle.DotLine)
+            )
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(QRectF(gl.x, gl.y + dy, gl.width, gl.height))
+
+        # Arrow drawing preview (hotspot drag, the two-click Arrow tool,
+        # or a border-strip spawn)
+        preview_start: Point | None = None
+        if self._state == "arrow" and self._arrow_src is not None:
+            preview_start = self._arrow_src[2]
+        elif self._mode_src is not None:
+            preview_start = self._mode_src[2]
+        elif self._state == "border_arrow" and self._border_src is not None:
+            preview_start = self._border_point(
+                self._border_src,
+                self._arrow_cur,
+                self._win.active_diagram(),
+            )
+        if preview_start is not None:
+            painter.setPen(
+                QPen(QColor(HOTSPOT_COLOR), 1.5 / scale, Qt.PenStyle.DashLine)
+            )
+            painter.drawLine(
+                QPointF(preview_start.x, preview_start.y + dy),
+                QPointF(self._arrow_cur.x, self._arrow_cur.y + dy),
+            )
+        painter.end()
+
+    # -- interaction ---------------------------------------------------------
+
+    def _cancel_interactions(self) -> None:
+        """Abort any in-progress drag or arrow-mode source."""
+        self._state = "idle"
+        self._move = None
+        self._resize = None
+        self._arrow_src = None
+        self._label_move = None
+        self._label_resize = None
+        self._ghost_bounds = None
+        self._ghost_label = None
+        self._ghost_points = None
+        self._mode_src = None
+        self._border_src = None
+        self._waypoint_drag = None
+        self._shaft_drag = None
+        self.update()
+
+    def _mode_arrow_click(self, p: Point) -> None:
+        """Two-click arrow tool: click the source box, then target or border."""
+        diag = self._win.active_diagram()
+        box = self._activity_at(p)
+        if self._mode_src is None:
+            if box is not None:
+                found = find_nearest_port_hotspot(p, box.bounds, float("inf"))
+                if found is not None:
+                    side, hpt = found
+                    self._mode_src = (box.id, side, hpt)
+                    self._arrow_cur = p
+                    self._win.select(box.id)
+                    self.update()
+            return
+        src_id, src_side, src_pt = self._mode_src
+        self._mode_src = None
+        src_box = diag.find_activity(src_id)
+        if src_box is None:
+            return
+        if box is not None and box.id != src_id:
+            found = find_nearest_port_hotspot(p, box.bounds, float("inf"))
+            if found is None:
+                return
+            tgt_side, _ = found
+            self._create_arrow(src_box, src_side, src_pt, box, tgt_side, p)
+        else:
+            self._create_arrow(src_box, src_side, src_pt, None, None, p)
+        self.update()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.RightButton:
+            self._cancel_interactions()
+            return
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        p = self._to_logical(event.position())
+
+        # Drawing-tool modes take over the canvas.
+        mode = self._win.mode
+        if mode == "box":
+            self._win.add_box_at(p.x, p.y)
+            return
+        if mode == "arrow":
+            self._mode_arrow_click(p)
+            return
+
+        # 1. Port hotspot on any box -> start arrow drawing
+        hotspot = self._hotspot_at(p)
+        if hotspot is not None:
+            box, side, hpt = hotspot
+            self._state = "arrow"
+            self._arrow_src = (box.id, side, hpt)
+            self._arrow_cur = p
+            self.update()
+            return
+
+        sel = self._win.selected_id()
+
+        # 1b. Label resize handle on the selected arrow's label
+        if sel is not None:
+            seg = self._win.active_diagram().find_segment(sel)
+            if seg is not None and seg.show_text and (seg.text or seg.stream_name):
+                lb = self._label_bounds(seg)
+                if self._label_handle_at(p, lb):
+                    self._state = "label_resize"
+                    self._label_resize = (seg.id, lb)
+                    return
+
+        # 2. Resize handle on the selected box
+        if sel is not None:
+            box = self._win.active_diagram().find_activity(sel)
+            if box is not None:
+                handle = self._handle_at(p, box.bounds)
+                if handle is not None:
+                    self._state = "resize"
+                    self._resize = (box.id, handle, box.bounds)
+                    return
+
+        # 3. Activity body -> select and prepare move
+        box = self._activity_at(p)
+        if box is not None:
+            self._win.select(box.id)
+            self._state = "move"
+            self._move = (box.id, box.bounds.x, box.bounds.y, p.x, p.y)
+            return
+
+        # 3b. Arrow label -> select the arrow and prepare a label drag
+        lbl = self._label_at(p)
+        if lbl is not None:
+            self._win.select(lbl.id)
+            self._state = "label_move"
+            self._label_move = (lbl.id, self._label_bounds(lbl), p.x, p.y)
+            return
+
+        # 4. Arrow shaft -> select, and grab it: near an interior waypoint
+        #    that waypoint drags; on a segment a NEW break point is inserted
+        #    and dragged (splitting the shaft like the original).
+        seg = self._segment_at(p)
+        if seg is not None:
+            self._win.select(seg.id)
+            wp = self._waypoint_at(p, seg)
+            if wp is not None:
+                self._state = "waypoint_drag"
+                self._waypoint_drag = (seg.id, wp)
+                return
+            si = self._shaft_segment_at(p, seg)
+            if si is not None:
+                self._state = "shaft_drag"
+                snap_p = p
+                if self._win.snap_enabled:
+                    snap_p = Point(snap_to_grid(p.x), snap_to_grid(p.y))
+                self._shaft_drag = (seg.id, si + 1, snap_p)
+                self._ghost_points = self._ghost_arrow_points(
+                    seg, si + 1, p
+                )
+                self.update()
+            return
+
+        # 4b. Border strip -> spawn an arrow from the boundary directly
+        #     (no mode change), like the original's border zones.
+        strip = self._border_strip_at(p)
+        if strip is not None:
+            self._state = "border_arrow"
+            self._border_src = strip
+            self._arrow_cur = p
+            self.update()
+            return
+
+        # 5. Empty space -> deselect
+        self._win.select(None)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        p = self._to_logical(event.position())
+        snap = self._win.snap_enabled
+        if self._mode_src is not None:
+            # Arrow tool: track the cursor for the preview line.
+            self._arrow_cur = p
+            self.update()
+            return
+        if self._state == "idle":
+            # Track the hovered border strip for its highlight.
+            strip = self._border_strip_at(p)
+            if strip != self._hover_strip:
+                self._hover_strip = strip
+                self.update()
+            return
+        if self._state == "move" and self._move is not None:
+            box_id, ox, oy, px, py = self._move
+            nx = ox + (p.x - px)
+            ny = oy + (p.y - py)
+            if snap:
+                nx, ny = snap_to_grid(nx), snap_to_grid(ny)
+            box = self._win.active_diagram().find_activity(box_id)
+            if box is not None:
+                self._ghost_bounds = FRectangle(
+                    nx, ny, box.bounds.width, box.bounds.height
+                )
+        elif self._state == "resize" and self._resize is not None:
+            box_id, handle, orig = self._resize
+            self._ghost_bounds = self._resized_bounds(handle, orig, p, snap)
+        elif self._state == "label_move" and self._label_move is not None:
+            seg_id, orig, px, py = self._label_move
+            nx = orig.x + (p.x - px)
+            ny = orig.y + (p.y - py)
+            if snap:
+                nx, ny = snap_to_grid(nx), snap_to_grid(ny)
+            self._ghost_label = FRectangle(nx, ny, orig.width, orig.height)
+        elif self._state == "label_resize" and self._label_resize is not None:
+            seg_id, orig = self._label_resize
+            w = snap_to_grid(max(p.x - orig.x, LABEL_MIN_W))
+            h = snap_to_grid(max(p.y - orig.y, LABEL_MIN_H))
+            self._ghost_label = FRectangle(orig.x, orig.y, w, h)
+        elif self._state == "arrow":
+            self._arrow_cur = p
+        elif self._state == "border_arrow":
+            self._arrow_cur = p
+        elif self._state == "waypoint_drag" and self._waypoint_drag is not None:
+            seg_id, idx = self._waypoint_drag
+            seg = self._win.active_diagram().find_segment(seg_id)
+            if seg is not None:
+                self._ghost_points = self._ghost_arrow_points(seg, idx, p)
+        elif self._state == "shaft_drag" and self._shaft_drag is not None:
+            seg_id, idx, _ = self._shaft_drag
+            seg = self._win.active_diagram().find_segment(seg_id)
+            if seg is not None:
+                pts = list(seg.points)
+                if idx < len(pts):
+                    pts = pts[:idx] + [Point(0.0, 0.0)] + pts[idx:]
+                else:
+                    pts = pts + [Point(0.0, 0.0)]
+                ghost_seg = ArrowSegment(
+                    id=seg.id, stream_id=seg.stream_id, stream_name=seg.stream_name,
+                    start_port=seg.start_port, end_port=seg.end_port, points=pts,
+                )
+                self._ghost_points = self._ghost_arrow_points(ghost_seg, idx, p)
+        self.update()
+
+    def _resized_bounds(
+        self, handle: str, orig: FRectangle, p: Point, snap: bool
+    ) -> FRectangle:
+        """New bounds when dragging `handle` to point p (anchor corner fixed)."""
+        anchor_key = _HANDLE_ANCHORS[handle]
+        handles = compute_resize_handles(orig)
+        anchor = handles[anchor_key]
+        px, py = p.x, p.y
+        if snap:
+            px, py = snap_to_grid(px), snap_to_grid(py)
+        left = min(anchor.x, px)
+        top = min(anchor.y, py)
+        right = max(anchor.x, px)
+        bottom = max(anchor.y, py)
+        w, h = clamp_box_dimensions(right - left, bottom - top)
+        # Grow away from the fixed anchor edge when clamping to minimums
+        if anchor.x == left:
+            right = left + w
+        else:
+            left = right - w
+        if anchor.y == top:
+            bottom = top + h
+        else:
+            top = bottom - h
+        return FRectangle(left, top, right - left, bottom - top)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        p = self._to_logical(event.position())
+        state = self._state
+        self._state = "idle"
+
+        if state == "move" and self._move is not None and self._ghost_bounds:
+            box_id, _, _, _, _ = self._move
+            box = self._win.active_diagram().find_activity(box_id)
+            g = self._ghost_bounds
+            if box is not None and (g.x, g.y) != (box.bounds.x, box.bounds.y):
+                self._win.push_command(MoveBoxCommand(box, g.x, g.y))
+        elif state == "resize" and self._resize is not None and self._ghost_bounds:
+            box_id, _, _ = self._resize
+            box = self._win.active_diagram().find_activity(box_id)
+            g = self._ghost_bounds
+            if box is not None and g != box.bounds:
+                self._win.push_command(ResizeBoxCommand(box, g))
+        elif state == "arrow" and self._arrow_src is not None:
+            self._finish_arrow(p)
+        elif state == "label_move" and self._label_move is not None and self._ghost_label is not None:
+            seg_id, orig, _, _ = self._label_move
+            seg = self._win.active_diagram().find_segment(seg_id)
+            g = self._ghost_label
+            if seg is not None and (g.x, g.y) != (orig.x, orig.y):
+                self._win.push_command(LabelBoundsCommand(seg, g))
+        elif state == "label_resize" and self._label_resize is not None and self._ghost_label is not None:
+            seg_id, orig = self._label_resize
+            seg = self._win.active_diagram().find_segment(seg_id)
+            g = self._ghost_label
+            if seg is not None and (g.width, g.height) != (orig.width, orig.height):
+                self._win.push_command(LabelBoundsCommand(seg, g))
+        elif state == "waypoint_drag" and self._waypoint_drag is not None and self._ghost_points is not None:
+            seg_id, _ = self._waypoint_drag
+            seg = self._win.active_diagram().find_segment(seg_id)
+            if seg is not None and self._ghost_points != list(seg.points):
+                self._win.push_command(ArrowPointsCommand(seg, self._ghost_points))
+        elif state == "shaft_drag" and self._shaft_drag is not None and self._ghost_points is not None:
+            seg_id, _, inserted = self._shaft_drag
+            seg = self._win.active_diagram().find_segment(seg_id)
+            if seg is not None:
+                moved_away = any(
+                    not math.isclose(gp.x, inserted.x, abs_tol=1e-6)
+                    or not math.isclose(gp.y, inserted.y, abs_tol=1e-6)
+                    for gp in self._ghost_points
+                )
+                if moved_away and self._ghost_points != list(seg.points):
+                    self._win.push_command(
+                        ArrowPointsCommand(seg, self._ghost_points)
+                    )
+        elif state == "border_arrow" and self._border_src is not None:
+            self._create_border_arrow(self._border_src, p)
+
+        self._move = None
+        self._resize = None
+        self._arrow_src = None
+        self._label_move = None
+        self._label_resize = None
+        self._ghost_bounds = None
+        self._ghost_label = None
+        self._waypoint_drag = None
+        self._shaft_drag = None
+        self._ghost_points = None
+        self._border_src = None
+        self.update()
+
+    def _finish_arrow(self, p: Point) -> None:
+        """Complete hotspot-drag arrow drawing with IDEF0 direction semantics."""
+        assert self._arrow_src is not None
+        src_id, src_side, src_pt = self._arrow_src
+        diag = self._win.active_diagram()
+        src_box = diag.find_activity(src_id)
+        if src_box is None:
+            return
+
+        # Release target: a port hotspot (explicit side choice), or anywhere
+        # on another box body (connects to its nearest side) - like the
+        # original; anything else lands on the semantically matching border.
+        target = self._hotspot_at(p)
+        if target is not None and target[0].id != src_id:
+            tgt_box, tgt_side, _ = target
+        else:
+            tgt_box = self._activity_at(p)
+            if tgt_box is not None and tgt_box.id != src_id:
+                found = find_nearest_port_hotspot(p, tgt_box.bounds, float("inf"))
+                tgt_side = found[0] if found is not None else None
+            else:
+                tgt_box, tgt_side = None, None
+        self._create_arrow(src_box, src_side, src_pt, tgt_box, tgt_side, p)
+
+    def _create_arrow(
+        self,
+        src_box: ActivityBox,
+        src_side: PortSide,
+        src_pt: Point,
+        tgt_box: ActivityBox | None,
+        tgt_side: PortSide | None,
+        release: Point,
+    ) -> None:
+        """Create an arrow with strict IDEF0 ICOM direction semantics.
+
+        The grabbed side decides the direction, exactly like the original:
+          - RIGHT is an output: the arrow LEAVES the box (towards another box
+            or the RIGHT border);
+          - LEFT / TOP / BOTTOM are input / control / mechanism: the arrow
+            ENTERS the box, coming from another box or from the matching
+            border (inputs from the left, controls from the top, mechanisms
+            from the bottom).
+        """
+        diag = self._win.active_diagram()
+        src_pt = compute_port_hotspots(src_box.bounds)[src_side]
+
+        if tgt_box is not None:
+            assert tgt_side is not None
+            tgt_pt = compute_port_hotspots(tgt_box.bounds)[tgt_side]
+            if src_side == PortSide.RIGHT:
+                # Output: source -> target (arrowhead lands on the target).
+                start_port = Port(
+                    side=src_side,
+                    connection_type=ConnectionType.FUNCTION,
+                    activity_id=src_box.id,
+                )
+                end_port = Port(
+                    side=tgt_side,
+                    connection_type=ConnectionType.FUNCTION,
+                    activity_id=tgt_box.id,
+                )
+                start_box: ActivityBox | None = src_box
+                end_box: ActivityBox | None = tgt_box
+                start_pt, end_pt = src_pt, tgt_pt
+            else:
+                # Input/control/mechanism: target -> source (arrowhead lands
+                # on the source box - the arrow enters it).
+                start_port = Port(
+                    side=tgt_side,
+                    connection_type=ConnectionType.FUNCTION,
+                    activity_id=tgt_box.id,
+                )
+                end_port = Port(
+                    side=src_side,
+                    connection_type=ConnectionType.FUNCTION,
+                    activity_id=src_box.id,
+                )
+                start_box = tgt_box
+                end_box = src_box
+                start_pt, end_pt = tgt_pt, src_pt
+        else:
+            # Border end on the semantically matching side, aligned with the
+            # box port (strict IDEF0 placement: inputs from the left border,
+            # outputs to the right, controls from the top, mechanisms from
+            # the bottom).
+            if src_side == PortSide.RIGHT:
+                start_port = Port(
+                    side=src_side,
+                    connection_type=ConnectionType.FUNCTION,
+                    activity_id=src_box.id,
+                )
+                end_port = Port(side=src_side, connection_type=ConnectionType.BORDER)
+                start_box = src_box
+                end_box = None
+                start_pt = src_pt
+                end_pt = self._border_point(src_side, src_pt, diag)
+            else:
+                start_port = Port(
+                    side=src_side, connection_type=ConnectionType.BORDER
+                )
+                end_port = Port(
+                    side=src_side,
+                    connection_type=ConnectionType.FUNCTION,
+                    activity_id=src_box.id,
+                )
+                start_box = None
+                end_box = src_box
+                start_pt = self._border_point(src_side, src_pt, diag)
+                end_pt = src_pt
+
+        self._spawn_segment(
+            diag, start_port, end_port, start_box, end_box, start_pt, end_pt
+        )
+
+    def _spawn_segment(
+        self,
+        diag: Diagram,
+        start_port: Port,
+        end_port: Port,
+        start_box: ActivityBox | None,
+        end_box: ActivityBox | None,
+        start_pt: Point,
+        end_pt: Point,
+    ) -> None:
+        """Route and push a new arrow segment (shared by all creation paths)."""
+        obstacles = [
+            b.bounds
+            for b in diag.activities
+            if b.id not in (getattr(start_box, "id", None), getattr(end_box, "id", None))
+        ]
+        try:
+            points = route_arrow(
+                start_port=start_port,
+                end_port=end_port,
+                start_box=start_box,
+                end_box=end_box,
+                obstacles=obstacles or None,
+                start_point=start_pt,
+                end_point=end_pt,
+                diagram_width=diag.width,
+                diagram_height=diag.height,
+            )
+        except Exception:
+            if math.isclose(start_pt.x, end_pt.x, abs_tol=1e-6) or math.isclose(
+                start_pt.y, end_pt.y, abs_tol=1e-6
+            ):
+                points = [start_pt, end_pt]
+            else:
+                points = [start_pt, Point(end_pt.x, start_pt.y), end_pt]
+
+        name = f"Arrow {self._win.next_id()}"
+        # Size the label bounds to its text so the label is not clipped,
+        # and place them where they do not overlap any box; the user can
+        # move/resize them afterwards via the label handles.
+        from PySide6.QtGui import QFont, QFontMetrics
+        from slop_ramus.render import default_label_rect
+
+        fm = QFontMetrics(QFont("Arial", 10))
+        label_w = float(fm.horizontalAdvance(name)) + 8.0
+        label_h = float(fm.height()) + 4.0
+        lb = default_label_rect(
+            [[pt.x, pt.y] for pt in points],
+            label_w,
+            label_h,
+            [b.bounds for b in diag.activities],
+        )
+        text_bounds = FRectangle(*lb)
+        segment = ArrowSegment(
+            id=f"s{self._win.next_id()}",
+            stream_id=f"st{self._win.next_id()}",
+            stream_name=name,
+            start_port=start_port,
+            end_port=end_port,
+            points=list(points),
+            text=name,
+            text_bounds=text_bounds,
+        )
+        self._win.push_command(AddArrowCommand(diag, segment))
+
+    def _create_border_arrow(self, side: PortSide, p: Point) -> None:
+        """Create an arrow spawned by pressing in a border strip.
+
+        LEFT/TOP/BOTTOM strips produce arrows coming FROM that border INTO the
+        released box (input/control/mechanism); the RIGHT strip produces an
+        output FROM the box TO the right border. No mode change needed -
+        exactly like the original's border zones.
+        """
+        diag = self._win.active_diagram()
+        # Release target: a port hotspot (explicit side choice), or anywhere
+        # on a box body (connects to its nearest side) - like the original.
+        target = self._hotspot_at(p)
+        if target is not None:
+            tgt_box, tgt_side, _ = target
+        else:
+            tgt_box = self._activity_at(p)
+            if tgt_box is None:
+                return  # released not on a box: cancel
+            found = find_nearest_port_hotspot(p, tgt_box.bounds, float("inf"))
+            if found is None:
+                return
+            tgt_side = found[0]
+        tgt_pt = compute_port_hotspots(tgt_box.bounds)[tgt_side]
+        if side == PortSide.RIGHT:
+            self._spawn_segment(
+                diag,
+                Port(side=tgt_side, connection_type=ConnectionType.FUNCTION, activity_id=tgt_box.id),
+                Port(side=PortSide.RIGHT, connection_type=ConnectionType.BORDER),
+                tgt_box,
+                None,
+                tgt_pt,
+                self._border_point(PortSide.RIGHT, tgt_pt, diag),
+            )
+        else:
+            self._spawn_segment(
+                diag,
+                Port(side=side, connection_type=ConnectionType.BORDER),
+                Port(side=tgt_side, connection_type=ConnectionType.FUNCTION, activity_id=tgt_box.id),
+                None,
+                tgt_box,
+                self._border_point(side, tgt_pt, diag),
+                tgt_pt,
+            )
+
+    def _border_point(self, side: PortSide, ref: Point, diag: Diagram) -> Point:
+        """Border stub point on `side`, aligned with the box port `ref`."""
+        client_h = sheet_metrics(diag.width, diag.height).client_h
+        if side == PortSide.LEFT:
+            return Point(PART_SPACE, ref.y)
+        if side == PortSide.RIGHT:
+            return Point(diag.width - PART_SPACE, ref.y)
+        if side == PortSide.TOP:
+            return Point(ref.x, PART_SPACE)
+        return Point(ref.x, client_h - PART_SPACE)
+
+    def wheelEvent(self, event: Any) -> None:
+        if event.angleDelta().y() > 0:
+            self._win.zoom_in()
+        else:
+            self._win.zoom_out()
+
+    def keyPressEvent(self, event: Any) -> None:
+        if event.key() == Qt.Key.Key_Delete:
+            self._win.delete_selected()
+        elif event.key() == Qt.Key.Key_Escape:
+            self._cancel_interactions()
+        else:
+            super().keyPressEvent(event)
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        p = self._to_logical(event.position())
+        box = self._activity_at(p)
+        if box is not None:
+            self._win.rename_selected()
+            return
+        lbl = self._label_at(p)
+        if lbl is not None:
+            self._win.select(lbl.id)
+            self._win.rename_selected()
+            return
+        if self._win.mode == "select":
+            self._win.add_box_at(p.x, p.y)
+
+
+# ---------------------------------------------------------------------------
+# Editor window
+# ---------------------------------------------------------------------------
+
+
+class EditorWindow(QMainWindow):
+    """Main editor window: canvas + properties panel + menus + undo stack."""
+
+    def __init__(self, path: str | None = None) -> None:
+        super().__init__()
+        self.setWindowTitle("Slop Ramus Editor")
+        self.resize(1180, 760)
+
+        self._root: Diagram = Diagram("d_root", "Model", node_index="A0")
+        self._crumbs: list[Diagram] = [self._root]
+        self._selected_id: str | None = None
+        self._zoom = 1.0
+        self._snap = True
+        self._mode = "select"
+        self._mode_actions: dict[str, QAction] = {}
+        self._id_seq = 0
+        self._path: str | None = None
+        self._fmt: str | None = None
+        self._expected: Any = None
+        self._dirty = False
+        self.undo_stack = GUIUndoStack()
+
+        self.canvas = EditorCanvas(self)
+        self.properties = QPlainTextEdit()
+        self.properties.setReadOnly(True)
+        panel = QWidget()
+        panel.setFixedWidth(280)
+        panel_layout = QVBoxLayout(panel)
+        panel_layout.addWidget(QLabel("Properties / Diagnostics"))
+        panel_layout.addWidget(self.properties)
+
+        central = QWidget()
+        layout = QHBoxLayout(central)
+        layout.addWidget(self.canvas, 1)
+        layout.addWidget(panel)
+        self.setCentralWidget(central)
+
+        self._build_toolbar()
+        self._build_menus()
+        self._update_status()
+        if path:
+            self.load_path(path)
+
+    # -- model access --------------------------------------------------------
+
+    def active_diagram(self) -> Diagram:
+        return self._crumbs[-1]
+
+    def selected_id(self) -> str | None:
+        return self._selected_id
+
+    @property
+    def zoom(self) -> float:
+        return self._zoom
+
+    @property
+    def snap_enabled(self) -> bool:
+        return self._snap
+
+    @property
+    def mode(self) -> str:
+        """Active drawing-tool mode: 'select' | 'box' | 'arrow'."""
+        return self._mode
+
+    def set_mode(self, mode: str) -> None:
+        """Switch the drawing-tool mode and sync the toolbar buttons."""
+        if mode not in MODES or mode == self._mode:
+            return
+        self._mode = mode
+        self.canvas._cancel_interactions()
+        for name, act in self._mode_actions.items():
+            act.setChecked(name == mode)
+        self._update_status()
+
+    def next_id(self) -> int:
+        self._id_seq += 1
+        return self._id_seq
+
+    def _sync_id_seq(self) -> None:
+        """Bump the id counter past any a<N>/s<N>/st<N> ids in the loaded model
+        so newly created elements never collide."""
+        seq = 0
+        for d in self._root.all_diagrams():
+            for a in d.activities:
+                m = re.fullmatch(r"a(\d+)", a.id)
+                if m:
+                    seq = max(seq, int(m.group(1)))
+            for s in d.segments:
+                m = re.fullmatch(r"s(\d+)", s.id)
+                if m:
+                    seq = max(seq, int(m.group(1)))
+                m = re.fullmatch(r"st(\d+)", s.stream_id)
+                if m:
+                    seq = max(seq, int(m.group(1)))
+        self._id_seq = seq
+
+    def select(self, item_id: str | None) -> None:
+        self._selected_id = item_id
+        self._show_selection()
+        self.canvas.update()
+
+    def push_command(self, cmd: GUICommand) -> None:
+        self.undo_stack.push(cmd)
+        self._dirty = True
+        self._show_selection()
+        self.canvas.update()
+        self._update_status()
+
+    # -- file loading / saving ------------------------------------------------
+
+    def load_path(self, path: str) -> bool:
+        """Load any supported format into the editor (replaces current model)."""
+        try:
+            with open(path, "rb") as f:
+                head = f.read(2)
+            if head == b"PK":
+                diagram = load_rsf(path)
+                fmt = "rsf"
+            else:
+                with open(path, encoding="utf-8") as f:
+                    data = json.load(f)
+                if not isinstance(data, dict):
+                    raise ValueError("not a JSON object")
+                if "model" in data or "schema_version" in data:
+                    diagram = load_json(path)
+                    fmt = "idef0"
+                elif "activities" in data or "arrows" in data:
+                    self._expected = data.get("expected_boundary_streams")
+                    diagram = doc_to_diagram(data)
+                    fmt = "doc"
+                else:
+                    raise ValueError("unrecognized model format")
+        except Exception as e:
+            QMessageBox.critical(self, "Open error", f"Failed to open {path}:\n{e}")
+            return False
+
+        self._root = diagram
+        # Open the A0 working view by default (a single-box root is the A-0
+        # context; the original opens its decomposition).
+        view = _default_view(diagram)
+        self._crumbs = [diagram] if view is diagram else [diagram, view]
+        self._path = path
+        self._fmt = fmt
+        self._selected_id = None
+        self.undo_stack = GUIUndoStack()
+        self._dirty = False
+        self._sync_id_seq()
+        self.properties.setPlainText("")
+        self._update_title()
+        self._update_status()
+        self.canvas.update()
+        return True
+
+    def save(self) -> bool:
+        """Save back to the loaded path and format."""
+        if self._path is None or self._fmt is None:
+            return self.save_as()
+        return self._save_to(self._path, self._fmt)
+
+    def save_as(self) -> bool:
+        path, selected = QFileDialog.getSaveFileName(
+            self,
+            "Save model as",
+            self._path or "",
+            "IDEF0 JSON (*.idef0.json);;Ramus archive (*.rsf);;"
+            "MCP document (*.rsf *.json)",
+        )
+        if not path:
+            return False
+        if "idef0" in (selected or ""):
+            fmt = "idef0"
+        elif "Ramus" in (selected or ""):
+            fmt = "rsf"
+        else:
+            fmt = "doc"
+        if fmt == "doc" and self._root.child_diagrams:
+            QMessageBox.warning(
+                self,
+                "Hierarchy not saved",
+                "The MCP document format stores a single diagram level. "
+                "Child decompositions will not be saved; use .idef0.json "
+                "or .rsf for full hierarchy.",
+            )
+        return bool(self._save_to(path, fmt))
+
+    def _save_to(self, path: str, fmt: str) -> bool:
+        try:
+            if fmt == "rsf":
+                save_rsf(self._root, path)
+            elif fmt == "idef0":
+                save_json(self._root, path)
+            else:
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(
+                        diagram_to_doc(self._root, self._expected),
+                        f,
+                        indent=2,
+                        ensure_ascii=False,
+                    )
+        except OSError as e:
+            QMessageBox.critical(self, "Save error", f"Failed to save {path}:\n{e}")
+            return False
+        except Exception as e:
+            QMessageBox.critical(self, "Save error", f"Failed to save {path}:\n{e}")
+            return False
+        self._path = path
+        self._fmt = fmt
+        self._dirty = False
+        self._update_title()
+        self._update_status()
+        return True
+
+    # -- editing actions --------------------------------------------------------
+
+    def add_box_at(self, x: float, y: float) -> None:
+        """Add an activity box centered near (x, y)."""
+        diag = self.active_diagram()
+        if self._snap:
+            x, y = snap_to_grid(x), snap_to_grid(y)
+        box = ActivityBox(
+            id=f"a{self.next_id()}",
+            node_number=str(len(diag.activities) + 1),
+            name=f"Activity {len(diag.activities) + 1}",
+            bounds=FRectangle(
+                x - DEFAULT_BOX_W / 2.0,
+                y - DEFAULT_BOX_H / 2.0,
+                DEFAULT_BOX_W,
+                DEFAULT_BOX_H,
+            ),
+        )
+        self.push_command(AddBoxCommand(diag, box))
+        self.select(box.id)
+
+    def rename_selected(self, new_name: str | None = None) -> None:
+        """Rename the selected activity or arrow (prompts when no name given)."""
+        diag = self.active_diagram()
+        sel = self._selected_id
+        if sel is None:
+            return
+        box = diag.find_activity(sel)
+        seg = diag.find_segment(sel) if box is None else None
+        if box is None and seg is None:
+            return
+        if box is not None:
+            current = box.name
+        else:
+            assert seg is not None
+            current = seg.text or seg.stream_name
+        if new_name is None:
+            text, ok = QInputDialog.getText(
+                self, "Rename", "New name:", text=current
+            )
+            if not ok:
+                return
+            new_name = text
+        if not new_name:
+            return
+        if box is not None:
+            box.name = new_name
+        else:
+            assert seg is not None
+            seg.text = new_name
+            seg.stream_name = new_name
+        self._dirty = True
+        self._show_selection()
+        self.canvas.update()
+
+    def delete_selected(self) -> None:
+        """Delete the selected activity (with connected arrows) or arrow."""
+        diag = self.active_diagram()
+        sel = self._selected_id
+        if sel is None:
+            return
+        box = diag.find_activity(sel)
+        if box is not None:
+            self.push_command(DeleteActivityCommand(diag, box))
+        else:
+            seg = diag.find_segment(sel)
+            if seg is not None:
+                self.push_command(DeleteArrowCommand(diag, seg))
+        self.select(None)
+
+    def undo(self) -> None:
+        if self.undo_stack.undo():
+            self._dirty = True
+            self._show_selection()
+            self.canvas.update()
+            self._update_status()
+
+    def redo(self) -> None:
+        if self.undo_stack.redo():
+            self._dirty = True
+            self._show_selection()
+            self.canvas.update()
+            self._update_status()
+
+    # -- hierarchy ------------------------------------------------------------
+
+    def decompose_selected(self) -> None:
+        """Decompose the selected activity into a child diagram with stubs."""
+        diag = self.active_diagram()
+        sel = self._selected_id
+        if sel is None:
+            return
+        box = diag.find_activity(sel)
+        if box is None:
+            return
+        child = decompose_activity(diag, box.id)
+        self.push_command(DecomposeCommand(diag, child, box))
+
+    def drill_down(self) -> None:
+        """Open the decomposition of the selected activity."""
+        diag = self.active_diagram()
+        sel = self._selected_id
+        if sel is None:
+            return
+        box = diag.find_activity(sel)
+        if box is None or box.decomposition_id is None:
+            return
+        child = diag.find_diagram(box.decomposition_id)
+        if child is None:
+            return
+        self._crumbs.append(child)
+        self._selected_id = None
+        self.properties.setPlainText("")
+        self.canvas.update()
+        self._update_status()
+
+    def go_up(self) -> None:
+        """Navigate to the parent diagram."""
+        if len(self._crumbs) > 1:
+            self._crumbs.pop()
+            self._selected_id = None
+            self.properties.setPlainText("")
+            self.canvas.update()
+            self._update_status()
+
+    # -- diagnostics -------------------------------------------------------------
+
+    def run_diagnostics(self) -> None:
+        """Validate the active diagram and show issues in the side panel."""
+        diag = self.active_diagram()
+        parent = self._crumbs[-2] if len(self._crumbs) > 1 else None
+        report = DiagnosticEngine.validate(diag, parent)
+        lines: list[str] = []
+        if report.is_valid and not report.warnings:
+            lines.append("No issues found.")
+        for issue in report.issues:
+            lines.append(
+                f"[{issue['severity']}] {issue['code']}: {issue['message']}"
+            )
+        self.properties.setPlainText("\n".join(lines))
+
+    # -- zoom ------------------------------------------------------------------
+
+    def zoom_in(self) -> None:
+        self._zoom = min(self._zoom * 1.25, 8.0)
+        self.canvas.update()
+        self._update_status()
+
+    def zoom_out(self) -> None:
+        self._zoom = max(self._zoom / 1.25, 0.25)
+        self.canvas.update()
+        self._update_status()
+
+    def zoom_fit(self) -> None:
+        self._zoom = 1.0
+        self.canvas.update()
+        self._update_status()
+
+    # -- UI plumbing -----------------------------------------------------------
+
+    def _show_selection(self) -> None:
+        sel = self._selected_id
+        if sel is None:
+            return
+        diag = self.active_diagram()
+        box = diag.find_activity(sel)
+        if box is not None:
+            self.properties.setPlainText(
+                json.dumps(
+                    {
+                        "kind": "activity",
+                        "id": box.id,
+                        "node_number": box.node_number,
+                        "name": box.name,
+                        "bounds": box.bounds.to_dict(),
+                        "decomposition_id": box.decomposition_id,
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            )
+            return
+        seg = diag.find_segment(sel)
+        if seg is not None:
+            self.properties.setPlainText(
+                json.dumps(
+                    {
+                        "kind": "arrow",
+                        "id": seg.id,
+                        "name": seg.text or seg.stream_name,
+                        "start_port": seg.start_port.to_dict(),
+                        "end_port": seg.end_port.to_dict(),
+                        "points": [p.to_list() for p in seg.points],
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            )
+
+    def _update_title(self) -> None:
+        name = self.active_diagram().title or "Model"
+        dirty = " *" if self._dirty else ""
+        self.setWindowTitle(f"{name}{dirty} — Slop Ramus Editor")
+
+    def _update_status(self) -> None:
+        diag = self.active_diagram()
+        crumbs = " ▸ ".join(d.node_index or d.id for d in self._crumbs)
+        sel = ""
+        if self._selected_id is not None:
+            box = diag.find_activity(self._selected_id)
+            if box is not None:
+                sel = f" | selected: {box.name}"
+            else:
+                seg = diag.find_segment(self._selected_id)
+                if seg is not None:
+                    sel = f" | selected: {seg.text or seg.stream_name}"
+        self.statusBar().showMessage(
+            f"{crumbs} | {len(diag.activities)} activities, "
+            f"{len(diag.segments)} arrows{sel} | zoom {self._zoom:.0%}"
+        )
+        self._update_title()
+
+    def _build_toolbar(self) -> None:
+        """Main toolbar: file, undo/redo, drawing-tool modes, zoom, navigation."""
+        from PySide6.QtWidgets import QStyle, QToolBar
+
+        style = self.style()
+        tb = QToolBar("Main")
+        tb.setMovable(False)
+        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.addToolBar(tb)
+
+        def add(
+            text: str,
+            handler: Any,
+            icon: QStyle.StandardPixmap | None = None,
+        ) -> QAction:
+            act = QAction(text, self)
+            if icon is not None:
+                act.setIcon(style.standardIcon(icon))
+            act.triggered.connect(handler)
+            tb.addAction(act)
+            return act
+
+        add("Open", self._open_dialog, QStyle.StandardPixmap.SP_DialogOpenButton)
+        add("Save", lambda: self.save(), QStyle.StandardPixmap.SP_DialogSaveButton)
+        tb.addSeparator()
+        add("Undo", self.undo, QStyle.StandardPixmap.SP_ArrowBack)
+        add("Redo", self.redo, QStyle.StandardPixmap.SP_ArrowForward)
+        tb.addSeparator()
+
+        from PySide6.QtGui import QActionGroup
+
+        group = QActionGroup(self)
+        for mode_name, label in (
+            ("select", "Select"),
+            ("box", "Box"),
+            ("arrow", "Arrow"),
+        ):
+            act = QAction(label, self)
+            act.setCheckable(True)
+            act.setChecked(mode_name == self._mode)
+            act.triggered.connect(
+                lambda checked, m=mode_name: self.set_mode(m)
+            )
+            group.addAction(act)
+            tb.addAction(act)
+            self._mode_actions[mode_name] = act
+        tb.addSeparator()
+        add("Zoom In", self.zoom_in)
+        add("Zoom Out", self.zoom_out)
+        add("Fit", self.zoom_fit)
+        tb.addSeparator()
+        add("Go Up", self.go_up)
+        add("Drill Down", self.drill_down)
+        tb.addSeparator()
+        add("Diagnostics", self.run_diagnostics)
+
+    def add_box_staircase(self) -> None:
+        """Add a box at the next dominance-diagonal slot (IDEF0 staircase,
+        like the original's box placement)."""
+        diag = self.active_diagram()
+        n = len(diag.activities)
+        box = ActivityBox(
+            id=f"a{self.next_id()}",
+            node_number=str(n + 1),
+            name=f"Activity {n + 1}",
+            bounds=FRectangle(
+                STAIR_X0 + n * STAIR_DX,
+                STAIR_Y0 + n * STAIR_DY,
+                STAIR_BOX_W,
+                STAIR_BOX_H,
+            ),
+        )
+        self.push_command(AddBoxCommand(diag, box))
+        self.select(box.id)
+
+    def _build_menus(self) -> None:
+        file_menu = self.menuBar().addMenu("&File")
+        self._action(file_menu, "&Open…", "Ctrl+O", self._open_dialog)
+        self._action(file_menu, "&Save", "Ctrl+S", lambda: self.save())
+        self._action(file_menu, "Save &As…", "Ctrl+Shift+S", lambda: self.save_as())
+        self._action(file_menu, "Export &PNG…", "", lambda: self._export_dialog("png"))
+        self._action(file_menu, "Export &SVG…", "", lambda: self._export_dialog("svg"))
+        file_menu.addSeparator()
+        self._action(file_menu, "&Quit", "Ctrl+Q", self.close)
+
+        edit_menu = self.menuBar().addMenu("&Edit")
+        self._action(edit_menu, "&Undo", "Ctrl+Z", self.undo)
+        self._action(edit_menu, "&Redo", "Ctrl+Y", self.redo)
+        edit_menu.addSeparator()
+        self._action(edit_menu, "Add &Box", "Ctrl+N", self.add_box_staircase)
+        self._action(edit_menu, "&Rename Selected", "F2", self.rename_selected)
+        self._action(edit_menu, "&Delete Selected", "Del", self.delete_selected)
+        edit_menu.addSeparator()
+        self._snap_action = QAction("&Snap to Grid", self)
+        self._snap_action.setCheckable(True)
+        self._snap_action.setChecked(self._snap)
+        self._snap_action.toggled.connect(self._toggle_snap)
+        edit_menu.addAction(self._snap_action)
+
+        diagram_menu = self.menuBar().addMenu("&Diagram")
+        self._action(
+            diagram_menu, "&Decompose Selected", "Ctrl+D", self.decompose_selected
+        )
+        self._action(diagram_menu, "Drill &Down", "Ctrl+Down", self.drill_down)
+        self._action(diagram_menu, "Go &Up", "Ctrl+Up", self.go_up)
+        diagram_menu.addSeparator()
+        self._action(diagram_menu, "Run &Diagnostics", "Ctrl+E", self.run_diagnostics)
+
+        view_menu = self.menuBar().addMenu("&View")
+        self._action(view_menu, "Zoom &In", "Ctrl++", self.zoom_in)
+        self._action(view_menu, "Zoom &Out", "Ctrl+-", self.zoom_out)
+        self._action(view_menu, "&Fit", "Ctrl+0", self.zoom_fit)
+
+    def _action(
+        self, menu: Any, text: str, shortcut: str, handler: Any
+    ) -> None:
+        action = QAction(text, self)
+        if shortcut:
+            action.setShortcut(shortcut)
+        action.triggered.connect(handler)
+        menu.addAction(action)
+
+    def _toggle_snap(self, checked: bool) -> None:
+        self._snap = checked
+
+    def _open_dialog(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Open model", "", "IDEF0 models (*.rsf *.json);;All files (*)"
+        )
+        if path:
+            self.load_path(path)
+
+    def _export_dialog(self, fmt: str) -> None:
+        from slop_ramus.mcp.server import _render_doc
+
+        suggested = ""
+        if self._path:
+            from pathlib import Path
+
+            suggested = str(Path(self._path).with_suffix(f".{fmt}"))
+        path, _ = QFileDialog.getSaveFileName(
+            self, f"Export {fmt.upper()}", suggested, f"{fmt.upper()} (*.{fmt})"
+        )
+        if not path:
+            return
+        try:
+            png_path = path if fmt in ("png", "both") else None
+            svg_path = path if fmt in ("svg", "both") else None
+            _render_doc(
+                diagram_to_doc(self.active_diagram()),
+                fmt,
+                png_path,
+                svg_path,
+                self.active_diagram().width,
+                self.active_diagram().height,
+            )
+        except Exception as e:
+            QMessageBox.critical(self, "Export error", f"Failed to export {path}:\n{e}")
+            return
+        self.statusBar().showMessage(f"Exported {path}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entry point for ``python -m slop_ramus.editor [model_path]``."""
+    argv = sys.argv[1:] if argv is None else argv
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication(argv or ["slop_ramus.editor"])
+    win = EditorWindow(argv[0] if argv else None)
+    win.show()
+    return int(app.exec())
+
+
+if __name__ == "__main__":
+    sys.exit(main())

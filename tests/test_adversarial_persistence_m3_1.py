@@ -288,19 +288,17 @@ def test_rsf_non_data_zip_entries_byte_preservation():
             tmp_path.unlink()
 
 
-def test_rsf_v1_legacy_attribute_id_hardcoding_bug():
-    """CHALLENGE / BUG REPRODUCTION: Hardcoded attribute IDs corrupt legacy V1 archive loading.
+def test_rsf_attribute_ids_resolved_by_name():
+    """REGRESSION: attribute IDs are resolved BY NAME per archive.
 
-    In rsf_archive.py:
-    ATTR_SECTOR_BORDER_START is hardcoded as 41 (in Enterprise activity.rsf it is 32)
-    ATTR_SECTOR_BORDER_END is hardcoded as 42 (in Enterprise activity.rsf it is 33)
-    ATTR_FUNCTION_SECTOR is hardcoded as 35 (in Enterprise activity.rsf it is 28)
+    Attribute IDs differ between files (in Enterprise activity.rsf:
+    F_SECTOR_BORDER_START=32, F_SECTOR_BORDER_END=33, F_FUNCTION_SECTOR=28).
+    The old hardcoded constants (41/42/35) corrupted loading: borders failed
+    to match (every segment degraded to ConnectionType.BORDER) and the
+    diagram-scoping check fell back to dumping ALL 317 sectors from every
+    diagram in the archive into a single diagram.
 
-    Consequence:
-    1. Borders fail to match -> all arrow segments lose activity connections (activity_id becomes None)
-       and are converted to ConnectionType.BORDER.
-    2. diag_sector_ids check for attr 35 fails -> falls back to dumping ALL 317 sectors from all
-       diagrams in the archive into this single diagram.
+    With name-based resolution, Diagram 79 loads exactly its own geometry.
     """
     sample_path = Path("/home/username/Projects/ramus/dest/doc/en/Enterprise activity.rsf")
     if not sample_path.exists():
@@ -308,20 +306,25 @@ def test_rsf_v1_legacy_attribute_id_hardcoding_bug():
 
     diag = load_rsf(sample_path, diagram_id="79")
 
-    # In reality, Diagram 79 in Enterprise activity.rsf has 29 sectors and 3 activities [80, 96, 102].
-    # But because of the hardcoded ATTR_FUNCTION_SECTOR=35 bug, it dumped all 317 sectors!
-    assert len(diag.segments) == 317, "Bug reproduced: all 317 sectors across entire project loaded"
+    # Diagram 79 in Enterprise activity.rsf has 29 sectors and 3 activities
+    # [80, 96, 102] - NOT the 317 sectors of the whole archive.
+    assert len(diag.activities) == 3, (
+        f"Expected 3 activities on diagram 79, got {len(diag.activities)}"
+    )
+    assert {a.id for a in diag.activities} == {"80", "96", "102"}
+    assert len(diag.segments) == 29, (
+        f"Expected 29 sectors on diagram 79, got {len(diag.segments)} "
+        f"(old bug: all 317 sectors across the project were dumped here)"
+    )
 
-    # Because ATTR_SECTOR_BORDER_START (41) and END (42) did not match legacy IDs (32 and 33),
-    # ALL 317 segments had empty border rows, so every single segment was degraded to ConnectionType.BORDER
-    # with activity_id=None!
+    # Border rows resolve via the archive's own attribute IDs, so segments
+    # keep their FUNCTION connections to activity boxes.
     func_connected_segments = [
         s for s in diag.segments
         if s.start_port.connection_type == ConnectionType.FUNCTION
         or s.end_port.connection_type == ConnectionType.FUNCTION
     ]
-    # Under the bug, 0 segments have FUNCTION connection type!
-    assert len(func_connected_segments) == 0, (
-        f"Bug confirmed: 0 out of {len(diag.segments)} segments have FUNCTION connection! "
-        f"Legacy border attribute IDs 32 and 33 were ignored due to hardcoded 41/42."
+    assert len(func_connected_segments) > 0, (
+        f"Regression: 0 out of {len(diag.segments)} segments have FUNCTION "
+        f"connections - border attribute IDs are not being resolved by name."
     )

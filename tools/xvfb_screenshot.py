@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Screenshot a slop_ramus GUI app on a real Xvfb display.
+
+This sandbox blocks unix-socket creation, so Xvfb cannot listen on
+/tmp/.X11-unix and `xvfb-run` never produces a usable display (libxcb-cursor0
+IS installed; Qt's error hint about it is a red herring). The workaround is a
+TCP-only Xvfb:
+
+    Xvfb :99 -nolisten unix -listen tcp -ac -screen 0 1280x900x24
+    DISPLAY=127.0.0.1:99 QT_QPA_PLATFORM=xcb python3 -m slop_ramus.viewer model
+
+This script automates: free-display discovery, Xvfb startup, app launch,
+screenshot via xwd, xwd->PNG conversion via ffmpeg, and full cleanup.
+
+Usage:
+    python3 tools/xvfb_screenshot.py viewer path/to/model.rsf -o shot.png
+    python3 tools/xvfb_screenshot.py editor path/to/model.rsf -o shot.png \
+        --wait 6 --size 1280x900x24
+
+Requires: Xvfb, xwd (x11-apps), ffmpeg. Importable: capture("viewer", ...).
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+X_TCP_BASE_PORT = 6000  # X display :N listens on TCP port 6000+N
+APPS = ("viewer", "editor")
+
+
+def find_free_display(start: int = 99, tries: int = 20) -> int:
+    """Return an X display number whose TCP port (6000+N) is currently free.
+
+    A port counts as free only if nothing accepts connections on it AND we
+    can bind it: this sandbox sometimes leaves stopped (zombie) Xvfb
+    processes holding a listen port without speaking the X protocol.
+    """
+    for n in range(start, start + tries):
+        port = X_TCP_BASE_PORT + n
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.settimeout(0.3)
+            try:
+                probe.connect(("127.0.0.1", port))
+            except OSError:
+                pass  # nothing listening: good, candidate
+            else:
+                continue  # something answers: in use
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                s.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+            return n
+    raise RuntimeError(f"No free X display number in range {start}..{start + tries - 1}")
+
+
+def _wait_for_port(port: int, timeout: float = 10.0) -> None:
+    """Block until 127.0.0.1:port accepts TCP connections."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(0.5)
+            try:
+                s.connect(("127.0.0.1", port))
+            except OSError:
+                time.sleep(0.2)
+            else:
+                return
+    raise TimeoutError(f"Xvfb did not start listening on TCP port {port}")
+
+
+def _stop(proc: subprocess.Popen | None) -> None:
+    """Terminate a subprocess, escalating to kill if needed."""
+    if proc is None or proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=5.0)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5.0)
+
+
+def _read_tail(path: Path, limit: int = 500) -> str:
+    """Read the last `limit` characters of a text file, tolerating failures."""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")[-limit:]
+    except OSError:
+        return "(stderr log unavailable)"
+
+
+def capture(
+    app: str,
+    model: str | None,
+    out: str,
+    wait: float = 5.0,
+    size: str = "1280x900x24",
+) -> Path:
+    """Run slop_ramus.{app} on a fresh TCP Xvfb display and capture a PNG.
+
+    Args:
+        app: "viewer" or "editor".
+        model: optional model file to open at startup.
+        out: output PNG path.
+        wait: seconds to let the app start and paint before capturing.
+        size: Xvfb screen geometry WxHxD.
+
+    Returns:
+        The PNG path.
+
+    Raises:
+        RuntimeError: required tools missing, or the app exited early.
+        subprocess.CalledProcessError: xwd or ffmpeg failed.
+    """
+    if app not in APPS:
+        raise ValueError(f"Unknown app {app!r}; expected one of {APPS}")
+    missing = [t for t in ("Xvfb", "xwd", "ffmpeg") if shutil.which(t) is None]
+    if missing:
+        raise RuntimeError(f"Required tools not found: {', '.join(missing)}")
+
+    display = find_free_display()
+    env = os.environ.copy()
+    env["DISPLAY"] = f"127.0.0.1:{display}"
+    env["QT_QPA_PLATFORM"] = "xcb"
+
+    xwd_path = Path(tempfile.gettempdir()) / f"xvfb_shot_{display}.xwd"
+    stderr_path = Path(tempfile.gettempdir()) / f"xvfb_shot_{display}.log"
+    xvfb: subprocess.Popen | None = None
+    app_proc: subprocess.Popen | None = None
+    try:
+        xvfb = subprocess.Popen(
+            [
+                "Xvfb", f":{display}",
+                "-nolisten", "unix", "-listen", "tcp", "-ac",
+                "-screen", "0", size,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        _wait_for_port(X_TCP_BASE_PORT + display)
+
+        cmd = [sys.executable, "-m", f"slop_ramus.{app}"]
+        if model:
+            cmd.append(model)
+        try:
+            with open(stderr_path, "wb") as stderr_file:
+                app_proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(PROJECT_ROOT),
+                    env=env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=stderr_file,
+                )
+        except OSError as e:
+            raise RuntimeError(f"Failed to launch {app}: {e}") from e
+        time.sleep(wait)
+        if app_proc.poll() is not None:
+            raise RuntimeError(
+                f"{app} exited early; stderr tail:\n{_read_tail(stderr_path)}"
+            )
+
+        subprocess.run(
+            ["xwd", "-root", "-out", str(xwd_path)],
+            env=env,
+            check=True,
+            timeout=30.0,
+        )
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-i", str(xwd_path), str(out)],
+            check=True,
+            timeout=60.0,
+        )
+        return Path(out)
+    finally:
+        _stop(app_proc)
+        _stop(xvfb)
+        xwd_path.unlink(missing_ok=True)
+        stderr_path.unlink(missing_ok=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entry point."""
+    parser = argparse.ArgumentParser(
+        description="Screenshot a slop_ramus GUI app on a real TCP Xvfb display."
+    )
+    parser.add_argument("app", choices=APPS, help="which app to launch")
+    parser.add_argument("model", nargs="?", help="optional model file to open")
+    parser.add_argument("-o", "--out", required=True, help="output PNG path")
+    parser.add_argument(
+        "--wait", type=float, default=5.0,
+        help="seconds to wait before capturing (default 5)",
+    )
+    parser.add_argument(
+        "--size", default="1280x900x24",
+        help="Xvfb screen geometry (default 1280x900x24)",
+    )
+    args = parser.parse_args(argv)
+    try:
+        png = capture(args.app, args.model, args.out, wait=args.wait, size=args.size)
+    except (RuntimeError, ValueError, TimeoutError, subprocess.CalledProcessError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print(f"screenshot: {png}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

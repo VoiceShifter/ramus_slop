@@ -317,7 +317,7 @@ class ActivityBox:
     bounds: FRectangle
     decomposition_id: Optional[str] = None
     status: str = "WORK"
-    background_color: str = "#FFFFEB"
+    background_color: str = "#FFFFFF"
     foreground_color: str = "#000000"
 
     @property
@@ -345,7 +345,7 @@ class ActivityBox:
             bounds=FRectangle.from_dict(data["bounds"]),
             decomposition_id=data.get("decomposition_id"),
             status=str(data.get("status", "WORK")),
-            background_color=str(data.get("background_color", "#FFFFEB")),
+            background_color=str(data.get("background_color", "#FFFFFF")),
             foreground_color=str(data.get("foreground_color", "#000000")),
         )
 

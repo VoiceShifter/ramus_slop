@@ -96,8 +96,10 @@ ATTR_HIERARCHICAL = 1
 ATTR_ATTRIBUTE_NAME = 8
 ATTR_ATTRIBUTE_TYPE = 9
 ATTR_VISUAL_DATA = 20
-ATTR_COLOR_BACKGROUND = 22
-ATTR_COLOR_FOREGROUND = 23
+# Attribute ids from data/attributes.xml in a real Ramus archive:
+#   21 = F_BACKGROUND (Color), 22 = F_FOREGROUND (Color), 23 = F_BOUNDS.
+ATTR_COLOR_BACKGROUND = 21
+ATTR_COLOR_FOREGROUND = 22
 ATTR_BOUNDS = 24
 ATTR_FONT = 25
 ATTR_STATUS = 26
@@ -412,12 +414,86 @@ class RSFArchive:
 # Bidirectional Metamodel Mapper
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Attribute / qualifier ID resolution
+# ---------------------------------------------------------------------------
+
+# Attribute and qualifier IDs DIFFER BETWEEN FILES (e.g. F_SECTOR_STREAM is 37
+# in one archive and 29 in another; the "Name" attribute is 56 in one and 55
+# in another). The original engine looks attributes up BY NAME
+# (IDEF0Plugin.getBackgroundColorAttribute etc.); the mapper does the same,
+# using these legacy constants only as fallbacks for archives that do not
+# declare data/attributes.xml / data/qualifiers.xml.
+# Canonical attribute ID scheme (as declared by real Ramus archives and by
+# the blank archives this module creates). Files that declare their own
+# data/attributes.xml override these via _resolve_ids.
+_CANON_ATTRS = {
+    "HierarchicalAttribute": (1, "Core", "Hierarchical", True, True),
+    "AttributeName": (8, "Core", "Text", True, True),
+    "F_VISUAL_DATA": (20, "IDEF0", "VisualData", False, True),
+    "F_BACKGROUND": (23, "IDEF0", "Color", False, True),
+    "F_FOREGROUND": (24, "IDEF0", "Color", False, True),
+    "F_BOUNDS": (25, "IDEF0", "FRectangle", False, True),
+    "F_FONT": (26, "IDEF0", "Font", False, True),
+    "F_STATUS": (27, "IDEF0", "Status", False, True),
+    "F_FUNCTION_SECTOR": (36, "Core", "OtherElement", False, True),
+    "F_SECTOR_STREAM": (37, "Core", "OtherElement", False, True),
+    "F_SECTOR_POINTS": (38, "IDEF0", "SectorPoint", False, True),
+    "F_SECTOR_PROPERTIES": (39, "IDEF0", "SectorProperties", False, True),
+    "F_STREAM_NAME": (40, "Core", "Text", True, True),
+    "F_SECTOR_ATTRIBUTE": (41, "IDEF0", "Sector", False, True),
+    "F_SECTOR_BORDER_START": (42, "IDEF0", "SectorBorder", False, True),
+    "F_SECTOR_BORDER_END": (43, "IDEF0", "SectorBorder", False, True),
+    "F_PROJECT_PREFERENCES": (46, "IDEF0", "ProjectPreferences", False, True),
+    "Name": (56, "Core", "Text", True, False),
+}
+
+_ATTR_FALLBACKS = {name: spec[0] for name, spec in _CANON_ATTRS.items()}
+
+# Canonical qualifier ID scheme (QUALIFIER_ID, ATTRIBUTE_FOR_NAME).
+_CANON_QUALS = {
+    "F_SECTORS": (6, -1),
+    "F_STREAMS": (7, 40),
+    "F_BASE_FUNCTIONS": (8, -1),
+    "F_MODEL_TREE": (9, -1),
+}
+
+_QUAL_FALLBACKS = {name: spec[0] for name, spec in _CANON_QUALS.items()}
+
+
+def _resolve_ids(archive: "RSFArchive") -> dict:
+    """Resolve attribute/qualifier IDs by name from the archive's own tables."""
+    ids: dict = {**_ATTR_FALLBACKS, **_QUAL_FALLBACKS}
+    at = archive.get_table("data/attributes.xml")
+    if at is not None:
+        for row in at.rows:
+            name = str(row.get("ATTRIBUTE_NAME") or "")
+            if name in _ATTR_FALLBACKS:
+                try:
+                    ids[name] = int(row["ATTRIBUTE_ID"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+    qt = archive.get_table("data/qualifiers.xml")
+    if qt is not None:
+        for row in qt.rows:
+            name = str(row.get("QUALIFIER_NAME") or "")
+            if name in _QUAL_FALLBACKS:
+                try:
+                    ids[name] = int(row["QUALIFIER_ID"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+    return ids
+
+
 class RSFMetamodelMapper:
     """Translates between core Diagram metamodel instances and RSFArchive table databases."""
 
     @classmethod
     def load_diagram(
-        cls, archive: RSFArchive, diagram_id: Optional[str] = None
+        cls,
+        archive: RSFArchive,
+        diagram_id: Optional[str] = None,
+        _visited: Optional[set] = None,
     ) -> Diagram:
         """Reconstruct Diagram from RSFArchive tables."""
         elem_table = archive.get_table("data/elements.xml")
@@ -444,6 +520,9 @@ class RSFMetamodelMapper:
         others = other_table.rows if other_table else []
         hiers = hier_table.rows if hier_table else []
 
+        # Attribute/qualifier IDs differ between files: resolve by name.
+        ids = _resolve_ids(archive)
+
         # Find target diagram element ID
         target_diag_id: Optional[int] = int(diagram_id) if diagram_id is not None and str(diagram_id).isdigit() else None
         if target_diag_id is None:
@@ -457,12 +536,13 @@ class RSFMetamodelMapper:
             if active_parents:
                 target_diag_id = active_parents[0]
             else:
-                base_funcs = [e["ELEMENT_ID"] for e in elements if e.get("QUALIFIER_ID") in (Q_BASE_FUNCTIONS, Q_MODEL_TREE)]
+                base_funcs = [e["ELEMENT_ID"] for e in elements if e.get("QUALIFIER_ID") in (ids["F_BASE_FUNCTIONS"], ids["F_MODEL_TREE"])]
                 target_diag_id = base_funcs[0] if base_funcs else 1
 
         # Diagram title
         title = ""
         node_index = "A0"
+        model_letter = "A"
         if pref_table and pref_table.rows:
             p_row = pref_table.rows[0]
             title = p_row.get("PROJECT_NAME") or p_row.get("DEFINITION") or ""
@@ -499,7 +579,7 @@ class RSFMetamodelMapper:
             eid = r["ELEMENT_ID"]
             # Look up name in texts (ATTRIBUTE_ID=55 or 8)
             name = next(
-                (t["VALUE"] for t in texts if t.get("ELEMENT_ID") == eid and t.get("ATTRIBUTE_ID") in (ATTR_ACTIVITY_NAME_DEFAULT, ATTR_ATTRIBUTE_NAME) and t.get("VALUE")),
+                (t["VALUE"] for t in texts if t.get("ELEMENT_ID") == eid and t.get("ATTRIBUTE_ID") in (ids["Name"], ids["AttributeName"]) and t.get("VALUE")),
                 "",
             )
             if not name:
@@ -514,9 +594,10 @@ class RSFMetamodelMapper:
                 width=float(r.get("WIDTH", 150.0) or 150.0),
                 height=float(r.get("HEIGHT", 80.0) or 80.0),
             )
-            bg_int = next((c.get("COLOR") for c in colors if c.get("ELEMENT_ID") == eid and c.get("ATTRIBUTE_ID") == ATTR_COLOR_BACKGROUND), None)
-            fg_int = next((c.get("COLOR") for c in colors if c.get("ELEMENT_ID") == eid and c.get("ATTRIBUTE_ID") == ATTR_COLOR_FOREGROUND), None)
-            bg_hex = int32_to_color_hex(bg_int) if bg_int is not None else "#FFFFEB"
+            bg_int = next((c.get("COLOR") for c in colors if c.get("ELEMENT_ID") == eid and c.get("ATTRIBUTE_ID") == ids["F_BACKGROUND"]), None)
+            fg_int = next((c.get("COLOR") for c in colors if c.get("ELEMENT_ID") == eid and c.get("ATTRIBUTE_ID") == ids["F_FOREGROUND"]), None)
+            # Ramus default for a function box is Color.white (no color row).
+            bg_hex = int32_to_color_hex(bg_int) if bg_int is not None else "#FFFFFF"
             fg_hex = int32_to_color_hex(fg_int) if fg_int is not None else "#000000"
 
             act = ActivityBox(
@@ -529,12 +610,19 @@ class RSFMetamodelMapper:
             )
             diagram.add_activity(act)
 
+        # A single-box base diagram is the <letter>-0 context view; its box
+        # IS the base function (numbered <letter>0), and the decomposition
+        # carries the <letter>0 number (original convention).
+        if len(diagram.activities) == 1:
+            diagram.node_index = f"{model_letter}-0"
+            diagram.activities[0].node_number = f"{model_letter}0"
+
         # 2. Streams
-        stream_elements = [e for e in elements if e.get("QUALIFIER_ID") == Q_STREAMS]
+        stream_elements = [e for e in elements if e.get("QUALIFIER_ID") == ids["F_STREAMS"]]
         for se in stream_elements:
             sid = se["ELEMENT_ID"]
             sname = next(
-                (t["VALUE"] for t in texts if t.get("ELEMENT_ID") == sid and t.get("ATTRIBUTE_ID") in (ATTR_STREAM_NAME, ATTR_ATTRIBUTE_NAME) and t.get("VALUE")),
+                (t["VALUE"] for t in texts if t.get("ELEMENT_ID") == sid and t.get("ATTRIBUTE_ID") in (ids["F_STREAM_NAME"], ids["AttributeName"]) and t.get("VALUE")),
                 "",
             )
             if not sname and se.get("ELEMENT_NAME"):
@@ -556,7 +644,7 @@ class RSFMetamodelMapper:
         diag_sector_ids = [
             o["ELEMENT_ID"]
             for o in others
-            if o.get("ATTRIBUTE_ID") == ATTR_FUNCTION_SECTOR and o.get("OTHER_ELEMENT") == target_diag_id
+            if o.get("ATTRIBUTE_ID") == ids["F_FUNCTION_SECTOR"] and o.get("OTHER_ELEMENT") == target_diag_id
         ]
         if not diag_sector_ids and is_v1 and v1_sectors_data:
             diag_sector_ids = list(v1_sectors_data.keys())
@@ -566,8 +654,8 @@ class RSFMetamodelMapper:
         crosspoints_map: dict[str, Crosspoint] = {}
 
         for sid in diag_sector_ids:
-            s_borders_start = [b for b in borders if b.get("ELEMENT_ID") == sid and b.get("ATTRIBUTE_ID") == ATTR_SECTOR_BORDER_START]
-            s_borders_end = [b for b in borders if b.get("ELEMENT_ID") == sid and b.get("ATTRIBUTE_ID") == ATTR_SECTOR_BORDER_END]
+            s_borders_start = [b for b in borders if b.get("ELEMENT_ID") == sid and b.get("ATTRIBUTE_ID") == ids["F_SECTOR_BORDER_START"]]
+            s_borders_end = [b for b in borders if b.get("ELEMENT_ID") == sid and b.get("ATTRIBUTE_ID") == ids["F_SECTOR_BORDER_END"]]
 
             # Reconstruct points first so borders can determine side if BORDER
             pt_objs: list[Point] = []
@@ -615,7 +703,7 @@ class RSFMetamodelMapper:
 
             # Stream linkage
             st_link = next(
-                (o["OTHER_ELEMENT"] for o in others if o.get("ELEMENT_ID") == sid and o.get("ATTRIBUTE_ID") == ATTR_SECTOR_STREAM),
+                (o["OTHER_ELEMENT"] for o in others if o.get("ELEMENT_ID") == sid and o.get("ATTRIBUTE_ID") == ids["F_SECTOR_STREAM"]),
                 None,
             )
             st_obj = diagram.find_stream(str(st_link)) if st_link is not None else None
@@ -663,6 +751,34 @@ class RSFMetamodelMapper:
 
         for cp in crosspoints_map.values():
             diagram.add_crosspoint(cp)
+
+        # 5. Child decompositions: an activity element with hierarchical
+        # children that have bounds is itself a diagram - load it recursively
+        # so the full model hierarchy comes back from the archive.
+        visited = _visited or set()
+        visited.add(str(target_diag_id))
+        from slop_ramus.core.decomposition import derive_child_node_index
+
+        for act in list(diagram.activities):
+            if act.decomposition_id is not None or str(act.id) in visited:
+                continue
+            child_ids = [
+                h.get("ELEMENT_ID")
+                for h in hiers
+                if h.get("PARENT_ELEMENT_ID") == int(act.id)
+            ]
+            if not child_ids:
+                continue
+            rect_eids = {r.get("ELEMENT_ID") for r in rects}
+            if not any(cid in rect_eids for cid in child_ids):
+                continue
+            child = cls.load_diagram(archive, diagram_id=str(act.id), _visited=visited)
+            child.parent_activity_id = act.id
+            child.node_index = derive_child_node_index(
+                diagram.node_index, act.node_number
+            )
+            act.decomposition_id = child.id
+            diagram.add_child_diagram(child)
 
         return diagram
 
@@ -738,6 +854,10 @@ class RSFMetamodelMapper:
         archive._metadata["CurrentTimeMillis"] = str(now_ms)
         archive._metadata["CurrentDateTime"] = datetime.now().strftime("%a %b %d %H:%M:%S %Z %Y")
 
+        # Attribute/qualifier IDs: resolve by name from this archive
+        # (falls back to legacy defaults for blank archives).
+        ids = _resolve_ids(archive)
+
         # Sequences
         crosspoint_seq = int(archive._sequences.get("crosspoint_sequence", 1))
         ordinate_seq = int(archive._sequences.get("ordinates__sequence", 1))
@@ -789,14 +909,14 @@ class RSFMetamodelMapper:
             elem_table.rows.append({
                 "ELEMENT_ID": diag_eid,
                 "ELEMENT_NAME": diagram.title,
-                "QUALIFIER_ID": Q_BASE_FUNCTIONS,
+                "QUALIFIER_ID": ids["F_BASE_FUNCTIONS"],
                 "CREATED_BRANCH_ID": ACTIVE_BRANCH_ID,
                 "REMOVED_BRANCH_ID": DELETED_BRANCH_MAX,
             })
 
         if hier_table is not None:
             hier_table.rows.append({
-                "ATTRIBUTE_ID": ATTR_HIERARCHICAL,
+                "ATTRIBUTE_ID": ids["HierarchicalAttribute"],
                 "ELEMENT_ID": diag_eid,
                 "ICON_ID": -1,
                 "PARENT_ELEMENT_ID": 0,
@@ -808,7 +928,7 @@ class RSFMetamodelMapper:
         if pref_table is not None:
             pref_table.rows.clear()
             pref_table.rows.append({
-                "ATTRIBUTE_ID": ATTR_PROJECT_PREFERENCES,
+                "ATTRIBUTE_ID": ids["F_PROJECT_PREFERENCES"],
                 "CHANGE_DATE": None,
                 "CREATE_DATE": None,
                 "DEFINITION": diagram.title,
@@ -822,200 +942,224 @@ class RSFMetamodelMapper:
                 "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
             })
 
-        # 1. Activities
-        prev_act_eid = -1
-        for act in diagram.activities:
-            eid = int(act.id) if act.id.isdigit() else uuid.uuid4().int & 0x7FFFFFFF
-            if elem_table is not None:
-                elem_table.rows.append({
-                    "ELEMENT_ID": eid,
-                    "ELEMENT_NAME": act.name,
-                    "QUALIFIER_ID": Q_USER_MODEL_DEFAULT,
-                    "CREATED_BRANCH_ID": ACTIVE_BRANCH_ID,
-                    "REMOVED_BRANCH_ID": DELETED_BRANCH_MAX,
-                })
-            if hier_table is not None:
-                hier_table.rows.append({
-                    "ATTRIBUTE_ID": ATTR_HIERARCHICAL,
-                    "ELEMENT_ID": eid,
-                    "ICON_ID": -1,
-                    "PARENT_ELEMENT_ID": diag_eid,
-                    "PREVIOUS_ELEMENT_ID": prev_act_eid,
-                    "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
-                })
-                prev_act_eid = eid
-            if text_table is not None:
-                text_table.rows.append({
-                    "ATTRIBUTE_ID": ATTR_ACTIVITY_NAME_DEFAULT,
-                    "ELEMENT_ID": eid,
-                    "VALUE": act.name,
-                    "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
-                })
-            if rect_table is not None:
-                rect_table.rows.append({
-                    "ATTRIBUTE_ID": ATTR_BOUNDS,
-                    "ELEMENT_ID": eid,
-                    "HEIGHT": act.bounds.height,
-                    "WIDTH": act.bounds.width,
-                    "X": act.bounds.x,
-                    "Y": act.bounds.y,
-                    "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
-                })
-            if color_table is not None:
-                color_table.rows.append({
-                    "ATTRIBUTE_ID": ATTR_COLOR_BACKGROUND,
-                    "COLOR": color_hex_to_int32(act.background_color),
-                    "ELEMENT_ID": eid,
-                    "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
-                })
-                color_table.rows.append({
-                    "ATTRIBUTE_ID": ATTR_COLOR_FOREGROUND,
-                    "COLOR": color_hex_to_int32(act.foreground_color),
-                    "ELEMENT_ID": eid,
-                    "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
-                })
-            if font_table is not None:
-                font_table.rows.append({
-                    "ATTRIBUTE_ID": ATTR_FONT,
-                    "ELEMENT_ID": eid,
-                    "NAME": "Dialog",
-                    "SIZE": 10,
-                    "STYLE": 0,
-                    "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
-                })
+        # 1. Activities across the whole hierarchy (root + child
+        # decompositions). Child-diagram activities hang off the parent
+        # activity's element: the activity element doubles as its
+        # decomposition diagram, exactly like the original's data model.
+        act_eid_map: dict[str, int] = {}
+        all_diags = diagram.all_diagrams()
+        owner_eids: list[int] = []
+        for d in all_diags:
+            if d is diagram:
+                d_owner_eid = diag_eid
+            else:
+                # all_diagrams() yields parents before children, so the
+                # parent activity's element id is already allocated here.
+                d_owner_eid = act_eid_map.get(str(d.parent_activity_id), diag_eid)
+            owner_eids.append(d_owner_eid)
+            prev_act_eid = -1
+            for act in d.activities:
+                eid = int(act.id) if act.id.isdigit() else uuid.uuid4().int & 0x7FFFFFFF
+                act_eid_map[act.id] = eid
+                if elem_table is not None:
+                    elem_table.rows.append({
+                        "ELEMENT_ID": eid,
+                        "ELEMENT_NAME": act.name,
+                        "QUALIFIER_ID": Q_USER_MODEL_DEFAULT,
+                        "CREATED_BRANCH_ID": ACTIVE_BRANCH_ID,
+                        "REMOVED_BRANCH_ID": DELETED_BRANCH_MAX,
+                    })
+                if hier_table is not None:
+                    hier_table.rows.append({
+                        "ATTRIBUTE_ID": ids["HierarchicalAttribute"],
+                        "ELEMENT_ID": eid,
+                        "ICON_ID": -1,
+                        "PARENT_ELEMENT_ID": d_owner_eid,
+                        "PREVIOUS_ELEMENT_ID": prev_act_eid,
+                        "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                    })
+                    prev_act_eid = eid
+                if text_table is not None:
+                    text_table.rows.append({
+                        "ATTRIBUTE_ID": ids["Name"],
+                        "ELEMENT_ID": eid,
+                        "VALUE": act.name,
+                        "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                    })
+                if rect_table is not None:
+                    rect_table.rows.append({
+                        "ATTRIBUTE_ID": ids["F_BOUNDS"],
+                        "ELEMENT_ID": eid,
+                        "HEIGHT": act.bounds.height,
+                        "WIDTH": act.bounds.width,
+                        "X": act.bounds.x,
+                        "Y": act.bounds.y,
+                        "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                    })
+                if color_table is not None:
+                    color_table.rows.append({
+                        "ATTRIBUTE_ID": ids["F_BACKGROUND"],
+                        "COLOR": color_hex_to_int32(act.background_color),
+                        "ELEMENT_ID": eid,
+                        "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                    })
+                    color_table.rows.append({
+                        "ATTRIBUTE_ID": ids["F_FOREGROUND"],
+                        "COLOR": color_hex_to_int32(act.foreground_color),
+                        "ELEMENT_ID": eid,
+                        "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                    })
+                if font_table is not None:
+                    font_table.rows.append({
+                        "ATTRIBUTE_ID": ids["F_FONT"],
+                        "ELEMENT_ID": eid,
+                        "NAME": "Dialog",
+                        "SIZE": 10,
+                        "STYLE": 0,
+                        "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                    })
 
-        # 2. Streams
+        # 2. Streams (union across the hierarchy; children share the
+        # global stream elements, so write each id once)
         stream_id_map: dict[str, int] = {}
-        for st in diagram.streams:
-            sid = int(st.id) if st.id.isdigit() else (st.legacy_id or (uuid.uuid4().int & 0x7FFFFFFF))
-            stream_id_map[st.id] = sid
-            if elem_table is not None:
-                elem_table.rows.append({
-                    "ELEMENT_ID": sid,
-                    "ELEMENT_NAME": st.name,
-                    "QUALIFIER_ID": Q_STREAMS,
-                    "CREATED_BRANCH_ID": ACTIVE_BRANCH_ID,
-                    "REMOVED_BRANCH_ID": DELETED_BRANCH_MAX,
-                })
-            if text_table is not None:
-                text_table.rows.append({
-                    "ATTRIBUTE_ID": ATTR_STREAM_NAME,
-                    "ELEMENT_ID": sid,
-                    "VALUE": st.name,
-                    "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
-                })
+        seen_stream_ids: set[str] = set()
+        for d in all_diags:
+            for st in d.streams:
+                if st.id in seen_stream_ids:
+                    continue
+                seen_stream_ids.add(st.id)
+                sid = int(st.id) if st.id.isdigit() else (st.legacy_id or (uuid.uuid4().int & 0x7FFFFFFF))
+                stream_id_map[st.id] = sid
+                if elem_table is not None:
+                    elem_table.rows.append({
+                        "ELEMENT_ID": sid,
+                        "ELEMENT_NAME": st.name,
+                        "QUALIFIER_ID": ids["F_STREAMS"],
+                        "CREATED_BRANCH_ID": ACTIVE_BRANCH_ID,
+                        "REMOVED_BRANCH_ID": DELETED_BRANCH_MAX,
+                    })
+                if text_table is not None:
+                    text_table.rows.append({
+                        "ATTRIBUTE_ID": ids["F_STREAM_NAME"],
+                        "ELEMENT_ID": sid,
+                        "VALUE": st.name,
+                        "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                    })
 
-        # 3. Segments
-        for seg in diagram.segments:
-            sid = int(seg.id) if seg.id.isdigit() else uuid.uuid4().int & 0x7FFFFFFF
-            if elem_table is not None:
-                elem_table.rows.append({
-                    "ELEMENT_ID": sid,
-                    "ELEMENT_NAME": seg.stream_name,
-                    "QUALIFIER_ID": Q_SECTORS,
-                    "CREATED_BRANCH_ID": ACTIVE_BRANCH_ID,
-                    "REMOVED_BRANCH_ID": DELETED_BRANCH_MAX,
-                })
-            if sector_table is not None:
-                sector_table.rows.append({
-                    "ALTERNATIVE_TEXT": seg.stream_name,
-                    "ATTRIBUTE_ID": ATTR_SECTOR_ATTRIBUTE,
-                    "CREATE_POS": 0.0,
-                    "CREATE_STATE": -1,
-                    "ELEMENT_ID": sid,
-                    "SHOW_TEXT": 1 if seg.show_text else 0,
-                    "TEXT_ALIGMENT": 0,
-                    "VISUAL_ATTRIBUTES": b"",
-                    "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
-                })
-            if other_table is not None:
-                other_table.rows.append({
-                    "ATTRIBUTE_ID": ATTR_FUNCTION_SECTOR,
-                    "ELEMENT_ID": sid,
-                    "OTHER_ELEMENT": diag_eid,
-                    "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
-                })
-                st_eid = stream_id_map.get(seg.stream_id)
-                if st_eid:
+        # 3. Segments per diagram; F_FUNCTION_SECTOR links each sector to its
+        # owning diagram's element id (root: diag_eid, child: the parent
+        # activity's element id).
+        for d, d_owner_eid in zip(all_diags, owner_eids):
+            for seg in d.segments:
+                sid = int(seg.id) if seg.id.isdigit() else uuid.uuid4().int & 0x7FFFFFFF
+                if elem_table is not None:
+                    elem_table.rows.append({
+                        "ELEMENT_ID": sid,
+                        "ELEMENT_NAME": seg.stream_name,
+                        "QUALIFIER_ID": Q_SECTORS,
+                        "CREATED_BRANCH_ID": ACTIVE_BRANCH_ID,
+                        "REMOVED_BRANCH_ID": DELETED_BRANCH_MAX,
+                    })
+                if sector_table is not None:
+                    sector_table.rows.append({
+                        "ALTERNATIVE_TEXT": seg.stream_name,
+                        "ATTRIBUTE_ID": ids["F_SECTOR_ATTRIBUTE"],
+                        "CREATE_POS": 0.0,
+                        "CREATE_STATE": -1,
+                        "ELEMENT_ID": sid,
+                        "SHOW_TEXT": 1 if seg.show_text else 0,
+                        "TEXT_ALIGMENT": 0,
+                        "VISUAL_ATTRIBUTES": b"",
+                        "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                    })
+                if other_table is not None:
                     other_table.rows.append({
-                        "ATTRIBUTE_ID": ATTR_SECTOR_STREAM,
+                        "ATTRIBUTE_ID": ids["F_FUNCTION_SECTOR"],
                         "ELEMENT_ID": sid,
-                        "OTHER_ELEMENT": st_eid,
+                        "OTHER_ELEMENT": d_owner_eid,
                         "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
                     })
+                    st_eid = stream_id_map.get(seg.stream_id)
+                    if st_eid:
+                        other_table.rows.append({
+                            "ATTRIBUTE_ID": ids["F_SECTOR_STREAM"],
+                            "ELEMENT_ID": sid,
+                            "OTHER_ELEMENT": st_eid,
+                            "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                        })
 
-            # Borders
-            for port, attr_id in ((seg.start_port, ATTR_SECTOR_BORDER_START), (seg.end_port, ATTR_SECTOR_BORDER_END)):
-                bt = -1
-                ft = -1
-                fid = -1
-                if port.connection_type == ConnectionType.FUNCTION:
+                # Borders
+                for port, attr_id in ((seg.start_port, ids["F_SECTOR_BORDER_START"]), (seg.end_port, ids["F_SECTOR_BORDER_END"])):
                     bt = -1
-                    ft = port.side.value
-                    fid = int(port.activity_id) if port.activity_id and port.activity_id.isdigit() else -1
-                elif port.connection_type == ConnectionType.BORDER:
-                    bt = 0
-                elif port.connection_type == ConnectionType.SPOT:
-                    bt = 2
+                    ft = -1
+                    fid = -1
+                    if port.connection_type == ConnectionType.FUNCTION:
+                        bt = -1
+                        ft = port.side.value
+                        fid = int(port.activity_id) if port.activity_id and port.activity_id.isdigit() else -1
+                    elif port.connection_type == ConnectionType.BORDER:
+                        bt = 0
+                    elif port.connection_type == ConnectionType.SPOT:
+                        bt = 2
 
-                cid = int(port.crosspoint_id) if port.crosspoint_id and port.crosspoint_id.isdigit() else crosspoint_seq
-                crosspoint_seq = max(crosspoint_seq + 1, cid + 1)
+                    cid = int(port.crosspoint_id) if port.crosspoint_id and port.crosspoint_id.isdigit() else crosspoint_seq
+                    crosspoint_seq = max(crosspoint_seq + 1, cid + 1)
 
-                if border_table is not None:
-                    border_table.rows.append({
-                        "ATTRIBUTE_ID": attr_id,
-                        "BORDER_TYPE": bt,
-                        "CROSSPOINT": cid,
+                    if border_table is not None:
+                        border_table.rows.append({
+                            "ATTRIBUTE_ID": attr_id,
+                            "BORDER_TYPE": bt,
+                            "CROSSPOINT": cid,
+                            "ELEMENT_ID": sid,
+                            "FUNCTION": fid,
+                            "FUNCTION_TYPE": ft,
+                            "TUNNEL_SOFT": port.tunnel_type.value,
+                            "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                        })
+
+                # Points (Version 2+)
+                if point_table is not None:
+                    for pos_idx, pt in enumerate(seg.points):
+                        pt_type = -1
+                        if pos_idx == 0:
+                            pt_type = 0 if seg.start_port.connection_type == ConnectionType.BORDER else 1
+                        elif pos_idx == len(seg.points) - 1:
+                            pt_type = 0 if seg.end_port.connection_type == ConnectionType.BORDER else 1
+
+                        point_table.rows.append({
+                            "ATTRIBUTE_ID": ids["F_SECTOR_POINTS"],
+                            "ELEMENT_ID": sid,
+                            "POINT_TYPE": pt_type,
+                            "POSITION": pos_idx,
+                            "X_ORDINATE_ID": ordinate_seq,
+                            "X_POSITION": pt.x,
+                            "Y_ORDINATE_ID": ordinate_seq + 1,
+                            "Y_POSITION": pt.y,
+                            "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                        })
+                        ordinate_seq += 2
+
+                # Properties (Version 2+)
+                if prop_table is not None:
+                    tb = seg.text_bounds
+                    prop_table.rows.append({
+                        "ATTRIBUTE_ID": ids["F_SECTOR_PROPERTIES"],
                         "ELEMENT_ID": sid,
-                        "FUNCTION": fid,
-                        "FUNCTION_TYPE": ft,
-                        "TUNNEL_SOFT": port.tunnel_type.value,
+                        "SHOW_TEXT": 1 if seg.show_text else 0,
+                        "SHOW_TILDA": 1 if seg.show_tilda else 0,
+                        "TEXT_HIEGHT": tb.height if tb else 0.0,
+                        "TEXT_WIDTH": tb.width if tb else 0.0,
+                        "TEXT_X": tb.x if tb else 0.0,
+                        "TEXT_Y": tb.y if tb else 0.0,
+                        "TILDA_POS": seg.tilda_pos,
+                        "TRANSPARENT": 0,
                         "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
                     })
-
-            # Points (Version 2+)
-            if point_table is not None:
-                for pos_idx, pt in enumerate(seg.points):
-                    pt_type = -1
-                    if pos_idx == 0:
-                        pt_type = 0 if seg.start_port.connection_type == ConnectionType.BORDER else 1
-                    elif pos_idx == len(seg.points) - 1:
-                        pt_type = 0 if seg.end_port.connection_type == ConnectionType.BORDER else 1
-
-                    point_table.rows.append({
-                        "ATTRIBUTE_ID": ATTR_SECTOR_POINTS,
-                        "ELEMENT_ID": sid,
-                        "POINT_TYPE": pt_type,
-                        "POSITION": pos_idx,
-                        "X_ORDINATE_ID": ordinate_seq,
-                        "X_POSITION": pt.x,
-                        "Y_ORDINATE_ID": ordinate_seq + 1,
-                        "Y_POSITION": pt.y,
-                        "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
-                    })
-                    ordinate_seq += 2
-
-            # Properties (Version 2+)
-            if prop_table is not None:
-                tb = seg.text_bounds
-                prop_table.rows.append({
-                    "ATTRIBUTE_ID": ATTR_SECTOR_PROPERTIES,
-                    "ELEMENT_ID": sid,
-                    "SHOW_TEXT": 1 if seg.show_text else 0,
-                    "SHOW_TILDA": 1 if seg.show_tilda else 0,
-                    "TEXT_HIEGHT": tb.height if tb else 0.0,
-                    "TEXT_WIDTH": tb.width if tb else 0.0,
-                    "TEXT_X": tb.x if tb else 0.0,
-                    "TEXT_Y": tb.y if tb else 0.0,
-                    "TILDA_POS": seg.tilda_pos,
-                    "TRANSPARENT": 0,
-                    "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
-                })
 
         # Visual data header for compatibility
         if vis_table is not None:
             vis_table.rows.append({
-                "ATTRIBUTE_ID": ATTR_VISUAL_DATA,
+                "ATTRIBUTE_ID": ids["F_VISUAL_DATA"],
                 "DATA": struct.pack("<ii", 2, 0),
                 "ELEMENT_ID": diag_eid,
                 "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
@@ -1104,6 +1248,41 @@ class RSFMetamodelMapper:
         archive.set_table("data/IDEF0/attribute_visual_datas.xml", mk_tbl("attribute_visual_datas", [
             ("ATTRIBUTE_ID", "BIGINT"), ("DATA", "VARBINARY"), ("ELEMENT_ID", "BIGINT"), ("VALUE_BRANCH_ID", "BIGINT"),
         ]))
+
+        # Declare the attribute/qualifier ID scheme so other applications
+        # (including the original Ramus) can resolve IDs by NAME in files we
+        # save - the original engine always looks attributes up by name.
+        attr_tbl = mk_tbl("attributes", [
+            ("ATTRIBUTE_ID", "BIGINT"), ("ATTRIBUTE_NAME", "CLOB"),
+            ("ATTRIBUTE_TYPE_PLUGIN_NAME", "CLOB"), ("ATTRIBUTE_TYPE_NAME", "CLOB"),
+            ("ATTRIBUTE_TYPE_COMPARABLE", "BOOLEAN"), ("ATTRIBUTE_SYSTEM", "BOOLEAN"),
+        ])
+        for name, (aid, plugin, type_name, comparable, system) in _CANON_ATTRS.items():
+            attr_tbl.rows.append({
+                "ATTRIBUTE_ID": aid,
+                "ATTRIBUTE_NAME": name,
+                "ATTRIBUTE_TYPE_PLUGIN_NAME": plugin,
+                "ATTRIBUTE_TYPE_NAME": type_name,
+                "ATTRIBUTE_TYPE_COMPARABLE": comparable,
+                "ATTRIBUTE_SYSTEM": system,
+            })
+        archive.set_table("data/attributes.xml", attr_tbl)
+
+        qual_tbl = mk_tbl("qualifiers", [
+            ("QUALIFIER_ID", "BIGINT"), ("QUALIFIER_NAME", "CLOB"),
+            ("QUALIFIER_SYSTEM", "BOOLEAN"), ("ATTRIBUTE_FOR_NAME", "BIGINT"),
+            ("CREATED_BRANCH_ID", "BIGINT"), ("REMOVED_BRANCH_ID", "BIGINT"),
+        ])
+        for name, (qid, attr_for_name) in _CANON_QUALS.items():
+            qual_tbl.rows.append({
+                "QUALIFIER_ID": qid,
+                "QUALIFIER_NAME": name,
+                "QUALIFIER_SYSTEM": True,
+                "ATTRIBUTE_FOR_NAME": attr_for_name,
+                "CREATED_BRANCH_ID": ACTIVE_BRANCH_ID,
+                "REMOVED_BRANCH_ID": DELETED_BRANCH_MAX,
+            })
+        archive.set_table("data/qualifiers.xml", qual_tbl)
 
         return archive
 

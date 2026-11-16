@@ -1,0 +1,542 @@
+"""IDEF0 sheet renderer — replicates the original Ramus visual language.
+
+Ported from the Java reference:
+  idef0-common/.../elements/ArrowPainter.java   (paintTop / paintBottom)
+  idef0-common/.../visual/IDEF0Object.java      (function box painting)
+  idef0-common/.../visual/MovingArea.java       (sheet metrics)
+
+Layout (all values derived from the sheet size, as in MovingArea):
+    header_h = height / 5 * 0.6      (TOP_PART_A)
+    footer_h = height / 5 * 0.4      (BOTTOM_PART_A)
+    client_h = height - header_h - footer_h
+
+Activity/arrow coordinates are **client-area relative**; painting offsets them
+by header_h, exactly like the original's separate header/client/footer panels.
+
+Visual language:
+  - white sheet, black 1px lines, Arial
+  - function boxes: white fill, black border, centred name, node code (A1...)
+    right-aligned in the bottom-right corner, small diagonal tick in the
+    top-left corner when the box is not decomposed
+  - arrows: black Manhattan polylines with filled 6x8pt arrowheads
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from datetime import date
+from typing import Any
+
+from slop_ramus.core.geometry import FRectangle, Point
+from slop_ramus.core.visual_geometry import compute_arrowhead_from_shaft
+
+
+def default_label_rect(
+    points: list,
+    est_w: float,
+    est_h: float,
+    boxes: list,
+) -> tuple[float, float, float, float]:
+    """Clean default placement for an arrow label's bounds rect.
+
+    Anchors above the midpoint of the longest segment, then tries a small set
+    of candidate positions (above/below, centered/left-aligned) and returns
+    the first that does not overlap any activity box - so fresh labels never
+    sit on top of a box. Falls back to the first candidate.
+    """
+    if len(points) < 2:
+        x, y = points[0] if points else (0.0, 0.0)
+        return (x + 4.0, y - est_h - 4.0, est_w, est_h)
+
+    best_i = 0
+    best_len = -1.0
+    for i in range(len(points) - 1):
+        seg_len = abs(points[i + 1][0] - points[i][0]) + abs(
+            points[i + 1][1] - points[i][1]
+        )
+        if seg_len > best_len:
+            best_len = seg_len
+            best_i = i
+    mx = (points[best_i][0] + points[best_i + 1][0]) / 2.0
+    my = (points[best_i][1] + points[best_i + 1][1]) / 2.0
+
+    candidates = [
+        (mx - est_w / 2.0, my - est_h - 4.0),  # centered above
+        (mx - est_w / 2.0, my + 4.0),  # centered below
+        (points[best_i][0] + 4.0, points[best_i][1] - est_h - 4.0),
+        (points[best_i][0] + 4.0, points[best_i][1] + 4.0),
+    ]
+
+    for cx, cy in candidates:
+        rect = FRectangle(cx, cy, est_w, est_h)
+        if not any(rect.intersects(b) for b in boxes):
+            return (cx, cy, est_w, est_h)
+    cx, cy = candidates[0]
+    return (cx, cy, est_w, est_h)
+
+# Original Ramus constants
+SHEET_W = 800.0
+SHEET_H = 555.0
+TOP_FRACTION = 0.6  # TOP_PART_A = height / 5 * 0.6
+BOTTOM_FRACTION = 0.4  # BOTTOM_PART_A = height / 5 * 0.4
+
+FRAME_FONT_SIZE = 10
+BOX_FONT_SIZE = 12
+BOX_FONT_FAMILY = "Arial"
+
+STATUS_NAMES = ("DRAFT", "RECOMMENDED", "PUBLICATION", "")
+
+WHITE = "#FFFFFF"
+BLACK = "#000000"
+# The original Ramus paints its diagram area (header + client + footer) in
+# this pale cream, not white (verified by pixel-sampling the running app:
+# rgb(255, 255, 235)). Function boxes are white on top of it.
+SHEET_BG = "#FFFFEB"
+
+
+@dataclass(frozen=True)
+class SheetMetrics:
+    """Geometry of the IDEF0 sheet and its title blocks."""
+
+    width: float
+    height: float
+    header_h: float
+    footer_h: float
+    client_y: float
+    client_h: float
+
+
+def sheet_metrics(width: float, height: float) -> SheetMetrics:
+    """Compute sheet geometry exactly as MovingArea does."""
+    header_h = height / 5.0 * TOP_FRACTION
+    footer_h = height / 5.0 * BOTTOM_FRACTION
+    return SheetMetrics(
+        width=width,
+        height=height,
+        header_h=header_h,
+        footer_h=footer_h,
+        client_y=header_h,
+        client_h=height - header_h - footer_h,
+    )
+
+
+def client_offset(width: float, height: float) -> float:
+    """Y offset of the client area (i.e. the header height)."""
+    return sheet_metrics(width, height).header_h
+
+
+def _num(val: Any, default: float) -> float:
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return default
+
+
+# ---------------------------------------------------------------------------
+# Frame pieces
+# ---------------------------------------------------------------------------
+
+
+def _paint_header(
+    painter: Any,
+    m: SheetMetrics,
+    *,
+    context: str,
+    top_label: str,
+    author: str,
+    project: str,
+    used_at: str,
+    created: str,
+    revised: str,
+    readers: list[tuple[str, str]],
+    status: int,
+) -> None:
+    """Draw the IDEF0 title-block header (ArrowPainter.paintTop)."""
+    from PySide6.QtCore import QPointF, QRectF, Qt
+    from PySide6.QtGui import QColor, QFont, QPen
+
+    w = m.width
+    h = m.header_h
+    font = QFont(BOX_FONT_FAMILY, FRAME_FONT_SIZE)
+    painter.setFont(font)
+    fm = painter.fontMetrics()
+
+    pen = QPen(QColor(BLACK))
+    pen.setWidth(1)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+
+    # Outer frame + the two full-height side rules
+    painter.drawRect(QRectF(0.0, 0.0, w - 1.0, h - 1.0))
+    painter.drawLine(QPointF(0.0, 0.0), QPointF(0.0, h))
+    painter.drawLine(QPointF(w - 1.0, 0.0), QPointF(w - 1.0, h))
+
+    # Right-hand CONTEXT column
+    div = max(1, int((w / h) * 0.65))
+    x = w - w / div
+    painter.drawLine(QPointF(x, 0.0), QPointF(x, h - 1.0))
+
+    text_h = fm.height()
+    painter.drawText(QPointF(x + 5.0, 5.0 + text_h), context)
+
+    # TOP label centred in the context column
+    top_w = fm.horizontalAdvance(top_label)
+    painter.drawText(
+        QPointF(x + (w - x - top_w) / 2.0, (h - text_h) / 2.0 + text_h),
+        top_label,
+    )
+
+    # Middle block: READER / DATE / STATUS rows
+    x2 = w / 2.0
+    row_h = h / 4.0
+    w2 = (x - x2 + row_h) / 2.0
+    painter.drawLine(QPointF(x2, 0.0), QPointF(x2, h - 1.0))
+    painter.drawLine(QPointF(x2 + row_h, 0.0), QPointF(x2 + row_h, h - 1.0))
+    painter.drawLine(QPointF(x2 + w2, 0.0), QPointF(x2 + w2, h - 1.0))
+
+    for i in range(4):
+        painter.drawLine(QPointF(x2, i * row_h), QPointF(x, i * row_h))
+        baseline = (i + 1) * row_h - (row_h - text_h) / 2.0
+        if i == 0:
+            painter.drawText(QPointF(x2 + w2 + 2.0, baseline), "READER")
+            date_w = fm.horizontalAdvance("DATE")
+            painter.drawText(QPointF(x - 2.0 - date_w, baseline), "DATE")
+        elif i - 1 < len(readers):
+            reader, reader_date = readers[i - 1]
+            if len(reader) > 13:
+                reader = reader[:10] + "..."
+            painter.drawText(QPointF(x2 + w2 + 2.0, baseline), reader)
+            date_w = fm.horizontalAdvance(reader_date)
+            painter.drawText(QPointF(x - 2.0 - date_w, baseline), reader_date)
+        painter.drawText(QPointF(x2 + row_h + 2.0, baseline), STATUS_NAMES[i])
+        if status == i:
+            painter.fillRect(
+                QRectF(x2, i * row_h, row_h, row_h), QColor(BLACK)
+            )
+
+    # Left block: AUTHOR / PROJECT / WORKING PAPERS / DATE-REV
+    x3 = w / 6.0
+    painter.drawLine(QPointF(x3, 0.0), QPointF(x3, h - 1.0))
+
+    painter.drawText(
+        QPointF(x3 + 2.0, row_h - (row_h - text_h) / 2.0), f"AUTHOR: {author}"
+    )
+    painter.drawText(
+        QPointF(x3 + 2.0, 2.0 * row_h - (row_h - text_h) / 2.0),
+        "PROJECT: ",
+    )
+    notes_baseline = 4.0 * row_h - (row_h - text_h) / 2.0
+    notes_label = "WORKING PAPERS"
+    painter.drawText(QPointF(x3 + 2.0, notes_baseline), notes_label)
+    num_x = x3 + 2.0 + fm.horizontalAdvance(notes_label) + 8.0
+    for i in range(1, 11):
+        painter.drawText(QPointF(num_x, notes_baseline), str(i))
+        num_x += fm.horizontalAdvance(str(i)) + 5.0
+
+    # Project name: centred between the left block and the date columns
+    date_label = "DATE: "
+    rev_label = "REV: "
+    date_w = fm.horizontalAdvance(created)
+    label_w = max(fm.horizontalAdvance(date_label), fm.horizontalAdvance(rev_label))
+    project_x = x3 + 2.0 + fm.horizontalAdvance("PROJECT: ")
+    project_w = x2 - 4.0 - label_w - date_w - project_x
+    if project_w > 10.0:
+        painter.drawText(
+            QRectF(project_x, 1.45 * row_h - (row_h - text_h) / 2.0,
+                   project_w, h - row_h),
+            int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter),
+            project,
+        )
+
+    painter.drawText(
+        QPointF(x2 - 2.0 - label_w - date_w, row_h - (row_h - text_h) / 2.0),
+        date_label,
+    )
+    painter.drawText(
+        QPointF(x2 - 2.0 - label_w - date_w,
+                2.0 * row_h - (row_h - text_h) / 2.0),
+        rev_label,
+    )
+    painter.drawText(
+        QPointF(x2 - 2.0 - date_w, row_h - (row_h - text_h) / 2.0), created
+    )
+    painter.drawText(
+        QPointF(x2 - 2.0 - date_w, 2.0 * row_h - (row_h - text_h) / 2.0),
+        revised,
+    )
+
+    # USED AT label + text in the far-left column
+    painter.drawText(QPointF(5.0, 5.0 + text_h), "USED AT:")
+    if used_at:
+        painter.drawText(
+            QRectF(5.0, text_h + 3.0, x3 - 11.0, h - text_h - 8.0),
+            int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter),
+            used_at,
+        )
+
+
+def _paint_footer(
+    painter: Any,
+    m: SheetMetrics,
+    *,
+    node_index: str,
+    title: str,
+    number: str,
+) -> None:
+    """Draw the IDEF0 footer (ArrowPainter.paintBottom)."""
+    from PySide6.QtCore import QPointF, QRectF, Qt
+    from PySide6.QtGui import QColor, QFont, QPen
+
+    w = m.width
+    h = m.footer_h
+    y0 = m.height - h
+    font = QFont(BOX_FONT_FAMILY, FRAME_FONT_SIZE)
+    painter.setFont(font)
+    fm = painter.fontMetrics()
+
+    pen = QPen(QColor(BLACK))
+    pen.setWidth(1)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+
+    painter.drawRect(QRectF(0.0, y0, w - 1.0, h - 1.0))
+    painter.drawLine(QPointF(0.0, y0), QPointF(0.0, y0 + h - 1.0))
+    painter.drawLine(QPointF(w - 1.0, y0), QPointF(w - 1.0, y0 + h - 1.0))
+
+    x = w / 5.0
+    painter.drawLine(QPointF(x, y0), QPointF(x, y0 + h - 1.0))
+    painter.drawLine(QPointF(w / 5.0 * 4.0, y0), QPointF(w / 5.0 * 4.0, y0 + h - 1.0))
+
+    text_h = fm.height()
+    baseline = y0 + 5.0 + 4.0 + text_h
+
+    painter.drawText(QPointF(5.0, baseline), "NODE:")
+    node_w = fm.horizontalAdvance("NODE:")
+    painter.drawText(QPointF(5.0 + node_w + 5.0, baseline), node_index)
+
+    painter.drawText(QPointF(w / 5.0 * 4.0 + 5.0, baseline), f"NUMBER {number}")
+
+    painter.drawText(QPointF(x + 5.0, baseline), "TITLE:")
+    title_w = fm.horizontalAdvance("TITLE:")
+    painter.drawText(
+        QRectF(x + 10.0 + title_w, y0 + 2.0, x * 3.0 - 10.0 - title_w, h),
+        int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter),
+        title,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Content
+# ---------------------------------------------------------------------------
+
+
+def _paint_activity(
+    painter: Any,
+    act: dict[str, Any],
+    dy: float,
+) -> None:
+    """Draw one function box exactly like IDEF0Object.paint."""
+    from PySide6.QtCore import QPointF, QRectF, Qt
+    from PySide6.QtGui import QColor, QFont, QPen
+
+    x = _num(act.get("x"), 100.0)
+    y = _num(act.get("y"), 100.0) + dy
+    w = _num(act.get("width"), 160.0)
+    h = _num(act.get("height"), 80.0)
+    rect = QRectF(x, y, w, h)
+
+    painter.setBrush(QColor(str(act.get("background_color", WHITE))))
+    painter.setPen(QPen(QColor(BLACK), 1.0))
+    painter.drawRect(rect)
+
+    font = QFont(str(act.get("font_name", BOX_FONT_FAMILY)), BOX_FONT_SIZE)
+    style = str(act.get("font_style", "plain")).lower()
+    font.setBold("bold" in style)
+    font.setItalic("italic" in style)
+
+    # Reserve the bottom-right strip for the node code (IDEF0Object.paint
+    # draws the code there; the name must not collide with it).
+    node = str(act.get("node_number", "") or "")
+    probe = QFont(font)
+    probe.setPointSize(BOX_FONT_SIZE)
+    from PySide6.QtGui import QFontMetrics
+
+    code_h = QFontMetrics(probe).height() * 0.7 if node else 0.0
+    text_rect = QRectF(
+        x + 5.0,
+        y + 5.0,
+        w - 10.0,
+        h - 10.0 - (code_h + 4.0 if node else 0.0),
+    )
+
+    # Shrink the font until the wrapped name fits the text area (the
+    # original shrinks text instead of eliding it with an ellipsis).
+    name = str(act.get("name", ""))
+    wrap_flags = int(
+        Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap
+    )
+    size = int(act.get("font_size", BOX_FONT_SIZE))
+    while size > 6:
+        font.setPointSize(size)
+        fm = QFontMetrics(font)
+        br = fm.boundingRect(text_rect.toRect(), wrap_flags, name)
+        if br.width() <= text_rect.width() and br.height() <= text_rect.height():
+            break
+        size -= 1
+
+    painter.setFont(font)
+    painter.setPen(QPen(QColor(str(act.get("foreground_color", BLACK)))))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawText(text_rect, wrap_flags, name)
+
+    # Node code, right-aligned in the bottom-right corner
+    if node:
+        painter.setFont(QFont(str(act.get("font_name", BOX_FONT_FAMILY)), BOX_FONT_SIZE))
+        fm = painter.fontMetrics()
+        code_h = fm.height() * 0.7
+        painter.drawText(
+            QRectF(x, y + h - code_h - 3.0, w - 3.0, code_h),
+            int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+            node,
+        )
+
+    # Diagonal tick in the top-left corner when the box is not decomposed
+    if not act.get("decomposition_id"):
+        tick = 4.0
+        painter.setPen(QPen(QColor(BLACK), 1.0))
+        painter.drawLine(
+            QPointF(x + tick, y), QPointF(x, y + tick)
+        )
+
+
+def _paint_arrow(painter: Any, arr: dict[str, Any], dy: float) -> None:
+    """Draw one arrow: black Manhattan polyline + filled arrowhead."""
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QColor, QFont, QPen, QPolygonF
+
+    raw = arr.get("points") or []
+    pts: list[Point] = []
+    for p in raw:
+        try:
+            pts.append(Point(float(p[0]), float(p[1]) + dy))
+        except (TypeError, ValueError, IndexError):
+            continue
+    if len(pts) < 2:
+        return
+
+    color = QColor(str(arr.get("color", BLACK)))
+    painter.setPen(QPen(color, 1.0))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    for i in range(len(pts) - 1):
+        painter.drawLine(
+            QPointF(pts[i].x, pts[i].y), QPointF(pts[i + 1].x, pts[i + 1].y)
+        )
+
+    # The original draws arrowheads ONLY where an arrow enters a function
+    # box - never at the diagram border and never at branch/join junctions
+    # (verified against the running application).
+    end_type = str(arr.get("end_type") or "").lower()
+    if not end_type:
+        target = arr.get("target")
+        if isinstance(target, dict) and target.get("type") == "border":
+            end_type = "border"
+        else:
+            end_type = "function"
+    if len(pts) >= 2 and end_type == "function":
+        tip, v1, v2 = compute_arrowhead_from_shaft(pts)
+        poly = QPolygonF()
+        poly.append(QPointF(tip.x, tip.y))
+        poly.append(QPointF(v1.x, v1.y))
+        poly.append(QPointF(v2.x, v2.y))
+        painter.setBrush(color)
+        painter.drawPolygon(poly)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+
+    if arr.get("show_text", True) and arr.get("name"):
+        from PySide6.QtCore import QRectF
+
+        painter.setPen(QPen(color))
+        painter.setFont(QFont(BOX_FONT_FAMILY, FRAME_FONT_SIZE))
+        # The label lives inside its text bounds rect (clipped), exactly
+        # like the original's paintText - free-floating labels would overlap
+        # neighbouring labels in dense diagrams.
+        tx = _num(arr.get("text_x"), pts[0].x + 4.0)
+        ty = _num(arr.get("text_y"), pts[0].y - 16.0) + dy
+        tw = _num(arr.get("text_width"), 0.0)
+        th = _num(arr.get("text_height"), 16.0)
+        if tw > 0.0:
+            # Stored bounds: draw clipped inside them (like the original).
+            painter.drawText(
+                QRectF(tx, ty, tw, th),
+                int(
+                    Qt.AlignmentFlag.AlignLeft
+                    | Qt.AlignmentFlag.AlignTop
+                    | Qt.TextFlag.TextWordWrap
+                ),
+                str(arr["name"]),
+            )
+        else:
+            # No stored bounds: draw the full label unclipped.
+            painter.drawText(QPointF(tx, ty + 10.0), str(arr["name"]))
+
+
+# ---------------------------------------------------------------------------
+# Public entry point
+# ---------------------------------------------------------------------------
+
+
+def paint_sheet(
+    painter: Any,
+    doc: dict[str, Any],
+    width: float | None = None,
+    height: float | None = None,
+    *,
+    node_index: str | None = None,
+    number: str = "1",
+) -> SheetMetrics:
+    """Paint a complete IDEF0 sheet (background, frame, boxes, arrows)."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor
+
+    w = _num(width if width is not None else doc.get("width"), SHEET_W)
+    h = _num(height if height is not None else doc.get("height"), SHEET_H)
+    m = sheet_metrics(w, h)
+
+    # 1. Sheet background: the original's pale cream (the canvas must never
+    # show the desktop theme)
+    painter.fillRect(
+        0, 0, int(math.ceil(w)), int(math.ceil(h)), QColor(SHEET_BG)
+    )
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+
+    # 2. Content (client-area relative -> offset by the header height)
+    for act in doc.get("activities", []):
+        _paint_activity(painter, act, m.client_y)
+    for arr in doc.get("arrows", []):
+        _paint_arrow(painter, arr, m.client_y)
+
+    # 3. Title blocks
+    today = date.today().isoformat()
+    meta = doc.get("metadata") or {}
+    _paint_header(
+        painter,
+        m,
+        context="CONTEXT:",
+        top_label="TOP",
+        author=str(meta.get("author", "")),
+        project=str(doc.get("model_name", "Model")),
+        used_at=str(meta.get("used_at", "")),
+        created=str(meta.get("created_date", today))[:10],
+        revised=str(meta.get("revision_date", today))[:10],
+        readers=list(meta.get("readers", [])),
+        status=int(meta.get("status", 0)),
+    )
+    _paint_footer(
+        painter,
+        m,
+        node_index=node_index or str(doc.get("node_index", "A0")),
+        title=str(doc.get("model_name", "Model")),
+        number=number,
+    )
+    return m

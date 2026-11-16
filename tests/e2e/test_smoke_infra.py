@@ -51,7 +51,9 @@ def test_smoke_headless_env(headless_env: str) -> None:
     assert headless_env == "offscreen"
     assert os.environ.get("QT_QPA_PLATFORM") == "offscreen"
 
-    app = QGuiApplication.instance() or QGuiApplication([])
+    app = QGuiApplication.instance()
+    if not isinstance(app, QGuiApplication):
+        app = QGuiApplication([])
     assert app.platformName() == "offscreen"
 
     img = QImage(64, 64, QImage.Format.Format_ARGB32)
@@ -160,7 +162,7 @@ def test_smoke_mcp_stdio_runner_default_command(mcp_stdio_runner: Callable[..., 
     assert "-m" in runner.command and "slop_ramus.mcp.server" in runner.command
     status = runner.is_server_available()
     assert isinstance(status, bool)
-    assert status is False, "Expected False for unbuilt slop_ramus.mcp.server module"
+    assert status is True, "Expected slop_ramus.mcp.server module to be importable"
 
 
 def test_smoke_mcp_stdio_runner_concurrent_requests(mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:

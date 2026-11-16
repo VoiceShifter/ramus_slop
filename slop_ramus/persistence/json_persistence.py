@@ -597,7 +597,7 @@ def crosspoint_from_json(data: dict[str, Any]) -> Crosspoint:
 
 def activity_from_json(data: dict[str, Any]) -> ActivityBox:
     bounds = rect_from_json(data["bounds"])
-    bg = data.get("background_color") or data.get("style", {}).get("background_color", "#FFFFEB")
+    bg = data.get("background_color") or data.get("style", {}).get("background_color", "#FFFFFF")
     fg = data.get("foreground_color") or data.get("style", {}).get("foreground_color", "#000000")
 
     return ActivityBox(
