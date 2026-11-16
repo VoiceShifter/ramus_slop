@@ -341,8 +341,6 @@ def fit_box_to_text(box: ActivityBox) -> FRectangle:
         need_w = float(fm.horizontalAdvance(longest)) + 10.0
         width = max(width, need_w)
 
-    probe = QFontMetrics(QFont(BOX_FONT_FAMILY, 12))
-    code_h = probe.height() * 0.7
     text_h = float(
         fm.boundingRect(
             QRectF(0.0, 0.0, max(1.0, width - 10.0), 100000.0).toRect(),
@@ -350,7 +348,11 @@ def fit_box_to_text(box: ActivityBox) -> FRectangle:
             box.name,
         ).height()
     )
-    height = max(box.bounds.height, text_h + 10.0 + code_h + 4.0)
+    # Tight fit: the box interior is height - 10, and the renderer falls back
+    # to the full interior when the node-code strip is too tight, so no strip
+    # is reserved here. (Reserving it left ~16px of dead space under the text
+    # in every grown box.)
+    height = max(box.bounds.height, text_h + 10.0 + 1.0)
     return FRectangle(box.bounds.x, box.bounds.y, width, height)
 
 
@@ -878,7 +880,7 @@ class EditorCanvas(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._state = "idle"
         self._move: tuple[str, float, float, float, float] | None = None
-        self._resize: tuple[str, str, FRectangle] | None = None
+        self._resize: tuple[str, str, FRectangle, float, float] | None = None
         self._arrow_src: tuple[str, PortSide, Point] | None = None
         self._arrow_cur: Point = Point(0.0, 0.0)
         self._ghost_bounds: FRectangle | None = None
@@ -1633,7 +1635,8 @@ class EditorCanvas(QWidget):
                 handle = self._handle_at(p, box.bounds)
                 if handle is not None:
                     self._state = "resize"
-                    self._resize = (box.id, handle, box.bounds)
+                    min_w, min_h = self._resize_minimums(box)
+                    self._resize = (box.id, handle, box.bounds, min_w, min_h)
                     return
 
         # 3. Activity body -> select and prepare move
@@ -1725,8 +1728,10 @@ class EditorCanvas(QWidget):
                     nx, ny, box.bounds.width, box.bounds.height
                 )
         elif self._state == "resize" and self._resize is not None:
-            box_id, handle, orig = self._resize
-            self._ghost_bounds = self._resized_bounds(handle, orig, p, snap)
+            box_id, handle, orig, min_w, min_h = self._resize
+            self._ghost_bounds = self._resized_bounds(
+                handle, orig, p, snap, min_w, min_h
+            )
         elif self._state == "label_move" and self._label_move is not None:
             seg_id, orig, px, py = self._label_move
             nx = orig.x + (p.x - px)
@@ -1772,8 +1777,29 @@ class EditorCanvas(QWidget):
                 self._ghost_points = self._ghost_arrow_points(ghost_seg, idx, p)
         self.update()
 
+    def _resize_minimums(self, box: ActivityBox) -> tuple[float, float]:
+        """Smallest size a box may be dragged to.
+
+        With auto-fit on, the minimum is whatever holds the name at the box's
+        own font size - so shrinking a box can never force the text to shrink
+        again.
+        """
+        if not self._win.autoscale_blocks:
+            return MIN_BOX_W, MIN_BOX_H
+        required = fit_box_to_text(box)
+        return (
+            max(MIN_BOX_W, required.width),
+            max(MIN_BOX_H, required.height),
+        )
+
     def _resized_bounds(
-        self, handle: str, orig: FRectangle, p: Point, snap: bool
+        self,
+        handle: str,
+        orig: FRectangle,
+        p: Point,
+        snap: bool,
+        min_w: float = MIN_BOX_W,
+        min_h: float = MIN_BOX_H,
     ) -> FRectangle:
         """New bounds when dragging `handle` to point p (anchor corner fixed)."""
         anchor_key = _HANDLE_ANCHORS[handle]
@@ -1786,7 +1812,9 @@ class EditorCanvas(QWidget):
         top = min(anchor.y, py)
         right = max(anchor.x, px)
         bottom = max(anchor.y, py)
-        w, h = clamp_box_dimensions(right - left, bottom - top)
+        w, h = clamp_box_dimensions(
+            right - left, bottom - top, min_w=min_w, min_h=min_h
+        )
         # Grow away from the fixed anchor edge when clamping to minimums
         if anchor.x == left:
             right = left + w
@@ -1812,7 +1840,7 @@ class EditorCanvas(QWidget):
             if box is not None and (g.x, g.y) != (box.bounds.x, box.bounds.y):
                 self._win.push_command(MoveBoxCommand(box, g.x, g.y))
         elif state == "resize" and self._resize is not None and self._ghost_bounds:
-            box_id, _, _ = self._resize
+            box_id = self._resize[0]
             box = self._win.active_diagram().find_activity(box_id)
             g = self._ghost_bounds
             if box is not None and g != box.bounds:

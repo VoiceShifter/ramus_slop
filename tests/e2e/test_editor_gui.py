@@ -31,6 +31,7 @@ from slop_ramus.editor import (
     DiagnosticEngine,
     EditorCanvas,
     EditorWindow,
+    compute_resize_handles,
     diagram_to_doc,
     doc_to_diagram,
     fit_box_to_text,
@@ -1403,17 +1404,17 @@ def test_autoscale_grows_box_to_fit_text(qapp, tmp_e2e_dir, monkeypatch) -> None
     assert grown.height > original.height
     assert grown.x == original.x and grown.y == original.y  # grows in place
 
-    # The name now fits at the requested size (renderer will not shrink it).
+    # The name now fits at the requested size (renderer will not shrink it),
+    # and the box is tight: the interior holds the text with ~1px slack.
     fm = QFontMetrics(QFont(box.font_name, int(box.font_size)))
     flags = int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap)
-    probe = QFontMetrics(QFont("Arial", 12))
-    code_h = probe.height() * 0.7
     needed = fm.boundingRect(
         QRectF(0.0, 0.0, grown.width - 10.0, 100000.0).toRect(),
         flags,
         box.name,
     ).height()
-    assert needed + 10.0 + code_h + 4.0 <= grown.height + 0.5
+    assert needed + 10.0 <= grown.height + 0.5
+    assert grown.height - 10.0 - needed <= 1.5  # no dead space
 
     win.undo()
     assert box.bounds == original
@@ -1440,5 +1441,70 @@ def test_fit_box_to_text_only_grows(qapp) -> None:
         name="Short",
         bounds=FRectangle(10.0, 20.0, 400.0, 300.0),
     )
+    assert fit_box_to_text(box) == box.bounds
+
+
+def test_fit_box_to_text_is_tight(qapp) -> None:
+    """The grown box holds the text with no dead space.
+
+    Regression: the fitter reserved the node-code strip (+~16px) on top of
+    the text height, so every grown box was ~16px taller than needed.
+    """
+    box = ActivityBox(
+        id="a1",
+        node_number="5",
+        name="Принимать результаты и закрывать проект",
+        bounds=FRectangle(10.0, 20.0, 110.0, 55.0),
+        font_size=12,
+    )
+    fitted = fit_box_to_text(box)
+    fm = QFontMetrics(QFont(box.font_name, int(box.font_size)))
+    flags = int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap)
+    text_h = fm.boundingRect(
+        QRectF(0.0, 0.0, fitted.width - 10.0, 100000.0).toRect(),
+        flags,
+        box.name,
+    ).height()
+    # Interior (height - 10) must hold the text with at most ~1px slack.
+    assert fitted.height - 10.0 - text_h <= 1.5, (
+        f"box is {fitted.height - 10.0 - text_h:.1f}px taller than the text"
+    )
+
+
+def test_autoscale_resize_clamps_to_text_minimum(
+    qapp, tmp_e2e_dir, monkeypatch
+) -> None:
+    """With auto-fit on, shrinking a box cannot force the font down: the
+    resize clamps at the size the name needs at its own font size."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    canvas = win.canvas
+    diag = win.active_diagram()
+    box = diag.activities[0]
+    box.name = "Очень длинное название деятельности с множеством слов"
+    box.font_size = 12
+    win.set_autoscale_blocks(True)  # grows the box to fit
+    required = fit_box_to_text(box)
+    assert box.bounds.height >= required.height - 0.5
+
+    win.select(box.id)
+    se = compute_resize_handles(box.bounds)["SE"]
+    # Drag the SE handle far inside, trying to shrink well below the minimum.
+    _mouse(canvas, QEvent.Type.MouseButtonPress, se.x, se.y)
+    _mouse(
+        canvas,
+        QEvent.Type.MouseMove,
+        box.bounds.x + 20.0,
+        box.bounds.y + 20.0,
+    )
+    _mouse(
+        canvas,
+        QEvent.Type.MouseButtonRelease,
+        box.bounds.x + 20.0,
+        box.bounds.y + 20.0,
+    )
+
+    assert box.bounds.width >= required.width - 0.5
+    assert box.bounds.height >= required.height - 0.5
+    # The name still fits at the set font size, so nothing shrinks it.
     assert fit_box_to_text(box) == box.bounds
 
