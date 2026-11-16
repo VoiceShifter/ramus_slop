@@ -36,9 +36,11 @@ from slop_ramus.editor import (
     doc_to_diagram,
     fit_box_to_text,
     snap_to_grid,
+    text_height_at,
+    text_min_width,
 )
 from slop_ramus.persistence import load_json, load_rsf
-from slop_ramus.render import effective_label_bounds
+from slop_ramus.render import BOX_TEXT_MARGIN, effective_label_bounds
 
 # conftest.py already inserts the project root into sys.path.
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -1395,6 +1397,8 @@ def test_autoscale_grows_box_to_fit_text(qapp, tmp_e2e_dir, monkeypatch) -> None
     box = diag.activities[0]
     box.name = "Очень длинное название деятельности с множеством слов"
     box.font_size = 12
+    # A real-model-sized box (110x55): the name does not fit at 12pt there.
+    box.bounds = FRectangle(100.0, 100.0, 110.0, 55.0)
     original = box.bounds
     assert fit_box_to_text(box) != original  # premise: it does not fit
 
@@ -1409,12 +1413,16 @@ def test_autoscale_grows_box_to_fit_text(qapp, tmp_e2e_dir, monkeypatch) -> None
     fm = QFontMetrics(QFont(box.font_name, int(box.font_size)))
     flags = int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap)
     needed = fm.boundingRect(
-        QRectF(0.0, 0.0, grown.width - 10.0, 100000.0).toRect(),
+        QRectF(
+            0.0, 0.0, grown.width - 2 * BOX_TEXT_MARGIN, 100000.0
+        ).toRect(),
         flags,
         box.name,
     ).height()
-    assert needed + 10.0 <= grown.height + 0.5
-    assert grown.height - 10.0 - needed <= 1.5  # no dead space
+    assert needed + 2 * BOX_TEXT_MARGIN <= grown.height + 0.5
+    assert (
+        grown.height - 2 * BOX_TEXT_MARGIN - needed <= 1.5
+    )  # no dead space
 
     win.undo()
     assert box.bounds == original
@@ -1461,12 +1469,14 @@ def test_fit_box_to_text_is_tight(qapp) -> None:
     fm = QFontMetrics(QFont(box.font_name, int(box.font_size)))
     flags = int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap)
     text_h = fm.boundingRect(
-        QRectF(0.0, 0.0, fitted.width - 10.0, 100000.0).toRect(),
+        QRectF(
+            0.0, 0.0, fitted.width - 2 * BOX_TEXT_MARGIN, 100000.0
+        ).toRect(),
         flags,
         box.name,
     ).height()
-    # Interior (height - 10) must hold the text with at most ~1px slack.
-    assert fitted.height - 10.0 - text_h <= 1.5, (
+    # The interior must hold the text with at most ~1px slack.
+    assert fitted.height - 2 * BOX_TEXT_MARGIN - text_h <= 1.5, (
         f"box is {fitted.height - 10.0 - text_h:.1f}px taller than the text"
     )
 
@@ -1503,8 +1513,118 @@ def test_autoscale_resize_clamps_to_text_minimum(
         box.bounds.y + 20.0,
     )
 
-    assert box.bounds.width >= required.width - 0.5
-    assert box.bounds.height >= required.height - 0.5
-    # The name still fits at the set font size, so nothing shrinks it.
+    # However the clamp landed, the text still fits at the set font size
+    # (the renderer will not shrink it) and the fit is exact - no waste.
+    assert box.bounds.width >= text_min_width(box) - 0.5
+    assert box.bounds.height >= text_height_at(box, box.bounds.width) - 0.5
     assert fit_box_to_text(box) == box.bounds
+
+
+def test_move_box_carries_arrows(qapp, tmp_e2e_dir, monkeypatch) -> None:
+    """Moving a box carries its connected arrows along: the attached
+    endpoint rides onto the new face; undo restores both."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    win._snap = False  # exact positions for the assertions
+    canvas = win.canvas
+    diag = win.active_diagram()
+    box = diag.activities[0]
+    seg = diag.segments[0]  # Flow: start on First's RIGHT face at (260, 140)
+    assert seg.points[0].to_list() == [260.0, 140.0]
+    assert seg.points[-1].to_list() == [400.0, 300.0]
+
+    # Drag the First box 60px right
+    _mouse(canvas, QEvent.Type.MouseButtonPress, 180.0, 140.0)
+    _mouse(canvas, QEvent.Type.MouseMove, 240.0, 140.0)
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, 240.0, 140.0)
+
+    assert box.bounds.x == 160.0 and box.bounds.y == 100.0
+    # The start endpoint rode along onto the new right face (x=320)
+    assert seg.points[0].x == pytest.approx(320.0)
+    assert seg.points[0].y == pytest.approx(140.0)
+    assert seg.is_manhattan()
+    # The end endpoint (on the unmoved Second box) is untouched
+    assert seg.points[-1].to_list() == [400.0, 300.0]
+
+    win.undo()
+    assert box.bounds.x == 100.0 and box.bounds.y == 100.0
+    assert seg.points[0].to_list() == [260.0, 140.0]
+
+
+def test_resize_box_carries_arrows(qapp, tmp_e2e_dir, monkeypatch) -> None:
+    """Resizing a box carries its connected arrows along; undo restores
+    both the bounds and the arrow geometry."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    win._snap = False  # exact positions for the assertions
+    canvas = win.canvas
+    diag = win.active_diagram()
+    box = diag.activities[0]
+    seg = diag.segments[0]
+
+    # Select First, then drag its SE handle out to (300, 220)
+    _mouse(canvas, QEvent.Type.MouseButtonPress, 180.0, 140.0)
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, 180.0, 140.0)
+    _mouse(canvas, QEvent.Type.MouseButtonPress, 260.0, 180.0)
+    _mouse(canvas, QEvent.Type.MouseMove, 300.0, 220.0)
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, 300.0, 220.0)
+
+    assert box.bounds == FRectangle(100.0, 100.0, 200.0, 120.0)
+    # The start endpoint rode along onto the new right face (x=300)
+    assert seg.points[0].x == pytest.approx(300.0)
+    assert seg.points[0].y == pytest.approx(140.0)
+    assert seg.is_manhattan()
+
+    win.undo()
+    assert box.bounds == FRectangle(100.0, 100.0, 160.0, 80.0)
+    assert seg.points[0].to_list() == [260.0, 140.0]
+
+
+def test_autoscale_carries_arrows(qapp, tmp_e2e_dir, monkeypatch) -> None:
+    """Auto-fit growth carries connected arrows along; undo restores both."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    diag = win.active_diagram()
+    box = diag.activities[0]
+    seg = diag.segments[0]
+    box.name = "Дефибрилляционными процессами"
+    box.font_size = 24  # wide enough that the box must grow in width
+    old_start = seg.points[0].to_list()
+
+    win.set_autoscale_blocks(True)
+    assert box.bounds.right > 260.0  # the box grew in width
+    # The start endpoint rode along onto the new right face
+    assert seg.points[0].x == pytest.approx(box.bounds.right)
+    assert seg.is_manhattan()
+
+    win.undo()
+    assert seg.points[0].to_list() == old_start
+
+
+def test_resize_can_shrink_back_after_growing(qapp, tmp_e2e_dir, monkeypatch) -> None:
+    """Regression: after growing a box by dragging, it can be shrunk back.
+
+    The resize minimum used the grow-only fitter, whose floor is the CURRENT
+    size - so once grown, the box could never shrink again.
+    """
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    win._snap = False  # exact positions for the assertions
+    canvas = win.canvas
+    diag = win.active_diagram()
+    box = diag.activities[0]
+    win.set_autoscale_blocks(True)  # short names: nothing grows yet
+
+    # Select First, then grow it by dragging SE out to (380, 280)
+    _mouse(canvas, QEvent.Type.MouseButtonPress, 180.0, 140.0)
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, 180.0, 140.0)
+    _mouse(canvas, QEvent.Type.MouseButtonPress, 260.0, 180.0)
+    _mouse(canvas, QEvent.Type.MouseMove, 380.0, 280.0)
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, 380.0, 280.0)
+    assert box.bounds == FRectangle(100.0, 100.0, 280.0, 180.0)
+
+    # Now drag SE back inside: the box must shrink (not stay clamped at 280)
+    _mouse(canvas, QEvent.Type.MouseButtonPress, 380.0, 280.0)
+    _mouse(canvas, QEvent.Type.MouseMove, 130.0, 130.0)
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, 130.0, 130.0)
+
+    req_w, req_h = (60.0, 40.0)  # max(MIN_BOX, text_required("First"))
+    assert box.bounds.width == pytest.approx(req_w)
+    assert box.bounds.height == pytest.approx(req_h)
 

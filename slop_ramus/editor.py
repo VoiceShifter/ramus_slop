@@ -97,6 +97,7 @@ from slop_ramus.persistence import load_json, load_rsf, save_json, save_rsf
 from slop_ramus.render import (
     ARROW_FONT_SIZE,
     BOX_FONT_FAMILY,
+    BOX_TEXT_MARGIN,
     SHEET_BG,
     client_offset,
     effective_label_bounds,
@@ -319,41 +320,96 @@ def snap_to_grid(value: float, grid: float = GRID) -> float:
     return round(value / grid) * grid
 
 
-def fit_box_to_text(box: ActivityBox) -> FRectangle:
-    """Bounds grown so the box name fits at the box's own font size.
-
-    Only ever grows (never shrinks) and keeps the top-left corner, so the
-    layout the user arranged is preserved. The text area matches the one
-    the renderer prefers (interior minus the node-code strip), so the
-    renderer does not have to shrink the font afterwards.
-    """
+def _box_text_font(box: ActivityBox) -> QFont:
+    """The font the box's name is set in."""
     font = QFont(str(box.font_name), int(box.font_size))
     style = str(box.font_style).lower()
     font.setBold("bold" in style)
     font.setItalic("italic" in style)
-    fm = QFontMetrics(font)
-    wrap_flags = int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap)
+    return font
 
-    # Widen first so the longest word can sit on one line.
-    width = box.bounds.width
+
+def text_min_width(box: ActivityBox) -> float:
+    """Narrowest width that can hold the name: the longest word + margins."""
+    fm = QFontMetrics(_box_text_font(box))
     longest = max(box.name.split(), key=len, default="")
-    if longest:
-        need_w = float(fm.horizontalAdvance(longest)) + 10.0
-        width = max(width, need_w)
+    if not longest:
+        return 2.0 * BOX_TEXT_MARGIN
+    return float(fm.horizontalAdvance(longest)) + 2.0 * BOX_TEXT_MARGIN
 
-    text_h = float(
-        fm.boundingRect(
-            QRectF(0.0, 0.0, max(1.0, width - 10.0), 100000.0).toRect(),
-            wrap_flags,
-            box.name,
-        ).height()
-    )
-    # Tight fit: the box interior is height - 10, and the renderer falls back
-    # to the full interior when the node-code strip is too tight, so no strip
-    # is reserved here. (Reserving it left ~16px of dead space under the text
-    # in every grown box.)
-    height = max(box.bounds.height, text_h + 10.0 + 1.0)
+
+def text_height_at(box: ActivityBox, width: float) -> float:
+    """Height the box needs for its name wrapped at the given width.
+
+    Measured at that exact width: computing it at the longest-word width
+    while the box stayed wider wrapped the text into more lines and left
+    dead space under it in every grown box.
+    """
+    fm = QFontMetrics(_box_text_font(box))
+    wrap_flags = int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap)
+    text_h = fm.boundingRect(
+        QRectF(
+            0.0,
+            0.0,
+            max(1.0, width - 2.0 * BOX_TEXT_MARGIN),
+            100000.0,
+        ).toRect(),
+        wrap_flags,
+        box.name,
+    ).height()
+    # The interior is height - 2*margin; the renderer falls back to the full
+    # interior when the node-code strip is too tight, so no strip is added.
+    return float(text_h) + 2.0 * BOX_TEXT_MARGIN + 1.0
+
+
+def fit_box_to_text(box: ActivityBox) -> FRectangle:
+    """Bounds grown so the box name fits at the box's own font size.
+
+    Only ever grows (never shrinks) and keeps the top-left corner, so the
+    layout the user arranged is preserved. The height is measured at the
+    final width, so a wide box grows only as tall as the text needs there.
+    """
+    width = max(box.bounds.width, text_min_width(box))
+    height = max(box.bounds.height, text_height_at(box, width))
     return FRectangle(box.bounds.x, box.bounds.y, width, height)
+
+
+def reattach_points_for_bounds(
+    seg: ArrowSegment, activity_id: str, bounds: FRectangle
+) -> list[Point]:
+    """A copy of seg.points with the activity-attached endpoints moved onto
+    the given bounds.
+
+    The pin keeps its position along the face (clamped to the face extent)
+    and the adjacent leg stretches so the polyline stays Manhattan. Moving
+    or resizing a box must carry its connected arrows along - leaving the
+    endpoints behind detached the arrows from the box.
+    """
+    pts = [Point(p.x, p.y) for p in seg.points]
+    if not pts:
+        return pts
+    for port, idx, nbr in (
+        (seg.start_port, 0, 1 if len(pts) > 1 else None),
+        (seg.end_port, len(pts) - 1, len(pts) - 2 if len(pts) > 1 else None),
+    ):
+        if port.connection_type != ConnectionType.FUNCTION:
+            continue
+        if port.activity_id != activity_id:
+            continue
+        old = pts[idx]
+        if port.side in (PortSide.LEFT, PortSide.RIGHT):
+            x = bounds.left if port.side == PortSide.LEFT else bounds.right
+            y = min(max(old.y, bounds.top), bounds.bottom)
+            pts[idx] = Point(x, y)
+            if nbr is not None:
+                pts[nbr] = Point(pts[nbr].x, y)
+        else:
+            y = bounds.top if port.side == PortSide.TOP else bounds.bottom
+            x = min(max(old.x, bounds.left), bounds.right)
+            pts[idx] = Point(x, y)
+            if nbr is not None:
+                pts[nbr] = Point(x, pts[nbr].y)
+    return pts
 
 
 def clamp_box_dimensions(
@@ -437,31 +493,60 @@ class AddBoxCommand(GUICommand):
 
 
 class MoveBoxCommand(GUICommand):
-    def __init__(self, box: ActivityBox, new_x: float, new_y: float) -> None:
+    """Move a box; connected arrows ride along (their endpoints re-attach to
+    the new faces and the adjacent legs stretch), and undo restores both."""
+
+    def __init__(
+        self, diag: Diagram, box: ActivityBox, new_x: float, new_y: float
+    ) -> None:
         self.box = box
         self.old = (box.bounds.x, box.bounds.y)
         self.new = (new_x, new_y)
+        self.segments = diag.activity_segments(box.id)
+        self.old_points = {
+            s.id: [Point(p.x, p.y) for p in s.points] for s in self.segments
+        }
 
     def execute(self) -> None:
         b = self.box.bounds
         self.box.bounds = FRectangle(self.new[0], self.new[1], b.width, b.height)
+        for seg in self.segments:
+            seg.points = reattach_points_for_bounds(
+                seg, self.box.id, self.box.bounds
+            )
 
     def undo(self) -> None:
         b = self.box.bounds
         self.box.bounds = FRectangle(self.old[0], self.old[1], b.width, b.height)
+        for seg in self.segments:
+            old = self.old_points.get(seg.id)
+            if old is not None:
+                seg.points = [Point(p.x, p.y) for p in old]
 
 
 class ResizeBoxCommand(GUICommand):
-    def __init__(self, box: ActivityBox, new_bounds: FRectangle) -> None:
+    """Resize a box; connected arrows ride along, and undo restores both."""
+
+    def __init__(self, diag: Diagram, box: ActivityBox, new_bounds: FRectangle) -> None:
         self.box = box
         self.old = box.bounds
         self.new = new_bounds
+        self.segments = diag.activity_segments(box.id)
+        self.old_points = {
+            s.id: [Point(p.x, p.y) for p in s.points] for s in self.segments
+        }
 
     def execute(self) -> None:
         self.box.bounds = self.new
+        for seg in self.segments:
+            seg.points = reattach_points_for_bounds(seg, self.box.id, self.new)
 
     def undo(self) -> None:
         self.box.bounds = self.old
+        for seg in self.segments:
+            old = self.old_points.get(seg.id)
+            if old is not None:
+                seg.points = [Point(p.x, p.y) for p in old]
 
 
 class DeleteActivityCommand(GUICommand):
@@ -683,20 +768,36 @@ class ArrowPropertiesCommand(GUICommand):
 
 
 class AutoscaleBlocksCommand(GUICommand):
-    """Grow a set of activity boxes so their names fit at their font size."""
+    """Grow a set of activity boxes so their names fit at their font size;
+    connected arrows ride along, and undo restores both."""
 
-    def __init__(self, boxes: list[ActivityBox]) -> None:
+    def __init__(self, diag: Diagram, boxes: list[ActivityBox]) -> None:
+        self.diag = diag
         self.boxes = list(boxes)
         self.old = [b.bounds for b in self.boxes]
         self.new = [fit_box_to_text(b) for b in self.boxes]
+        self.segment_snapshots: list[tuple[ArrowSegment, list[Point]]] = []
+        seen: set[str] = set()
+        for b in self.boxes:
+            for seg in diag.activity_segments(b.id):
+                if seg.id not in seen:
+                    seen.add(seg.id)
+                    self.segment_snapshots.append(
+                        (seg, [Point(p.x, p.y) for p in seg.points])
+                    )
 
     def execute(self) -> None:
         for box, bounds in zip(self.boxes, self.new, strict=True):
             box.bounds = bounds
+        for box, bounds in zip(self.boxes, self.new, strict=True):
+            for seg in self.diag.activity_segments(box.id):
+                seg.points = reattach_points_for_bounds(seg, box.id, bounds)
 
     def undo(self) -> None:
         for box, bounds in zip(self.boxes, self.old, strict=True):
             box.bounds = bounds
+        for seg, old in self.segment_snapshots:
+            seg.points = [Point(p.x, p.y) for p in old]
 
 
 class DecomposeCommand(GUICommand):
@@ -894,6 +995,7 @@ class EditorCanvas(QWidget):
         self._shaft_move: tuple[str, int, Point] | None = None
         self._endpoint: tuple[str, str] | None = None
         self._ghost_points: list[Point] | None = None
+        self._ghost_segments: list[list[Point]] | None = None
         self._border_src: PortSide | None = None
         self._hover_strip: PortSide | None = None
 
@@ -1456,6 +1558,19 @@ class EditorCanvas(QWidget):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(QRectF(g.x, g.y + dy, g.width, g.height))
 
+        # Connected arrows ride along with the box ghost
+        if self._ghost_segments is not None:
+            painter.setPen(
+                QPen(QColor(HIGHLIGHT_COLOR), 2.0 / scale, Qt.PenStyle.DashLine)
+            )
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            for gpts in self._ghost_segments:
+                for i in range(len(gpts) - 1):
+                    painter.drawLine(
+                        QPointF(gpts[i].x, gpts[i].y + dy),
+                        QPointF(gpts[i + 1].x, gpts[i + 1].y + dy),
+                    )
+
         # Hovered border strip highlight (arrow spawn zones)
         if self._state == "idle" and self._hover_strip is not None:
             # Strips live in the CLIENT area only (below the header, above
@@ -1547,6 +1662,7 @@ class EditorCanvas(QWidget):
         self._shaft_drag = None
         self._shaft_move = None
         self._endpoint = None
+        self._ghost_segments = None
         self.update()
 
     def _mode_arrow_click(self, p: Point) -> None:
@@ -1724,14 +1840,40 @@ class EditorCanvas(QWidget):
                 nx, ny = snap_to_grid(nx), snap_to_grid(ny)
             box = self._win.active_diagram().find_activity(box_id)
             if box is not None:
-                self._ghost_bounds = FRectangle(
-                    nx, ny, box.bounds.width, box.bounds.height
-                )
+                ghost = FRectangle(nx, ny, box.bounds.width, box.bounds.height)
+                self._ghost_bounds = ghost
+                diag = self._win.active_diagram()
+                self._ghost_segments = [
+                    reattach_points_for_bounds(seg, box.id, ghost)
+                    for seg in diag.activity_segments(box.id)
+                ]
         elif self._state == "resize" and self._resize is not None:
             box_id, handle, orig, min_w, min_h = self._resize
-            self._ghost_bounds = self._resized_bounds(
-                handle, orig, p, snap, min_w, min_h
-            )
+            ghost = self._resized_bounds(handle, orig, p, snap, min_w, min_h)
+            box = self._win.active_diagram().find_activity(box_id)
+            if box is not None and self._win.autoscale_blocks:
+                # The height floor depends on the width being dragged to:
+                # the text wraps differently at different widths.
+                needed_h = text_height_at(box, ghost.width)
+                if ghost.height < needed_h:
+                    if handle in ("N", "NW", "NE"):
+                        ghost = FRectangle(
+                            ghost.x,
+                            ghost.bottom - needed_h,
+                            ghost.width,
+                            needed_h,
+                        )
+                    else:
+                        ghost = FRectangle(
+                            ghost.x, ghost.y, ghost.width, needed_h
+                        )
+            self._ghost_bounds = ghost
+            if box is not None:
+                diag = self._win.active_diagram()
+                self._ghost_segments = [
+                    reattach_points_for_bounds(seg, box.id, ghost)
+                    for seg in diag.activity_segments(box.id)
+                ]
         elif self._state == "label_move" and self._label_move is not None:
             seg_id, orig, px, py = self._label_move
             nx = orig.x + (p.x - px)
@@ -1786,11 +1928,10 @@ class EditorCanvas(QWidget):
         """
         if not self._win.autoscale_blocks:
             return MIN_BOX_W, MIN_BOX_H
-        required = fit_box_to_text(box)
-        return (
-            max(MIN_BOX_W, required.width),
-            max(MIN_BOX_H, required.height),
-        )
+        # The width floor is the longest word; the height floor depends on
+        # the width being dragged to and is applied dynamically in the
+        # resize branch of mouseMoveEvent.
+        return max(MIN_BOX_W, text_min_width(box)), MIN_BOX_H
 
     def _resized_bounds(
         self,
@@ -1835,16 +1976,18 @@ class EditorCanvas(QWidget):
 
         if state == "move" and self._move is not None and self._ghost_bounds:
             box_id, _, _, _, _ = self._move
-            box = self._win.active_diagram().find_activity(box_id)
+            diag = self._win.active_diagram()
+            box = diag.find_activity(box_id)
             g = self._ghost_bounds
             if box is not None and (g.x, g.y) != (box.bounds.x, box.bounds.y):
-                self._win.push_command(MoveBoxCommand(box, g.x, g.y))
+                self._win.push_command(MoveBoxCommand(diag, box, g.x, g.y))
         elif state == "resize" and self._resize is not None and self._ghost_bounds:
             box_id = self._resize[0]
-            box = self._win.active_diagram().find_activity(box_id)
+            diag = self._win.active_diagram()
+            box = diag.find_activity(box_id)
             g = self._ghost_bounds
             if box is not None and g != box.bounds:
-                self._win.push_command(ResizeBoxCommand(box, g))
+                self._win.push_command(ResizeBoxCommand(diag, box, g))
         elif state == "arrow" and self._arrow_src is not None:
             self._finish_arrow(p)
         elif state == "label_move" and self._label_move is not None and self._ghost_label is not None:
@@ -1899,6 +2042,7 @@ class EditorCanvas(QWidget):
         self._shaft_move = None
         self._endpoint = None
         self._ghost_points = None
+        self._ghost_segments = None
         self._border_src = None
         self.update()
 
@@ -2837,7 +2981,7 @@ class EditorWindow(QMainWindow):
             box for box in diag.activities if fit_box_to_text(box) != box.bounds
         ]
         if boxes:
-            self.push_command(AutoscaleBlocksCommand(boxes))
+            self.push_command(AutoscaleBlocksCommand(diag, boxes))
 
     def add_box_staircase(self) -> None:
         """Add a box at the next dominance-diagonal slot (IDEF0 staircase,

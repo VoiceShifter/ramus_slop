@@ -84,6 +84,8 @@ BOTTOM_FRACTION = 0.4  # BOTTOM_PART_A = height / 5 * 0.4
 FRAME_FONT_SIZE = 10
 BOX_FONT_SIZE = 12
 BOX_FONT_FAMILY = "Arial"
+# Interior margin between a box border and its text, per side.
+BOX_TEXT_MARGIN = 3.0
 # Legacy Ramus DEFAULT_ARROW_FONT is Dialog 8pt (PaintSector.java).
 ARROW_FONT_SIZE = 8
 
@@ -194,6 +196,7 @@ def fit_font_to_rects(
     Returns ``(font, rect, fits)``; when nothing fits, the minimum size and the
     last rect are returned with ``fits=False``.
     """
+    from PySide6.QtCore import QRect
     from PySide6.QtGui import QFont, QFontMetrics
 
     last_font = QFont(base_font)
@@ -205,7 +208,13 @@ def fit_font_to_rects(
         font.setPointSize(size)
         fm = QFontMetrics(font)
         for rect in rects:
-            br = fm.boundingRect(rect.toRect(), flags, text)
+            # Measure against a very TALL rect at the rect's width:
+            # boundingRect against a bounded rect caps and jitters the
+            # reported height at the rect's own height, which made the
+            # fit check unreliable (a size could "fit" a rect it overflows).
+            br = fm.boundingRect(
+                QRect(0, 0, max(1, int(rect.width())), 100000), flags, text
+            )
             if br.width() <= rect.width() and br.height() <= rect.height():
                 return font, rect, True
             last_font, last_rect = font, rect
@@ -508,14 +517,19 @@ def _paint_activity(
 
     code_h = QFontMetrics(probe).height() * 0.7 if node else 0.0
     text_rect = QRectF(
-        x + 5.0,
-        y + 5.0,
-        w - 10.0,
-        h - 10.0 - (code_h + 4.0 if node else 0.0),
+        x + BOX_TEXT_MARGIN,
+        y + BOX_TEXT_MARGIN,
+        w - 2.0 * BOX_TEXT_MARGIN,
+        h - 2.0 * BOX_TEXT_MARGIN - (code_h + 4.0 if node else 0.0),
     )
     # Short boxes cannot spare the node-code strip: the name may then use the
     # whole interior instead of being squeezed into a sliver of it.
-    full_rect = QRectF(x + 5.0, y + 5.0, w - 10.0, h - 10.0)
+    full_rect = QRectF(
+        x + BOX_TEXT_MARGIN,
+        y + BOX_TEXT_MARGIN,
+        w - 2.0 * BOX_TEXT_MARGIN,
+        h - 2.0 * BOX_TEXT_MARGIN,
+    )
 
     # Shrink the font until the wrapped name fits the text area, so a box is
     # never left showing a slice of its name. The original instead wrapped at
