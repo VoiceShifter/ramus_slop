@@ -1,0 +1,246 @@
+# slop_ramus — Implementation Status
+
+Comprehensive inventory of what's implemented, what's missing for feature
+parity with the original Ramus (Java), and test coverage.
+
+Last updated: after commit `95bfd5a`.
+
+---
+
+## 1. What IS implemented
+
+### Core domain model (`slop_ramus/core/`)
+
+| Feature | Status | Notes |
+|---------|--------|-------|
+| ActivityBox (id, name, bounds, node_number, status, colors, font) | ✅ | Full dataclass with dict round-trip |
+| ArrowSegment (id, stream, points, ports, text_bounds, tilda, stroke, color, font) | ✅ | Per-arrow font (name/size/style) |
+| Port (side, connection_type, activity_id, crosspoint_id, tunnel_type) | ✅ | BORDER / FUNCTION / SPOT |
+| Crosspoint (fork/join, is_dlevel, in/out segment lists) | ✅ | Data model only; no GUI creation |
+| Stream (global dictionary of arrow labels) | ✅ | |
+| Diagram (hierarchical, child_diagrams, find/search) | ✅ | Full recursion |
+| ICOM balance validator (FIPS 183 / GOST R 50.1.028) | ✅ | Multi-set (stream_name, side) conservation |
+| Decomposition with 30px boundary stubs | ✅ | Proportional port projection, node-index derivation |
+| Manhattan router (PointBuilder port) | ✅ | All 4 port-pair cases, feedback loops, obstacles |
+| Visual geometry (ArrowPainter port) | ✅ | 21 line styles, tildas, tunnels, arrowheads, corner arcs |
+
+### Persistence (`slop_ramus/persistence/`)
+
+| Feature | Status | Notes |
+|---------|--------|-------|
+| RSF load (V2+ tabular schema) | ✅ | Full model hierarchy, streams, fonts, colors |
+| RSF load (V1 binary visual data fallback) | ✅ | Legacy blob parser |
+| RSF save (merge into loaded archive) | ✅ | Untouched files byte-identical; only managed tables rewritten |
+| RSF save (blank archive for new files) | ✅ | Carries infrastructure tables (qualifiers_attributes etc.) |
+| VISUAL_ATTRIBUTES blob codec | ✅ | Stroke + font + color, DataSaver layout, both encode and decode |
+| ByteA codec (XOR 0x80 hex) | ✅ | |
+| TableToXML / XMLToTable | ✅ | Zero-whitespace data section (original SAX parser compatible) |
+| Java Properties codec | ✅ | For application_metadata.xml / sequences.xml |
+| .idef0.json (native, JSON Schema 2020-12) | ✅ | Full hierarchy, deterministic key ordering, validation |
+| Doc format (MCP document JSON) | ✅ | Flat single-level, arrow endpoint descriptors |
+| Per-activity font round-trip (RSF/JSON/doc) | ✅ | Dialog/9 or /10 loaded from real files |
+| Per-arrow font round-trip (RSF/JSON/doc) | ✅ | Via VISUAL_ATTRIBUTES blob |
+| SHOW_TEXT=0 (hidden labels on merged-arrow branches) | ✅ | Fixed — `or 1` fallback bug |
+| Compatible with original Ramus engine | ✅ | Verified: both as_is.rsf and our round-trip open via MemoryDatabase + FileIEngineImpl |
+
+### Rendering (`slop_ramus/render.py`)
+
+| Feature | Status | Notes |
+|---------|--------|-------|
+| IDEF0 sheet (header, client area, footer) | ✅ | Cream #FFFFEB background, correct metrics |
+| Title-block header (AUTHOR/PROJECT/DATE/REV/STATUS/READER) | ✅ | Vertically centred rows, integer division |
+| WORKING PAPERS row | ✅ | 5px clear gap from border |
+| Project name (shrinks to fit) | ✅ | Wrapped + top-aligned, no overlap |
+| Activity boxes (fill, border, name, node code, tick) | ✅ | Cosmetic pen, auto-shrink font, tight fit |
+| Arrows (single cosmetic-pen polyline) | ✅ | Uniform 1px at every zoom, no 45° segments |
+| Arrowheads (6×8pt, only at function entries) | ✅ | |
+| Arrow labels (per-arrow font, effective bounds) | ✅ | Default 8pt (legacy DEFAULT_ARROW_FONT) |
+| Merged-arrow labels (SHOW_TEXT=0 hides branches) | ✅ | |
+| PNG export (offscreen Qt) | ✅ | Via MCP server / editor / viewer |
+| SVG export (offscreen Qt) | ✅ | |
+
+### Editor GUI (`slop_ramus/editor.py`, `slop_ramus/dialogs.py`)
+
+| Feature | Status | Notes |
+|---------|--------|-------|
+| Box add (double-click, staircase placement) | ✅ | |
+| Box move (drag, snap-to-grid) | ✅ | Connected arrows ride along |
+| Box resize (8 handles, min 60×40) | ✅ | Connected arrows ride along |
+| Box delete (with connected-arrow cleanup) | ✅ | |
+| Box rename (F2, double-click) | ✅ | |
+| Arrow drawing (port hotspot drag) | ✅ | ICOM direction semantics |
+| Arrow drawing (border-strip spawn) | ✅ | |
+| Arrow drawing (two-click Arrow tool) | ✅ | |
+| Arrow tip re-attach (drag handle to new target) | ✅ | Geometric face detection, re-route |
+| Arrow shaft move (plain drag slides segment) | ✅ | Face/border clamped |
+| Arrow shaft break (Ctrl+drag inserts waypoint) | ✅ | |
+| Arrow waypoint drag (interior handles) | ✅ | |
+| Arrow label move/resize | ✅ | |
+| Arrow delete | ✅ | |
+| Undo/redo (command stack) | ✅ | All edits are single undoable commands |
+| Zoom (wheel, Ctrl+/-, fit) | ✅ | |
+| Snap to grid (toggle, 3px) | ✅ | |
+| Hierarchy navigation (drill down, go up, breadcrumbs) | ✅ | |
+| Decompose activity (Ctrl+D) | ✅ | |
+| Diagnostics (Ctrl+E: FIPS 183 box count, ICOM balance) | ✅ | |
+| Activity properties dialog (name, node#, colors, font) | ✅ | |
+| Arrow properties dialog (text, tilda, color, line style, font, bounds) | ✅ | |
+| Settings drawer (slides from right, auto-fit toggle) | ✅ | |
+| Auto-fit box to text (grows box, never shrinks font) | ✅ | Tight fit, dynamic resize clamp |
+| Save to .rsf / .idef0.json / doc JSON | ✅ | Round-trip verified |
+| Canvas filled with sheet cream | ✅ | |
+
+### Viewer GUI (`slop_ramus/viewer.py`)
+
+| Feature | Status | Notes |
+|---------|--------|-------|
+| Open .rsf / .idef0.json / doc JSON | ✅ | |
+| Click-to-inspect (boxes, arrows) | ✅ | |
+| PNG/SVG export | ✅ | |
+
+### MCP server (`slop_ramus/mcp/server.py`)
+
+| Feature | Status | Notes |
+|---------|--------|-------|
+| create_diagram | ✅ | Seeds activities + arrows, optional PNG/SVG export |
+| inspect_diagram | ✅ | Full JSON structure + ICOM balance report |
+| add_activity | ✅ | Auto-creates file |
+| set_activity_properties | ✅ | Upsert semantics |
+| add_arrow | ✅ | Manhattan routing, endpoint descriptors |
+| set_arrow_properties | ✅ | Upsert semantics |
+| delete_element | ✅ | Idempotent |
+| export_diagram | ✅ | PNG/SVG, optional SVG in response |
+
+---
+
+## 2. What is NOT implemented (feature parity gaps)
+
+### IDEF0-specific features in original Ramus
+
+| Feature | Priority | Notes |
+|---------|----------|-------|
+| Tunnel arrow editing (set/clear HARD [] or SOFT () brackets) | High | Data model supports it; no GUI dialog or keyboard shortcut. Original has ArrowTunnelDialog. |
+| Junction creation (connect arrow to arrow, creating crosspoints) | High | Data model has Crosspoint; editor can't create forks/joins. Original connects sectors to sectors. |
+| Junction rendering (crosspoint visual indicator) | Medium | Merged arrows render as connected lines but no explicit junction dot/marker. |
+| Alternative text (per-sector label override) | Medium | RSF stores ALTERNATIVE_TEXT; our loader reads it but editor doesn't expose it. |
+| Arrow text alignment (left/centre/right per sector) | Low | RSF stores TEXT_ALIGMENT; not exposed. |
+| Transparent label background | Low | RSF stores TRANSPARENT; not exposed. |
+| Decomposition type (IDEF0 vs DFD vs role-based) | Medium | Original: DIAGRAM_TYPE_IDEF0 / _DFD / _DFDS. We only do IDEF0. |
+| Function status (WORK/TBD/etc.) | Low | Metamodel has `status` field; not editable in GUI, not rendered. |
+| Function owner (responsible person) | Low | Original has FunctionOwnerPlugin; not in our metamodel. |
+| Function type (operation/external/data store) | Medium | Original distinguishes box types; we render all as standard IDEF0 boxes. |
+| Model tree (hierarchical tree view) | Medium | Original has a tree panel with drag-and-drop re-parenting. |
+| Context diagram master (A-0 wizard) | Low | Original has ContextMasterDialog. |
+| Parallel model creation | Low | Original has CreateParalelDialog. |
+
+### DFD diagram support (in original, not in slop_ramus)
+
+| Feature | Priority | Notes |
+|---------|----------|-------|
+| DFD diagram type | Medium | Original: DFDFunction, DFDObject, DFDFunctionEllipse |
+| DFDS (role-based) diagram type | Medium | Original: DFDSFunction, DFDSMovingLabel |
+| DFD-specific rendering (ellipses, data stores) | Medium | |
+
+### Other original Ramus subsystems (not started)
+
+| Feature | Priority | Notes |
+|---------|----------|-------|
+| Report engine (JSSP/DocBook/XML) | Low | Original: report-core, idef0-report-core. Generates HTML/PDF reports from model data. |
+| Chart engine | Low | Original: chart-common, chart-core, chart-gui. Table charts, chart sets, chart links. |
+| Excel import/export | Low | Original: excel-import-export module. |
+| Print to PDF | Low | Original: print-to-pdf module. |
+| Database storage (server mode) | Low | Original: database-storage, server, light-server, net-common. Multi-user editing. |
+| Web service | Low | Original: web-service module. Browser-based viewer. |
+| Project navigator | Low | Original: project-navigator module. |
+| Script framework | Low | Original: script-framework module. |
+| GUI qualifier framework | Low | Original: gui-qualifier module. General-purpose data editing panels. |
+
+---
+
+## 3. Test coverage
+
+### Test inventory (493 tests total, all passing)
+
+| File | Tests | What it covers |
+|------|-------|----------------|
+| `tests/e2e/test_tier1_features.py` | 205 | RSF ZIP structure, TableToXML/XMLToTable, ByteA codec, metadata, fonts, colors, rectangles, sectors, borders, points, hierarchy, model preferences, streams, crosspoints, visual data |
+| `tests/e2e/test_tier2_boundaries.py` | 224 | Empty inputs, malformed XML, truncated data, boundary values, error recovery |
+| `tests/e2e/test_tier3_combinations.py` | 60 | Cross-feature combinations (load+edit+save, multi-level hierarchy, stream+sector+border) |
+| `tests/e2e/test_tier4_applications.py` | 25 | Real-world scenarios (full model round-trips, complex hierarchies) |
+| `tests/e2e/test_editor_gui.py` | 62 | Box add/move/resize/delete/rename, arrow draw/reattach/shaft-move/break, undo/redo, dialogs, settings drawer, auto-fit, save formats, label marks, font round-trips |
+| `tests/e2e/test_adversarial_m0_challenger1.py` | 25 | Malformed RSF: bad ZIP, bad XML, missing tables, wrong types |
+| `tests/e2e/test_adversarial_m0_challenger2.py` | 28 | Edge cases: zero-size, negative coords, huge values, unicode |
+| `tests/e2e/test_adversarial_m1_challenger1.py` | 59 | Persistence attacks: corrupt blobs, circular refs, id collisions |
+| `tests/e2e/test_adversarial_m1_challenger2.py` | 32 | More persistence edge cases |
+| `tests/e2e/test_render_text_fit.py` | 10 | Box text fitting (minimum size, tight fit, no slicing), arrow label growth, uniform strokes at all zooms, project name fits cell |
+| `tests/e2e/test_viewer_gui.py` | 9 | Viewer opens all 3 formats, click-to-inspect, export |
+| `tests/e2e/test_smoke_infra.py` | 16 | Infrastructure sanity (imports, offscreen Qt, xvfb tooling) |
+| `tests/test_font_parity.py` | 12 | Per-activity font round-trips (metamodel, JSON, RSF, doc format, real file), per-arrow font (dict, JSON, RSF, blob codec) |
+| `tests/test_rsf_compat.py` | 5 | Original-Ramus compatibility: structure preservation, byte-identical round-trip, unmodelled elements survive, blank archive infrastructure, editor passes loaded archive |
+| `tests/test_adversarial_json_persistence.py` | 16 | JSON schema validation, malformed JSON, missing fields |
+| `tests/test_adversarial_persistence_m3_1.py` | 10 | RSF V1 fallback, attribute ID shifts, multi-diagram save |
+| `tests/test_adversarial_visual_geometry_m2_2.py` | 27 | 21 line styles, tilda geometry, tunnel brackets, arrowheads, corner arcs |
+| `tests/test_adversarial_challenger_m1_4.py` | 7 | Router edge cases |
+| `tests/test_adversarial_challenger_m2_1.py` | 7 | ICOM balance edge cases |
+| `tests/test_adversarial_challenger_m2_2.py` | 5 | Visual geometry edge cases |
+| `tests/challenger_stress_test.py` | 7 | Stress: large models, many segments, deep hierarchy |
+
+### What IS well-tested
+
+- **RSF persistence round-trip**: load → save → load produces identical model; byte-identical for untouched files (verified against real original)
+- **Original Ramus engine compatibility**: both original and our saved files open in MemoryDatabase + FileIEngineImpl (the real Java open path)
+- **Text fitting**: box names never sliced, arrow labels grow to fit, project name shrinks to fit
+- **Arrow rendering**: uniform 1px strokes at all zooms (no thickness change after turns)
+- **Arrow editing**: tip re-attach, shaft move, Ctrl+drag break, waypoint drag — all with undo
+- **Auto-fit**: tight box sizing, resize clamps to text minimum
+- **Per-activity and per-arrow fonts**: full round-trip through all persistence formats
+- **ICOM balance**: multi-set conservation, dangling sector detection
+- **Manhattan routing**: all port-pair combinations, feedback loops
+- **Adversarial input**: malformed RSF, corrupt blobs, boundary values
+
+### What is NOT tested (known gaps)
+
+| Gap | Risk | Notes |
+|-----|------|-------|
+| Visual comparison with original GUI | Medium | No side-by-side screenshot diff against the running original app. Pixel-level differences may exist in header layout, box proportions, label positions. |
+| Tunnel arrow data round-trip | Medium | TunnelType is in the metamodel and persisted, but no test creates/loads a tunneled arrow end-to-end. |
+| Crosspoint creation via GUI | Medium | Junctions load from RSF files but can't be created in the editor; no test for creation because the feature doesn't exist yet. |
+| DFD diagram loading | Low | as_is.rsf is IDEF0-only. No DFD test file available. |
+| Unicode in RSF table values | Low | Russian text works, but CJK/emoji/RTL untested. |
+| Very large models (100+ activities) | Low | Stress test covers ~20 activities; original handles hundreds. |
+| Multi-user concurrent editing | N/A | Not implemented; no test needed. |
+| MCP server protocol compliance | Low | Tools work against doc JSON files, but no test runs the actual MCP protocol handshake. |
+| Print/PDF export | N/A | Not implemented. |
+| Report generation | N/A | Not implemented. |
+| V1 RSF full fidelity | Low | V1 binary fallback parses sectors/points but not fonts/strokes/colors. |
+
+---
+
+## 4. Architecture summary
+
+```
+slop_ramus/
+├── __init__.py              # version
+├── core/                    # pure-Python domain model (no GUI deps)
+│   ├── metamodel.py         # Diagram, ActivityBox, ArrowSegment, Port, Crosspoint, Stream
+│   ├── enums.py             # PortSide, ConnectionType, CrosspointType, TunnelType
+│   ├── geometry.py          # Point, FRectangle, Ordinate
+│   ├── balance.py           # ICOM balance validator (FIPS 183)
+│   ├── decomposition.py     # decompose_activity, boundary stubs, node-index derivation
+│   ├── router.py            # ManhattanRouter (PointBuilder port)
+│   └── visual_geometry.py   # 21 line styles, tildas, tunnels, arrowheads
+├── persistence/
+│   ├── rsf_archive.py       # RSF ZIP container, metamodel mapper, blob codec
+│   ├── rsf_xml.py            # TableToXML / XMLToTable (SAX-compatible format)
+│   ├── rsf_bytea.py         # XOR 0x80 hex codec
+│   └── json_persistence.py  # .idef0.json (Schema 2020-12)
+├── render.py                # QPainter sheet renderer (header, boxes, arrows)
+├── viewer.py                # read-only PySide6 viewer
+├── editor.py                # full PySide6 editor (undo, dialogs, settings)
+├── dialogs.py               # modal property dialogs (activity, arrow)
+└── mcp/
+    └── server.py            # MCP stdio server (8 tools)
+```
+
+**12,306 lines of Python** (excluding tests).
+**493 tests** across 21 test files.
