@@ -11,9 +11,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from slop_ramus.core.geometry import FRectangle
-from slop_ramus.core.metamodel import ActivityBox, Diagram
+from slop_ramus.core.enums import ConnectionType, PortSide
+from slop_ramus.core.geometry import FRectangle, Point
+from slop_ramus.core.metamodel import ActivityBox, ArrowSegment, Diagram, Port
 from slop_ramus.persistence import load_json, load_rsf, save_json, save_rsf
+from slop_ramus.persistence.rsf_archive import (
+    decode_visual_attributes,
+    encode_visual_attributes,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -121,3 +126,106 @@ def test_rsf_loads_original_fonts() -> None:
     assert box.font_name == "Dialog"
     assert box.font_size == 9
     assert box.font_style == "plain"
+
+
+# ---------------------------------------------------------------------------
+# Arrow label font (per-sector VISUAL_ATTRIBUTES blob)
+# ---------------------------------------------------------------------------
+
+
+def _segment() -> ArrowSegment:
+    return ArrowSegment(
+        id="s1",
+        stream_id="st1",
+        stream_name="Flow",
+        start_port=Port(side=PortSide.LEFT, connection_type=ConnectionType.BORDER),
+        end_port=Port(
+            side=PortSide.RIGHT,
+            connection_type=ConnectionType.FUNCTION,
+            activity_id="a1",
+        ),
+        points=[Point(10.0, 10.0), Point(100.0, 10.0)],
+        text="Flow",
+        font_name="Courier New",
+        font_size=9,
+        font_style="bold",
+        stroke_style=3,
+        color="#102030",
+    )
+
+
+def _diagram_with_segment() -> Diagram:
+    d = _diagram()
+    d.add_segment(_segment())
+    return d
+
+
+def test_segment_font_default_is_dialog_8() -> None:
+    """The legacy Ramus DEFAULT_ARROW_FONT is 8pt (we used to hardcode 10)."""
+    seg = ArrowSegment(
+        id="s1",
+        stream_id="st1",
+        stream_name="X",
+        start_port=Port(side=PortSide.LEFT, connection_type=ConnectionType.BORDER),
+        end_port=Port(side=PortSide.RIGHT, connection_type=ConnectionType.BORDER),
+        points=[Point(0.0, 0.0), Point(10.0, 0.0)],
+    )
+    assert seg.font_size == 8
+    assert seg.font_style == "plain"
+
+
+def test_segment_dict_round_trip() -> None:
+    seg = _segment()
+    restored = ArrowSegment.from_dict(seg.to_dict())
+    assert restored.font_name == "Courier New"
+    assert restored.font_size == 9
+    assert restored.font_style == "bold"
+    assert restored.stroke_style == 3
+    assert restored.color == "#102030"
+
+
+def test_json_round_trip_segment_font(tmp_path: Path) -> None:
+    path = tmp_path / "segfont.idef0.json"
+    save_json(_diagram_with_segment(), path)
+    seg = load_json(path).segments[0]
+    assert seg.font_name == "Courier New"
+    assert seg.font_size == 9
+    assert seg.font_style == "bold"
+
+
+def test_visual_attributes_codec_round_trip() -> None:
+    """stroke + font + color survive the legacy VISUAL_ATTRIBUTES blob."""
+    for style, size, fstyle in (
+        (0, 8, "plain"),
+        (3, 9, "bold"),
+        (8, 10, "italic"),
+        (15, 11, "bold_italic"),
+        (18, 12, "plain"),
+    ):
+        blob = encode_visual_attributes(style, "Dialog", size, fstyle, "#A1B2C3")
+        decoded = decode_visual_attributes(blob)
+        assert decoded is not None
+        assert decoded["stroke_style"] == style
+        assert decoded["font_name"] == "Dialog"
+        assert decoded["font_size"] == size
+        assert decoded["font_style"] == fstyle
+        assert decoded["color"] == "#A1B2C3"
+
+
+def test_visual_attributes_empty_blob_is_none() -> None:
+    assert decode_visual_attributes(b"") is None
+    assert decode_visual_attributes(b"\x01\x02") is None  # truncated
+
+
+def test_rsf_round_trip_segment_font(tmp_path: Path) -> None:
+    """The arrow label font/color/stroke survive an .rsf save+load."""
+    path = tmp_path / "segfont.rsf"
+    save_rsf(_diagram_with_segment(), path)
+    root = load_rsf(path)
+    assert root.segments, "the saved archive has no sectors"
+    seg = root.segments[0]
+    assert seg.font_name == "Courier New"
+    assert seg.font_size == 9
+    assert seg.font_style == "bold"
+    assert seg.stroke_style == 3
+    assert seg.color == "#102030"

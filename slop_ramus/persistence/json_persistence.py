@@ -276,6 +276,12 @@ IDEF0_JSON_SCHEMA: dict[str, Any] = {
                 },
                 "stroke_style": {"type": "integer", "default": 0},
                 "color": {"type": "string", "default": "#000000"},
+                "font_name": {"type": "string", "default": "Arial"},
+                "font_size": {"type": "integer", "minimum": 6, "maximum": 72},
+                "font_style": {
+                    "type": "string",
+                    "enum": ["plain", "bold", "italic", "bold_italic"],
+                },
                 "label": {
                     "type": "object",
                     "properties": {
@@ -343,7 +349,7 @@ BOX_KEY_ORDER = [
 SEGMENT_KEY_ORDER = [
     "id", "stream_id", "stream_name", "start_port", "end_port", "points",
     "show_text", "text", "text_bounds", "show_tilda", "tilda_pos",
-    "stroke_style", "color",
+    "stroke_style", "color", "font_name", "font_size", "font_style",
 ]
 PORT_KEY_ORDER = ["side", "connection_type", "activity_id", "crosspoint_id", "tunnel_type"]
 CROSSPOINT_KEY_ORDER = ["id", "type", "is_dlevel", "in_segment_ids", "out_segment_ids"]
@@ -442,6 +448,9 @@ def segment_to_json(seg: ArrowSegment) -> OrderedDict:
         "tilda_pos": _format_float(seg.tilda_pos),
         "stroke_style": seg.stroke_style,
         "color": seg.color,
+        "font_name": seg.font_name,
+        "font_size": seg.font_size,
+        "font_style": seg.font_style,
     }
     return _sort_dict_keys(d, SEGMENT_KEY_ORDER)
 
@@ -665,6 +674,9 @@ def segment_from_json(data: dict[str, Any]) -> ArrowSegment:
         tilda_pos=tilda_pos,
         stroke_style=int(data.get("stroke_style", 0)),
         color=str(data.get("color", "#000000")),
+        font_name=str(data.get("font_name", "Arial")),
+        font_size=int(data.get("font_size", 8)),
+        font_style=str(data.get("font_style", "plain")),
     )
 
 

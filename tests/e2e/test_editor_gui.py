@@ -1068,6 +1068,9 @@ class _StubArrowDialog:
             "color": "#FF0000",
             "stroke_style": 5,
             "text_bounds": None,
+            "font_name": "Courier New",
+            "font_size": 11,
+            "font_style": "italic",
         }
 
 
@@ -1118,6 +1121,8 @@ def test_arrow_dialog_collects_values(qapp) -> None:
     dlg._show_tilda_check.setChecked(True)
     dlg._tilda_pos_spin.setValue(0.25)
     dlg._style_combo.setCurrentIndex(5)
+    dlg._font_size_spin.setValue(12)
+    dlg._bold_check.setChecked(True)
     dlg._bounds_spins["X"].setValue(24.0)
     values = dlg.values()
     assert values["text"] == "New Label"
@@ -1126,9 +1131,12 @@ def test_arrow_dialog_collects_values(qapp) -> None:
     assert values["show_tilda"] is True
     assert values["tilda_pos"] == pytest.approx(0.25)
     assert values["stroke_style"] == 5
-    # Prefill is the effective (measured) extent of the unclipped label;
-    # X was edited to 24
-    fm = QFontMetrics(QFont("Arial", 10))
+    assert values["font_name"] == "Arial"
+    assert values["font_size"] == 12
+    assert values["font_style"] == "bold"
+    # Prefill is the effective (measured) extent of the unclipped label at
+    # the segment's own font (default Arial 8); X was edited to 24
+    fm = QFontMetrics(QFont(seg.font_name, int(seg.font_size)))
     flags = int(
         Qt.AlignmentFlag.AlignLeft
         | Qt.AlignmentFlag.AlignTop
@@ -1152,7 +1160,7 @@ def test_arrow_dialog_stores_edited_bounds(qapp) -> None:
     seg = _make_segment(text_bounds=None)
     dlg = ArrowPropertiesDialog(None, seg)
     dlg._bounds_spins["Width"].setValue(120.0)
-    fm = QFontMetrics(QFont("Arial", 10))
+    fm = QFontMetrics(QFont(seg.font_name, int(seg.font_size)))
     flags = int(
         Qt.AlignmentFlag.AlignLeft
         | Qt.AlignmentFlag.AlignTop
@@ -1214,11 +1222,17 @@ def test_edit_selected_arrow_applies_dialog_values(qapp, tmp_e2e_dir, monkeypatc
     assert seg.tilda_pos == pytest.approx(0.3)
     assert seg.color == "#FF0000"
     assert seg.stroke_style == 5
+    assert seg.font_name == "Courier New"
+    assert seg.font_size == 11
+    assert seg.font_style == "italic"
 
     win.undo()
     assert seg.text == "Flow"
     assert seg.show_tilda is False
     assert seg.stroke_style == 0
+    assert seg.font_name == "Arial"
+    assert seg.font_size == 8
+    assert seg.font_style == "plain"
 
 
 def test_edit_selected_cancel_changes_nothing(qapp, tmp_e2e_dir, monkeypatch) -> None:
@@ -1311,7 +1325,7 @@ def test_editor_label_marks_match_rendered_text(qapp, tmp_e2e_dir, monkeypatch) 
     # Stored bounds far too small for the wrapped label
     seg.text_bounds = FRectangle(280.0, 120.0, 40.0, 10.0)
 
-    fm = QFontMetrics(QFont("Arial", 10))
+    fm = QFontMetrics(QFont(seg.font_name, int(seg.font_size)))
     flags = int(
         Qt.AlignmentFlag.AlignLeft
         | Qt.AlignmentFlag.AlignTop

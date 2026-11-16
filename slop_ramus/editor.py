@@ -85,8 +85,9 @@ from slop_ramus.dialogs import (
 from slop_ramus.mcp.server import _paint_scene
 from slop_ramus.persistence import load_json, load_rsf, save_json, save_rsf
 from slop_ramus.render import (
+    ARROW_FONT_SIZE,
     BOX_FONT_FAMILY,
-    FRAME_FONT_SIZE,
+    SHEET_BG,
     client_offset,
     effective_label_bounds,
     sheet_metrics,
@@ -185,6 +186,9 @@ def doc_to_diagram(doc: dict[str, Any], diagram_id: str = "d_root") -> Diagram:
                 show_tilda=bool(arr.get("show_tilda", False)),
                 tilda_pos=float(arr.get("tilda_pos", 0.5)),
                 color=str(arr.get("color", "#000000")),
+                font_name=str(arr.get("font_name", "Arial")),
+                font_size=int(arr.get("font_size", 8)),
+                font_style=str(arr.get("font_style", "plain")),
             )
         )
     return diag
@@ -266,6 +270,9 @@ def diagram_to_doc(diag: Diagram, expected: Any = None) -> dict[str, Any]:
                 "show_text": s.show_text,
                 "show_tilda": s.show_tilda,
                 "tilda_pos": s.tilda_pos,
+                "font_name": s.font_name,
+                "font_size": s.font_size,
+                "font_style": s.font_style,
                 "text_x": (
                     s.text_bounds.x
                     if s.text_bounds is not None
@@ -593,6 +600,9 @@ class ArrowPropertiesCommand(GUICommand):
         "color",
         "stroke_style",
         "text_bounds",
+        "font_name",
+        "font_size",
+        "font_style",
     )
 
     def __init__(
@@ -614,6 +624,9 @@ class ArrowPropertiesCommand(GUICommand):
         self.segment.color = values["color"]
         self.segment.stroke_style = values["stroke_style"]
         self.segment.text_bounds = values["text_bounds"]
+        self.segment.font_name = values["font_name"]
+        self.segment.font_size = values["font_size"]
+        self.segment.font_style = values["font_style"]
 
     def execute(self) -> None:
         self._apply(self.new)
@@ -913,7 +926,11 @@ class EditorCanvas(QWidget):
             th = seg.text_bounds.height
         else:
             tx, ty, tw, th = first.x + 4.0, first.y - 16.0, 0.0, 16.0
-        fm = QFontMetrics(QFont(BOX_FONT_FAMILY, FRAME_FONT_SIZE))
+        seg_font = QFont(seg.font_name, int(seg.font_size))
+        seg_style = str(seg.font_style).lower()
+        seg_font.setBold("bold" in seg_style)
+        seg_font.setItalic("italic" in seg_style)
+        fm = QFontMetrics(seg_font)
         flags = int(
             Qt.AlignmentFlag.AlignLeft
             | Qt.AlignmentFlag.AlignTop
@@ -1273,6 +1290,9 @@ class EditorCanvas(QWidget):
     def paintEvent(self, _event: QPaintEvent) -> None:
         diag = self._win.active_diagram()
         painter = QPainter(self)
+        # The original fills the whole moving area with the sheet cream,
+        # not just the sheet itself.
+        painter.fillRect(0, 0, self.width(), self.height(), QColor(SHEET_BG))
         scale, ox, oy = self._fit()
         painter.translate(ox, oy)
         painter.scale(scale, scale)
@@ -1949,7 +1969,7 @@ class EditorCanvas(QWidget):
         from PySide6.QtGui import QFont, QFontMetrics
         from slop_ramus.render import default_label_rect
 
-        fm = QFontMetrics(QFont("Arial", 10))
+        fm = QFontMetrics(QFont(BOX_FONT_FAMILY, ARROW_FONT_SIZE))
         label_w = float(fm.horizontalAdvance(name)) + 8.0
         label_h = float(fm.height()) + 4.0
         lb = default_label_rect(
@@ -2343,6 +2363,9 @@ class EditorWindow(QMainWindow):
                 "color": seg.color,
                 "stroke_style": seg.stroke_style,
                 "text_bounds": seg.text_bounds,
+                "font_name": seg.font_name,
+                "font_size": seg.font_size,
+                "font_style": seg.font_style,
             }
             dlg = ArrowPropertiesDialog(self, seg)
             if dlg.exec() == QDialog.DialogCode.Accepted:

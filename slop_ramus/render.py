@@ -84,6 +84,8 @@ BOTTOM_FRACTION = 0.4  # BOTTOM_PART_A = height / 5 * 0.4
 FRAME_FONT_SIZE = 10
 BOX_FONT_SIZE = 12
 BOX_FONT_FAMILY = "Arial"
+# Legacy Ramus DEFAULT_ARROW_FONT is Dialog 8pt (PaintSector.java).
+ARROW_FONT_SIZE = 8
 
 STATUS_NAMES = ("DRAFT", "RECOMMENDED", "PUBLICATION", "")
 
@@ -256,38 +258,72 @@ def _paint_header(
     painter.drawLine(QPointF(x, 0.0), QPointF(x, h - 1.0))
 
     text_h = fm.height()
-    painter.drawText(QPointF(x + 5.0, 5.0 + text_h), context)
 
-    # TOP label centred in the context column
-    top_w = fm.horizontalAdvance(top_label)
-    painter.drawText(
-        QPointF(x + (w - x - top_w) / 2.0, (h - text_h) / 2.0 + text_h),
-        top_label,
+    def _row_text(rect: QRectF, s: str, h_align: int) -> None:
+        """Draw one text vertically centred in its row rect.
+
+        The original centres the string bounds in the row and draws at the
+        baseline; computing baselines from fm.height() (which includes the
+        descent) put every row too low and pushed the WORKING PAPERS row's
+        descenders below the header border.
+        """
+        painter.drawText(
+            rect, int(h_align | Qt.AlignmentFlag.AlignVCenter), s
+        )
+
+    _row_text(
+        QRectF(x + 5.0, 3.0, w - x - 10.0, text_h + 2.0),
+        context,
+        int(Qt.AlignmentFlag.AlignLeft),
     )
 
-    # Middle block: READER / DATE / STATUS rows
+    # TOP label centred in the context column
+    _row_text(
+        QRectF(x, 0.0, w - x, h),
+        top_label,
+        int(Qt.AlignmentFlag.AlignHCenter),
+    )
+
+    # Middle block: READER / DATE / STATUS rows. The original uses integer
+    # division (final int w = height / 4), so the rows end 1px above the
+    # frame bottom and text never lands on the divider.
     x2 = w / 2.0
-    row_h = h / 4.0
+    row_h = int(h) // 4
     w2 = (x - x2 + row_h) / 2.0
     painter.drawLine(QPointF(x2, 0.0), QPointF(x2, h - 1.0))
     painter.drawLine(QPointF(x2 + row_h, 0.0), QPointF(x2 + row_h, h - 1.0))
     painter.drawLine(QPointF(x2 + w2, 0.0), QPointF(x2 + w2, h - 1.0))
 
+    left = int(Qt.AlignmentFlag.AlignLeft)
+    right = int(Qt.AlignmentFlag.AlignRight)
     for i in range(4):
         painter.drawLine(QPointF(x2, i * row_h), QPointF(x, i * row_h))
-        baseline = (i + 1) * row_h - (row_h - text_h) / 2.0
         if i == 0:
-            painter.drawText(QPointF(x2 + w2 + 2.0, baseline), "READER")
-            date_w = fm.horizontalAdvance("DATE")
-            painter.drawText(QPointF(x - 2.0 - date_w, baseline), "DATE")
+            _row_text(
+                QRectF(x2 + w2 + 2.0, i * row_h, x - x2 - w2 - 6.0, row_h),
+                "READER",
+                left,
+            )
+            _row_text(QRectF(x2 + w2, i * row_h, x - x2 - w2 - 2.0, row_h), "DATE", right)
         elif i - 1 < len(readers):
             reader, reader_date = readers[i - 1]
             if len(reader) > 13:
                 reader = reader[:10] + "..."
-            painter.drawText(QPointF(x2 + w2 + 2.0, baseline), reader)
-            date_w = fm.horizontalAdvance(reader_date)
-            painter.drawText(QPointF(x - 2.0 - date_w, baseline), reader_date)
-        painter.drawText(QPointF(x2 + row_h + 2.0, baseline), STATUS_NAMES[i])
+            _row_text(
+                QRectF(x2 + w2 + 2.0, i * row_h, x - x2 - w2 - 6.0, row_h),
+                reader,
+                left,
+            )
+            _row_text(
+                QRectF(x2 + w2, i * row_h, x - x2 - w2 - 2.0, row_h),
+                reader_date,
+                right,
+            )
+        _row_text(
+            QRectF(x2 + row_h + 2.0, i * row_h, w2 - row_h - 4.0, row_h),
+            STATUS_NAMES[i],
+            left,
+        )
         if status == i:
             painter.fillRect(
                 QRectF(x2, i * row_h, row_h, row_h), QColor(BLACK)
@@ -297,22 +333,30 @@ def _paint_header(
     x3 = w / 6.0
     painter.drawLine(QPointF(x3, 0.0), QPointF(x3, h - 1.0))
 
-    painter.drawText(
-        QPointF(x3 + 2.0, row_h - (row_h - text_h) / 2.0), f"AUTHOR: {author}"
+    _row_text(
+        QRectF(x3 + 2.0, 0.0, x2 - x3 - 4.0, row_h),
+        f"AUTHOR: {author}",
+        left,
     )
-    painter.drawText(
-        QPointF(x3 + 2.0, 2.0 * row_h - (row_h - text_h) / 2.0),
+    _row_text(
+        QRectF(x3 + 2.0, row_h, x2 - x3 - 4.0, row_h),
         "PROJECT: ",
+        left,
     )
-    notes_baseline = 4.0 * row_h - (row_h - text_h) / 2.0
-    notes_label = "WORKING PAPERS"
-    painter.drawText(QPointF(x3 + 2.0, notes_baseline), notes_label)
-    num_x = x3 + 2.0 + fm.horizontalAdvance(notes_label) + 8.0
+    # The WORKING PAPERS row is the last one: keep its text off the frame
+    # bottom (the original's rows stop at height / 4 * 4 < height).
+    last_row_h = min(row_h, h - 1.0 - 3.0 * row_h)
+    notes_rect = QRectF(x3 + 2.0, 3.0 * row_h, x2 - x3 - 4.0, last_row_h)
+    _row_text(notes_rect, "WORKING PAPERS", left)
+    num_x = x3 + 2.0 + fm.horizontalAdvance("WORKING PAPERS") + 8.0
     for i in range(1, 11):
-        painter.drawText(QPointF(num_x, notes_baseline), str(i))
+        _row_text(
+            QRectF(num_x, 3.0 * row_h, x2 - num_x, last_row_h), str(i), left
+        )
         num_x += fm.horizontalAdvance(str(i)) + 5.0
 
-    # Project name: centred between the left block and the date columns
+    # Project name: wrapped and top-aligned like the original's paintText
+    # (CENTER_ALIGN, pos=0) - a single centred line clipped long names.
     date_label = "DATE: "
     rev_label = "REV: "
     date_w = fm.horizontalAdvance(created)
@@ -320,32 +364,47 @@ def _paint_header(
     project_x = x3 + 2.0 + fm.horizontalAdvance("PROJECT: ")
     project_w = x2 - 4.0 - label_w - date_w - project_x
     if project_w > 10.0:
+        project_y = 1.45 * row_h - (row_h - text_h) / 2.0
+        # Stop above the WORKING PAPERS row: the name shares this column
+        # with it, so letting the rect run to the header bottom let a long
+        # wrapped name overlap that row.
+        project_bottom = 3.0 * row_h - 1.0
         painter.drawText(
-            QRectF(project_x, 1.45 * row_h - (row_h - text_h) / 2.0,
-                   project_w, h - row_h),
-            int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter),
+            QRectF(
+                project_x,
+                project_y,
+                project_w,
+                max(0.0, project_bottom - project_y),
+            ),
+            int(
+                Qt.AlignmentFlag.AlignHCenter
+                | Qt.AlignmentFlag.AlignTop
+                | Qt.TextFlag.TextWordWrap
+            ),
             project,
         )
 
-    painter.drawText(
-        QPointF(x2 - 2.0 - label_w - date_w, row_h - (row_h - text_h) / 2.0),
+    _row_text(
+        QRectF(x2 - 2.0 - label_w - date_w, 0.0, label_w + date_w, row_h),
         date_label,
+        left,
     )
-    painter.drawText(
-        QPointF(x2 - 2.0 - label_w - date_w,
-                2.0 * row_h - (row_h - text_h) / 2.0),
+    _row_text(
+        QRectF(x2 - 2.0 - label_w - date_w, row_h, label_w + date_w, row_h),
         rev_label,
+        left,
     )
-    painter.drawText(
-        QPointF(x2 - 2.0 - date_w, row_h - (row_h - text_h) / 2.0), created
+    _row_text(
+        QRectF(x2 - 2.0 - date_w, 0.0, date_w, row_h), created, left
     )
-    painter.drawText(
-        QPointF(x2 - 2.0 - date_w, 2.0 * row_h - (row_h - text_h) / 2.0),
-        revised,
+    _row_text(
+        QRectF(x2 - 2.0 - date_w, row_h, date_w, row_h), revised, left
     )
 
     # USED AT label + text in the far-left column
-    painter.drawText(QPointF(5.0, 5.0 + text_h), "USED AT:")
+    _row_text(
+        QRectF(5.0, 3.0, x3 - 10.0, text_h + 2.0), "USED AT:", left
+    )
     if used_at:
         painter.drawText(
             QRectF(5.0, text_h + 3.0, x3 - 11.0, h - text_h - 8.0),
@@ -538,7 +597,14 @@ def _paint_arrow(painter: Any, arr: dict[str, Any], dy: float) -> None:
         from PySide6.QtCore import QRectF
 
         painter.setPen(QPen(color))
-        painter.setFont(QFont(BOX_FONT_FAMILY, FRAME_FONT_SIZE))
+        font = QFont(
+            str(arr.get("font_name", BOX_FONT_FAMILY)),
+            int(_num(arr.get("font_size"), ARROW_FONT_SIZE)),
+        )
+        font_style = str(arr.get("font_style", "plain")).lower()
+        font.setBold("bold" in font_style)
+        font.setItalic("italic" in font_style)
+        painter.setFont(font)
         # The label lives inside its text bounds rect (clipped), exactly
         # like the original's paintText - free-floating labels would overlap
         # neighbouring labels in dense diagrams.

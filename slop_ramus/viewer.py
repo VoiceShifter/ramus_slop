@@ -43,7 +43,7 @@ from slop_ramus.mcp.server import (
     _to_float,
 )
 from slop_ramus.persistence import load_json, load_rsf
-from slop_ramus.render import client_offset
+from slop_ramus.render import SHEET_BG, client_offset
 
 HIGHLIGHT_COLOR = "#0066CC"
 HIT_TOLERANCE = 6.0  # logical units for arrow shaft hit-testing
@@ -128,6 +128,9 @@ def _diagram_to_doc(diagram: Diagram) -> dict[str, Any]:
                 "show_text": s.show_text,
                 "show_tilda": s.show_tilda,
                 "tilda_pos": s.tilda_pos,
+                "font_name": s.font_name,
+                "font_size": s.font_size,
+                "font_style": s.font_style,
                 "text_x": tb.x if tb is not None else (first.x if first else 150.0),
                 "text_y": (
                     tb.y if tb is not None else ((first.y - 16.0) if first else 90.0)
@@ -219,6 +222,9 @@ class DiagramCanvas(QWidget):
         if self._doc is None:
             return
         painter = QPainter(self)
+        # The original fills the whole moving area with the sheet cream,
+        # not just the sheet itself.
+        painter.fillRect(0, 0, self.width(), self.height(), QColor(SHEET_BG))
         scale, ox, oy = self._fit()
         painter.translate(ox, oy)
         painter.scale(scale, scale)

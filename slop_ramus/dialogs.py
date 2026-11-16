@@ -6,7 +6,7 @@ element (MovingArea.editActive):
     background / foreground color; the original also edits font, type and
     owner, which the core metamodel does not store)
   - ArrowOptionstDialog   -> ArrowPropertiesDialog (label text, visibility,
-    tilda squiggle, color, line style, label bounds)
+    tilda squiggle, color, line style, font, label bounds)
 
 Only fields the core metamodel actually stores are editable. Each dialog is
 modal and reports its collected values via ``values()``; the editor turns an
@@ -42,7 +42,6 @@ from slop_ramus.core.metamodel import ActivityBox, ArrowSegment
 from slop_ramus.core.visual_geometry import LINE_STYLES
 from slop_ramus.render import (
     BOX_FONT_FAMILY,
-    FRAME_FONT_SIZE,
     effective_label_bounds,
 )
 
@@ -218,6 +217,36 @@ class ArrowPropertiesDialog(QDialog):
         current_style = min(max(int(segment.stroke_style), 0), max(LINE_STYLES))
         self._style_combo.setCurrentIndex(current_style)
 
+        # Font controls (the original's ArrowOptionstDialog Font tab).
+        seg_style_str = str(segment.font_style).lower()
+        self._font_combo = QComboBox(self)
+        families = QFontDatabase.families()
+        if not families:
+            families = [BOX_FONT_FAMILY]
+        self._font_combo.addItems(families)
+        if segment.font_name in families:
+            self._font_combo.setCurrentText(segment.font_name)
+        else:
+            self._font_combo.insertItem(0, segment.font_name)
+            self._font_combo.setCurrentIndex(0)
+
+        self._font_size_spin = QSpinBox(self)
+        self._font_size_spin.setRange(6, 72)
+        self._font_size_spin.setValue(int(segment.font_size))
+
+        self._bold_check = QCheckBox("Bold", self)
+        self._italic_check = QCheckBox("Italic", self)
+        self._bold_check.setChecked("bold" in seg_style_str)
+        self._italic_check.setChecked("italic" in seg_style_str)
+
+        font_row = QWidget(self)
+        font_layout = QHBoxLayout(font_row)
+        font_layout.setContentsMargins(0, 0, 0, 0)
+        font_layout.addWidget(self._font_combo, 2)
+        font_layout.addWidget(self._font_size_spin)
+        font_layout.addWidget(self._bold_check)
+        font_layout.addWidget(self._italic_check)
+
         # Label bounds: prefill with the effective bounds the renderer uses
         # (stored bounds with the height grown to fit the wrapped text, or
         # the measured extent of an unclipped label) so the fields match
@@ -235,7 +264,10 @@ class ArrowPropertiesDialog(QDialog):
             tw, th = 0.0, DEFAULT_LABEL_H
         else:
             tx, ty, tw, th = 4.0, -16.0, 0.0, DEFAULT_LABEL_H
-        fm = QFontMetrics(QFont(BOX_FONT_FAMILY, FRAME_FONT_SIZE))
+        seg_font = QFont(segment.font_name, int(segment.font_size))
+        seg_font.setBold("bold" in seg_style_str)
+        seg_font.setItalic("italic" in seg_style_str)
+        fm = QFontMetrics(seg_font)
         flags = int(
             Qt.AlignmentFlag.AlignLeft
             | Qt.AlignmentFlag.AlignTop
@@ -272,6 +304,7 @@ class ArrowPropertiesDialog(QDialog):
         form.addRow("Tilda:", tilda_row)
         form.addRow("Color:", self._color_button)
         form.addRow("Line style:", self._style_combo)
+        form.addRow("Font:", font_row)
         form.addRow("Label bounds:", bounds_row)
 
         buttons = QDialogButtonBox(
@@ -304,6 +337,16 @@ class ArrowPropertiesDialog(QDialog):
             text_bounds = self._segment.text_bounds
         else:
             text_bounds = new_bounds
+        bold = self._bold_check.isChecked()
+        italic = self._italic_check.isChecked()
+        if bold and italic:
+            font_style = "bold_italic"
+        elif bold:
+            font_style = "bold"
+        elif italic:
+            font_style = "italic"
+        else:
+            font_style = "plain"
         return {
             "text": self._text_edit.toPlainText(),
             "stream_name": self._text_edit.toPlainText(),
@@ -313,4 +356,7 @@ class ArrowPropertiesDialog(QDialog):
             "color": self._color_button.color_name(),
             "stroke_style": self._style_combo.currentIndex(),
             "text_bounds": text_bounds,
+            "font_name": self._font_combo.currentText(),
+            "font_size": self._font_size_spin.value(),
+            "font_style": font_style,
         }

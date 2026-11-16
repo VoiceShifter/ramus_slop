@@ -182,7 +182,8 @@ def test_label_height_grows_to_fit_wrapped_text(qapp) -> None:
     """Regression: stored label bounds are a minimum, not a hard clip.
 
     ``to_be.rsf`` stores 235x25 bounds for a two-line label; the renderer must
-    grow the drawing rect so the second line is not sliced.
+    grow the drawing rect so the second line is not sliced. The arrow carries
+    an explicit 10pt font here so the wrap maths match the pinned metrics.
     """
     name = "Базовые и актуализированные планы проектов"
     stored_w, stored_h = 235.0, 25.0
@@ -199,6 +200,9 @@ def test_label_height_grows_to_fit_wrapped_text(qapp) -> None:
             "name": name,
             "points": [[10.0, 10.0], [380.0, 10.0]],
             "show_text": True,
+            "font_name": BOX_FONT_FAMILY,
+            "font_size": FRAME_FONT_SIZE,
+            "font_style": "plain",
             "text_x": 20.0,
             "text_y": 40.0,
             "text_width": stored_w,
@@ -218,6 +222,46 @@ def test_label_height_grows_to_fit_wrapped_text(qapp) -> None:
     assert ink_rows, "no label text was painted"
     assert max(ink_rows) > 40 + stored_h - 1, "label was clipped to stored bounds"
     assert max(ink_rows) < 40 + needed, "label ink exceeds the fitted height"
+
+
+def test_arrow_label_default_font_is_8pt(qapp) -> None:
+    """Without font fields the label renders at the legacy default (8pt,
+    the original's DEFAULT_ARROW_FONT), not the old hardcoded 10pt."""
+
+    def _label_ink_rows(font_fields: dict) -> list[int]:
+        img = QImage(400, 80, QImage.Format.Format_ARGB32)
+        img.fill(QColor("#FFFFEB"))
+        painter = QPainter(img)
+        _paint_arrow(
+            painter,
+            {
+                "name": "Probe",
+                "points": [[10.0, 10.0], [380.0, 10.0]],
+                "show_text": True,
+                "text_x": 20.0,
+                "text_y": 10.0,
+                "text_width": 0.0,
+                "text_height": 16.0,
+                **font_fields,
+            },
+            0.0,
+        )
+        painter.end()
+        rows = []
+        for y in range(img.height()):
+            for x in range(img.width()):
+                c = img.pixelColor(x, y)
+                if c.red() < 120 and c.green() < 120 and c.blue() < 120:
+                    rows.append(y)
+                    break
+        return rows
+
+    default_rows = _label_ink_rows({})
+    explicit_8_rows = _label_ink_rows(
+        {"font_name": "Arial", "font_size": 8, "font_style": "plain"}
+    )
+    assert default_rows, "no label ink was rendered"
+    assert default_rows == explicit_8_rows  # default == Arial 8pt
 
 
 def test_short_box_uses_full_interior(qapp) -> None:

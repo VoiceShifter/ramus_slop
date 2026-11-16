@@ -165,6 +165,9 @@ class ArrowSegment:
     tilda_pos: float = 0.5
     stroke_style: int = 0
     color: str = "#000000"
+    font_name: str = "Arial"
+    font_size: int = 8  # legacy Ramus DEFAULT_ARROW_FONT is Dialog 8pt
+    font_style: str = "plain"  # plain | bold | italic | bold_italic
 
     @property
     def start_point(self) -> Optional[Point]:
@@ -234,6 +237,9 @@ class ArrowSegment:
             "tilda_pos": self.tilda_pos,
             "stroke_style": self.stroke_style,
             "color": self.color,
+            "font_name": self.font_name,
+            "font_size": self.font_size,
+            "font_style": self.font_style,
         }
 
     @classmethod
@@ -257,6 +263,9 @@ class ArrowSegment:
             tilda_pos=float(data.get("tilda_pos", 0.5)),
             stroke_style=int(data.get("stroke_style", 0)),
             color=str(data.get("color", "#000000")),
+            font_name=str(data.get("font_name", "Arial")),
+            font_size=int(data.get("font_size", 8)),
+            font_style=str(data.get("font_style", "plain")),
         )
 
 

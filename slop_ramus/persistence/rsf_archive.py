@@ -120,6 +120,191 @@ ATTR_ACTIVITY_NAME_DEFAULT = 55
 FONT_STYLE_TO_INT = {"plain": 0, "bold": 1, "italic": 2, "bold_italic": 3}
 FONT_STYLE_FROM_INT = {v: k for k, v in FONT_STYLE_TO_INT.items()}
 
+
+# ---------------------------------------------------------------------------
+# Sector visual attributes codec (VISUAL_ATTRIBUTES ByteA blob)
+# ---------------------------------------------------------------------------
+
+# The original PaintSector.saveVisual serialises stroke + font + color into
+# the sector's VISUAL_ATTRIBUTES blob with DataSaver primitives:
+#   boolean = 1 byte, integer = int32 LE, double = float64 LE,
+#   string = int32 length + UTF-8 bytes.
+#   stroke: BasicStroke -> bool(true) + width(double) + cap(int) +
+#                       join(int) + phase(double) + miter(double) +
+#                       dash_len(int) + dashes(double...)
+#           WayStroke -> bool(false) + int(-10 - type)
+#           ArrowedStroke -> bool(false) + int(-20 - type)
+#   font:  bool(null) + [bool(new) + name(string) + size(int) + style(int)
+#                        | int(index)]
+#   color: bool(new) + [r(int) + g(int) + b(int) | int(index)]
+
+
+class _VisualBlobReader:
+    """DataLoader-compatible primitive reader for visual attribute blobs."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+        self._pos = 0
+
+    def read_bool(self) -> bool:
+        b = self._data[self._pos]
+        self._pos += 1
+        return b != 0
+
+    def read_int(self) -> int:
+        val = struct.unpack_from("<i", self._data, self._pos)[0]
+        self._pos += 4
+        return val
+
+    def read_double(self) -> float:
+        val = struct.unpack_from("<d", self._data, self._pos)[0]
+        self._pos += 8
+        return val
+
+    def read_string(self) -> str:
+        length = self.read_int()
+        s = self._data[self._pos : self._pos + length].decode(
+            "utf-8", errors="replace"
+        )
+        self._pos += length
+        return s
+
+    @property
+    def exhausted(self) -> bool:
+        return self._pos >= len(self._data)
+
+
+def decode_visual_attributes(blob: bytes) -> dict[str, Any] | None:
+    """Decode a sector VISUAL_ATTRIBUTES blob into visual property values.
+
+    Returns a dict with stroke_style / font_name / font_size / font_style /
+    color, or None when the blob is empty or malformed (the original falls
+    back to defaults in that case).
+    """
+    if not blob:
+        return None
+    reader = _VisualBlobReader(blob)
+    try:
+        stroke_style = 0
+        if reader.read_bool():
+            # BasicStroke: match our 15 basic styles by width and dash count
+            width = reader.read_double()
+            reader.read_int()  # end cap
+            reader.read_int()  # line join
+            reader.read_double()  # dash phase
+            reader.read_double()  # miter limit
+            dash_len = reader.read_int()
+            for _ in range(max(0, dash_len)):
+                reader.read_double()
+            a = min(4, max(0, round(width - 0.5)))
+            if dash_len == 2:
+                stroke_style = 3 * a + 1  # dashed
+            elif dash_len == 4:
+                stroke_style = 3 * a + 2  # dash-dot
+            else:
+                stroke_style = 3 * a  # solid
+        else:
+            code = reader.read_int()
+            if -12 <= code <= -10:
+                stroke_style = 18 - (code + 10)  # WayStroke type
+            elif -22 <= code <= -20:
+                stroke_style = 15 - (code + 20)  # ArrowedStroke type
+            # non-negative: shared stroke index - keep default
+
+        font_name, font_size, font_style = "Arial", 8, "plain"
+        if not reader.exhausted and not reader.read_bool():
+            if reader.read_bool():  # new font record
+                font_name = reader.read_string()
+                font_size = reader.read_int()
+                font_style = FONT_STYLE_FROM_INT.get(reader.read_int(), "plain")
+            else:
+                reader.read_int()  # shared font index - keep default
+
+        color = "#000000"
+        if not reader.exhausted and reader.read_bool():
+            r = reader.read_int() & 0xFF
+            g = reader.read_int() & 0xFF
+            b = reader.read_int() & 0xFF
+            color = f"#{r:02X}{g:02X}{b:02X}"
+        elif not reader.exhausted:
+            reader.read_int()  # shared color index - keep default
+    except (struct.error, IndexError):
+        return None
+    return {
+        "stroke_style": stroke_style,
+        "font_name": font_name,
+        "font_size": font_size,
+        "font_style": font_style,
+        "color": color,
+    }
+
+
+def encode_visual_attributes(
+    stroke_style: int, font_name: str, font_size: int, font_style: str, color: str
+) -> bytes:
+    """Serialise sector visuals into the original VISUAL_ATTRIBUTES format."""
+    out = bytearray()
+
+    def w_bool(v: bool) -> None:
+        out.append(1 if v else 0)
+
+    def w_int(v: int) -> None:
+        out.extend(struct.pack("<i", v))
+
+    def w_double(v: float) -> None:
+        out.extend(struct.pack("<d", v))
+
+    if 15 <= stroke_style <= 17:
+        w_bool(False)
+        w_int(-20 - (stroke_style - 15))  # ArrowedStroke type
+    elif 18 <= stroke_style <= 20:
+        w_bool(False)
+        w_int(-10 - (stroke_style - 18))  # WayStroke type
+    else:
+        a = min(4, max(0, stroke_style // 3))
+        pattern = stroke_style % 3 if 0 <= stroke_style <= 14 else 0
+        m = a + 1
+        w_bool(True)
+        w_double(a + 0.5)  # line width
+        w_int(2)  # BasicStroke.CAP_SQUARE
+        w_int(0)  # BasicStroke.JOIN_MITER
+        w_double(0.0)  # dash phase
+        w_double(1.0)  # miter limit
+        if pattern == 0:
+            w_int(-1)  # no dash array
+        elif pattern == 1:
+            w_int(2)
+            w_double(5.0 * m)
+            w_double(5.0 * m)
+        else:
+            w_int(4)
+            w_double(5.0 * m)
+            w_double(5.0 * m)
+            w_double(float(m))
+            w_double(5.0 * m)
+
+    w_bool(False)  # font not null
+    w_bool(True)  # new font record
+    font_bytes = font_name.encode("utf-8")
+    w_int(len(font_bytes))
+    out.extend(font_bytes)
+    w_int(font_size)
+    w_int(FONT_STYLE_TO_INT.get(font_style, 0))
+
+    hex_color = color.lstrip("#")
+    if len(hex_color) == 6:
+        r = int(hex_color[0:2], 16)
+        g = int(hex_color[2:4], 16)
+        b = int(hex_color[4:6], 16)
+    else:
+        r, g, b = 0, 0, 0
+    w_bool(True)  # new color record
+    w_int(r)
+    w_int(g)
+    w_int(b)
+
+    return bytes(out)
+
 ACTIVE_BRANCH_ID = 0
 DELETED_BRANCH_MAX = 2147483647
 
@@ -736,15 +921,23 @@ class RSFMetamodelMapper:
             st_obj = diagram.find_stream(str(st_link)) if st_link is not None else None
             st_name = st_obj.name if st_obj else ""
 
+            s_elem = next((s for s in sectors if s.get("ELEMENT_ID") == sid), None)
             if not st_name:
                 # Check alternative text or element name
-                s_elem = next((s for s in sectors if s.get("ELEMENT_ID") == sid), None)
                 if s_elem and s_elem.get("ALTERNATIVE_TEXT"):
                     st_name = str(s_elem["ALTERNATIVE_TEXT"])
                 else:
                     el_rec = next((e for e in elements if e.get("ELEMENT_ID") == sid), None)
                     if el_rec and el_rec.get("ELEMENT_NAME"):
                         st_name = str(el_rec["ELEMENT_NAME"])
+
+            # Visual attributes: stroke / font / color blob
+            vis = s_elem.get("VISUAL_ATTRIBUTES") if s_elem else None
+            visual = (
+                decode_visual_attributes(bytes(vis))
+                if isinstance(vis, (bytes, bytearray)) and vis
+                else None
+            )
 
             segment = ArrowSegment(
                 id=str(sid),
@@ -758,6 +951,11 @@ class RSFMetamodelMapper:
                 text_bounds=tb,
                 show_tilda=show_tilda,
                 tilda_pos=tilda_pos,
+                stroke_style=visual["stroke_style"] if visual else 0,
+                color=visual["color"] if visual else "#000000",
+                font_name=visual["font_name"] if visual else "Arial",
+                font_size=visual["font_size"] if visual else 8,
+                font_style=visual["font_style"] if visual else "plain",
             )
             diagram.add_segment(segment)
 
@@ -1096,7 +1294,13 @@ class RSFMetamodelMapper:
                         "ELEMENT_ID": sid,
                         "SHOW_TEXT": 1 if seg.show_text else 0,
                         "TEXT_ALIGMENT": 0,
-                        "VISUAL_ATTRIBUTES": b"",
+                        "VISUAL_ATTRIBUTES": encode_visual_attributes(
+                            seg.stroke_style,
+                            seg.font_name,
+                            seg.font_size,
+                            seg.font_style,
+                            seg.color,
+                        ),
                         "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
                     })
                 if other_table is not None:
