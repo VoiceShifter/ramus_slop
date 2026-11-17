@@ -32,6 +32,7 @@ Features (matching the tier1 GUI contracts, features 35-41):
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import re
@@ -46,6 +47,7 @@ from PySide6.QtCore import (
     QRectF,
     QSize,
     Qt,
+    Signal,
 )
 from PySide6.QtGui import (
     QAction,
@@ -635,6 +637,25 @@ class GUICommand:
 
     def redo(self) -> None:
         self.execute()
+
+
+class CompositeCommand(GUICommand):
+    """Apply several commands as ONE undo step (no partial undo)."""
+
+    def __init__(self, commands: list[GUICommand]) -> None:
+        self.commands = list(commands)
+
+    def execute(self) -> None:
+        for cmd in self.commands:
+            cmd.execute()
+
+    def undo(self) -> None:
+        for cmd in reversed(self.commands):
+            cmd.undo()
+
+    def redo(self) -> None:
+        for cmd in self.commands:
+            cmd.redo()
 
 
 class AddBoxCommand(GUICommand):
@@ -3117,7 +3138,16 @@ class EditorCanvas(QWidget):
 
 
 class EditorWindow(QMainWindow):
-    """Main editor window: canvas + properties panel + menus + undo stack."""
+    """Main editor window: canvas + properties panel + menus + undo stack.
+
+    Signals:
+        modelChanged      the document changed (edit, undo, redo, load)
+        selectionChanged  the selected element changed
+    These drive the live MCP server's revision counter and change feed.
+    """
+
+    modelChanged = Signal()
+    selectionChanged = Signal()
 
     def __init__(self, path: str | None = None) -> None:
         super().__init__()
@@ -3166,6 +3196,11 @@ class EditorWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             app.installEventFilter(self)
+
+        # Live MCP server: disabled until the user enables it (MCP… button).
+        from slop_ramus.mcp.live import LiveMcpServer
+
+        self.mcp = LiveMcpServer(self)
 
         self._build_toolbar()
         self._build_menus()
@@ -3231,12 +3266,14 @@ class EditorWindow(QMainWindow):
         self._show_selection()
         self.canvas.update()
 
+        self.selectionChanged.emit()
     def push_command(self, cmd: GUICommand) -> None:
         self.undo_stack.push(cmd)
         self._dirty = True
         self._show_selection()
         self.canvas.update()
         self._update_status()
+        self.modelChanged.emit()
 
     # -- file loading / saving ------------------------------------------------
 
@@ -3538,6 +3575,7 @@ class EditorWindow(QMainWindow):
             self._show_selection()
             self.canvas.update()
             self._update_status()
+            self.modelChanged.emit()
 
     def redo(self) -> None:
         if self.undo_stack.redo():
@@ -3545,6 +3583,7 @@ class EditorWindow(QMainWindow):
             self._show_selection()
             self.canvas.update()
             self._update_status()
+            self.modelChanged.emit()
 
     # -- hierarchy ------------------------------------------------------------
 
@@ -3789,7 +3828,15 @@ class EditorWindow(QMainWindow):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
         )
         tb.addWidget(spacer)
+        add("MCP server", self.open_mcp_dialog, "diagnostics")
         add("Settings", self.toggle_settings_drawer, "settings")
+
+    def open_mcp_dialog(self) -> None:
+        """Open the MCP server control dialog (enable/disable + copy config)."""
+        from slop_ramus.mcp_dialog import McpDialog
+
+        dialog = McpDialog(self.mcp, self)
+        dialog.exec()
 
     def _new_model(self) -> None:
         """Start an empty model (context diagram with no boxes yet)."""
@@ -3999,6 +4046,9 @@ class EditorWindow(QMainWindow):
         self._action(file_menu, "Export All Levels (PNG)…", "", lambda: self._export_all_levels("png"))
         self._action(file_menu, "Export All Levels (SVG)…", "", lambda: self._export_all_levels("svg"))
         file_menu.addSeparator()
+        file_menu.addSeparator()
+        self._action(file_menu, "&MCP Server…", "", self.open_mcp_dialog)
+        file_menu.addSeparator()
         self._action(file_menu, "&Quit", "Ctrl+Q", self.close)
 
         edit_menu = self.menuBar().addMenu("&Edit")
@@ -4135,6 +4185,12 @@ class EditorWindow(QMainWindow):
             return
         self.statusBar().showMessage(f"Exported {path}")
 
+
+    def closeEvent(self, event: Any) -> None:
+        """Stop the MCP server when the window closes."""
+        with contextlib.suppress(RuntimeError, TypeError):
+            self.mcp.stop()
+        super().closeEvent(event)
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point for ``python -m slop_ramus.editor [model_path]``."""

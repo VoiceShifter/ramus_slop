@@ -1,0 +1,458 @@
+"""Tests for the live MCP server bound to the running editor.
+
+Split in two layers:
+  * dispatch-level tests drive ``LiveMcpServer._dispatch`` directly (fast, no
+    network) and cover every tool, the revision protocol and read-only mode;
+  * transport tests exercise the real loopback HTTP endpoint with the official
+    MCP SDK client and with raw requests (auth, Host/Origin hardening).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+import time
+from concurrent.futures import Future
+from typing import Any
+
+import pytest
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+from slop_ramus.core.enums import ConnectionType, PortSide
+from slop_ramus.core.geometry import FRectangle, Point
+from slop_ramus.core.metamodel import ActivityBox, ArrowSegment, Port
+from slop_ramus.editor import EditorWindow
+from slop_ramus.mcp.live import LiveMcpServer
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def qapp(headless_env: str):
+    inst = QApplication.instance()
+    if inst is not None and not isinstance(inst, QApplication):
+        pytest.skip("a plain QGuiApplication blocks widget creation")
+    yield inst if inst is not None else QApplication([])
+
+
+@pytest.fixture
+def model_window(qapp, monkeypatch):
+    """Editor with two boxes and one routed arrow, MCP enabled read/write."""
+    monkeypatch.setattr(
+        QMessageBox,
+        "critical",
+        staticmethod(lambda *a, **k: QMessageBox.StandardButton.Ok),
+    )
+    win = EditorWindow()
+    win.resize(1180, 760)
+    win.show()
+    qapp.processEvents()
+    diag = win.active_diagram()
+    diag.add_activity(ActivityBox("b1", "A1", "Receive Order", FRectangle(100, 100, 160, 80)))
+    diag.add_activity(ActivityBox("b2", "A2", "Ship Order", FRectangle(500, 300, 160, 80)))
+    diag.add_segment(
+        ArrowSegment(
+            "s1", "st1", "Flow",
+            Port(PortSide.RIGHT, ConnectionType.FUNCTION, activity_id="b1"),
+            Port(PortSide.LEFT, ConnectionType.FUNCTION, activity_id="b2"),
+            points=[Point(260, 140), Point(420, 140), Point(420, 340), Point(500, 340)],
+        )
+    )
+    win.modelChanged.emit()
+    win.mcp._enabled = True
+    win.mcp.allow_writes = True
+    win.mcp._generation = 1
+    yield win
+    win.mcp.stop()
+
+
+def call(server: LiveMcpServer, operation: str, **arguments: Any) -> Any:
+    """Dispatch one MCP operation on the Qt thread and return its result."""
+    future: Future = Future()
+    if operation not in {"get_model", "get_diagram", "get_selection", "find",
+                         "validate", "render_svg", "wait_for_change"}:
+        arguments.setdefault("expected_revision", server.revision)
+    server._dispatch(operation, dict(arguments), server._generation, future)
+    return future.result(timeout=5)
+
+
+def call_error(server: LiveMcpServer, operation: str, **arguments: Any) -> str:
+    with pytest.raises(Exception) as info:
+        call(server, operation, **arguments)
+    return str(info.value)
+
+
+# ---------------------------------------------------------------------------
+# Dispatch-level: reads
+# ---------------------------------------------------------------------------
+
+
+def test_get_model_snapshot(model_window) -> None:
+    snap = call(model_window.mcp, "get_model")
+
+    assert snap["revision"] >= 1
+    assert snap["allow_writes"] is True
+    assert len(snap["diagrams"]) == 1
+    diag = snap["diagrams"][0]
+    assert diag["node_index"] == "A0"
+    assert {a["name"] for a in diag["activities"]} == {"Receive Order", "Ship Order"}
+    assert diag["arrows"][0]["name"] == "Flow"
+    assert diag["arrows"][0]["start"] == {
+        "type": "activity", "side": "right", "activity_id": "b1"
+    }
+    assert snap["view"]["active_node"] == "A0"
+    # No file-system paths leak into the snapshot
+    assert "/home/" not in json.dumps(snap)
+
+
+def test_get_diagram_and_selection(model_window) -> None:
+    diag = call(model_window.mcp, "get_diagram", node="A0")
+    assert len(diag["activities"]) == 2
+
+    assert call(model_window.mcp, "get_selection")["selection"] is None
+    model_window.select("b1")
+    sel = call(model_window.mcp, "get_selection")
+    assert sel["selection"]["name"] == "Receive Order"
+    assert sel["node"] == "A0"
+
+
+def test_find_matches_activities_and_arrows(model_window) -> None:
+    hits = call(model_window.mcp, "find", query="order")["matches"]
+    names = {h["name"] for h in hits}
+    assert names == {"Receive Order", "Ship Order"}
+    assert all(h["kind"] == "activity" for h in hits)
+
+    flow = call(model_window.mcp, "find", query="flow")["matches"]
+    assert flow[0]["kind"] == "arrow"
+
+
+def test_validate_reports_fips_issues(model_window) -> None:
+    reports = call(model_window.mcp, "validate")["reports"]
+    assert reports[0]["node"] == "A0"
+    codes = {i["code"] for i in reports[0]["issues"]}
+    assert "ICOM_CONTROL_MISSING" in codes
+
+
+def test_render_svg_returns_markup(model_window) -> None:
+    svg = call(model_window.mcp, "render_svg", width=600, height=400)["svg"]
+    assert svg.startswith("<?xml")
+    assert "<svg" in svg and "</svg>" in svg
+
+
+# ---------------------------------------------------------------------------
+# Dispatch-level: writes + revision protocol
+# ---------------------------------------------------------------------------
+
+
+def test_add_activity_bumps_revision_and_is_undoable(model_window) -> None:
+    before = model_window.mcp.revision
+    result = call(model_window.mcp, "add_activity", name="Verify Payment")
+
+    assert result["revision"] == before + 1
+    assert result["changed"] is True
+    diag = model_window.active_diagram()
+    assert any(a.name == "Verify Payment" for a in diag.activities)
+
+    model_window.undo()
+    assert not any(a.name == "Verify Payment" for a in diag.activities)
+
+
+def test_stale_revision_is_rejected(model_window) -> None:
+    server = model_window.mcp
+    stale = server.revision - 1
+    message = call_error(
+        server, "add_activity", name="Nope", expected_revision=stale
+    )
+    assert "Stale revision" in message
+    assert not any(
+        a.name == "Nope" for a in model_window.active_diagram().activities
+    )
+
+
+def test_set_activity_changes_properties_and_bounds(model_window) -> None:
+    call(
+        model_window.mcp,
+        "set_activity",
+        activity_id="b1",
+        name="Renamed",
+        background_color="#FFEEDD",
+        width=200.0,
+    )
+    box = model_window.active_diagram().find_activity("b1")
+    assert box.name == "Renamed"
+    assert box.background_color == "#FFEEDD"
+    assert box.bounds.width == 200.0
+
+
+def test_add_arrow_routes_and_set_arrow_updates(model_window) -> None:
+    result = call(
+        model_window.mcp,
+        "add_arrow",
+        name="Confirmation",
+        source={"type": "activity", "activity_id": "b1", "side": "bottom"},
+        target={"type": "border", "side": "bottom"},
+    )
+    seg = model_window.active_diagram().find_segment(result["arrow_id"])
+    assert seg is not None
+    assert seg.is_manhattan()
+
+    call(model_window.mcp, "set_arrow", arrow_id=result["arrow_id"], color="#CC0000")
+    assert seg.color == "#CC0000"
+
+
+def test_delete_activity_cascades_its_arrows(model_window) -> None:
+    diag = model_window.active_diagram()
+    assert diag.find_segment("s1") is not None
+
+    call(model_window.mcp, "delete_activity", activity_id="b1")
+
+    assert diag.find_activity("b1") is None
+    assert diag.find_segment("s1") is None
+
+    model_window.undo()
+    assert diag.find_activity("b1") is not None
+    assert diag.find_segment("s1") is not None
+
+
+def test_detach_arrow_end_retracts_to_stub(model_window) -> None:
+    call(model_window.mcp, "detach_arrow_end", arrow_id="s1", end="start")
+    seg = model_window.active_diagram().find_segment("s1")
+    assert seg.start_port.connection_type == ConnectionType.BORDER
+    assert seg.points[0].x == pytest.approx(260.0 + 30.0)
+
+
+def test_decompose_activity_creates_child(model_window) -> None:
+    result = call(model_window.mcp, "decompose_activity", activity_id="b1")
+    root = model_window._root
+    child = root.find_diagram_by_node(result["node"])
+    assert child is not None
+    assert child.parent_activity_id == "b1"
+    assert root.find_activity("b1").decomposition_id == child.id
+
+
+def test_undo_redo_through_mcp(model_window) -> None:
+    before = len(model_window.active_diagram().activities)
+    call(model_window.mcp, "add_activity", name="Temp")
+    assert len(model_window.active_diagram().activities) == before + 1
+
+    call(model_window.mcp, "undo")
+    assert len(model_window.active_diagram().activities) == before
+
+    call(model_window.mcp, "redo")
+    assert len(model_window.active_diagram().activities) == before + 1
+
+
+def test_set_view_drives_the_desktop(model_window) -> None:
+    call(model_window.mcp, "set_view", zoom=1.75, select="b1")
+    assert model_window._zoom == pytest.approx(1.75)
+    assert model_window.selected_id() == "b1"
+
+
+def test_read_only_mode_rejects_writes(model_window) -> None:
+    model_window.mcp.allow_writes = False
+    message = call_error(model_window.mcp, "add_activity", name="Nope")
+    assert "Read-only" in message
+
+
+def test_stop_revokes_access(model_window) -> None:
+    server = model_window.mcp
+    generation = server._generation
+    server.stop()
+    future: Future = Future()
+    server._dispatch("get_model", {}, generation, future)
+    with pytest.raises(Exception, match="revoked"):
+        future.result(timeout=5)
+
+
+# ---------------------------------------------------------------------------
+# Transport: real loopback HTTP
+# ---------------------------------------------------------------------------
+
+
+def _pump_until(app, predicate, timeout: float = 20.0) -> None:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        app.processEvents()
+        if predicate():
+            return
+        time.sleep(0.01)
+    raise AssertionError("condition not reached")
+
+
+def _serve(model_window, qapp, allow_writes: bool = True) -> LiveMcpServer:
+    server = model_window.mcp
+    server.start(0, allow_writes)
+    _pump_until(qapp, lambda: server.running)
+    return server
+
+
+def _http(app, server: LiveMcpServer, payload: dict, headers: dict | None = None) -> Any:
+    """POST one JSON-RPC message, pumping Qt while the worker thread waits."""
+    import httpx
+
+    head = {
+        "Authorization": f"Bearer {server.token}",
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+    }
+    head.update(headers or {})
+    box: dict[str, Any] = {}
+
+    def worker() -> None:
+        try:
+            box["response"] = httpx.post(
+                server.url, headers=head, json=payload, timeout=20, trust_env=False
+            )
+        except Exception as error:  # noqa: BLE001 - reported to the test
+            box["error"] = error
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    while thread.is_alive():
+        app.processEvents()
+        time.sleep(0.005)
+    thread.join()
+    if "error" in box:
+        raise box["error"]
+    return box["response"]
+
+
+def test_transport_serves_tools_and_executes(model_window, qapp) -> None:
+    server = _serve(model_window, qapp)
+    try:
+        init = _http(
+            qapp, server,
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+             "params": {"protocolVersion": "2024-11-05", "capabilities": {},
+                        "clientInfo": {"name": "t", "version": "0"}}},
+        )
+        assert init.status_code == 200
+        assert init.json()["result"]["serverInfo"]["name"] == "Slop Ramus"
+
+        listing = _http(
+            qapp, server,
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        )
+        names = {t["name"] for t in listing.json()["result"]["tools"]}
+        assert {"get_model", "add_activity", "set_arrow", "render_svg",
+                "wait_for_change", "validate"} <= names
+
+        added = _http(
+            qapp, server,
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+             "params": {"name": "add_activity",
+                        "arguments": {"expected_revision": server.revision,
+                                      "name": "Over HTTP"}}},
+        )
+        assert added.status_code == 200
+        assert added.json()["result"]["isError"] is False
+        assert any(
+            a.name == "Over HTTP" for a in model_window.active_diagram().activities
+        ), "the edit must be visible in the live editor"
+    finally:
+        server.stop()
+
+
+def test_transport_rejects_bad_token_host_and_browser_origin(model_window, qapp) -> None:
+    server = _serve(model_window, qapp)
+    try:
+        body = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+        assert _http(qapp, server, body, {"Authorization": "Bearer wrong"}).status_code == 401
+        assert _http(qapp, server, body, {"Origin": "http://evil.test"}).status_code == 403
+        assert _http(qapp, server, body, {"Host": "evil.test"}).status_code == 421
+    finally:
+        server.stop()
+
+
+def test_read_only_transport_advertises_only_read_tools(model_window, qapp) -> None:
+    server = _serve(model_window, qapp, allow_writes=False)
+    try:
+        listing = _http(
+            qapp, server,
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        )
+        names = {t["name"] for t in listing.json()["result"]["tools"]}
+        assert names == {
+            "get_model", "get_diagram", "get_selection", "find",
+            "validate", "render_svg", "wait_for_change",
+        }
+    finally:
+        server.stop()
+
+
+def test_configuration_json_carries_url_and_token(model_window, qapp) -> None:
+    server = _serve(model_window, qapp)
+    try:
+        config = json.loads(server.configuration())
+        entry = config["mcpServers"]["ramus"]
+        assert entry["type"] == "http"
+        assert entry["url"] == server.url
+        assert entry["headers"]["Authorization"] == f"Bearer {server.token}"
+    finally:
+        server.stop()
+
+
+def test_sdk_client_round_trip_and_realtime(model_window, qapp) -> None:
+    """Official MCP SDK client: read, mutate, and observe the live change."""
+    import httpx2
+    from mcp import Client
+    from mcp.client.streamable_http import streamable_http_client
+
+    server = _serve(model_window, qapp)
+    seen: dict[str, Any] = {}
+
+    async def scenario(client) -> None:
+        before = json.loads((await client.call_tool("get_model", {})).content[0].text)
+        seen["before"] = before
+        added = await client.call_tool(
+            "add_activity",
+            {"expected_revision": before["revision"], "name": "From SDK"},
+        )
+        seen["added"] = added
+        after = json.loads((await client.call_tool("get_model", {})).content[0].text)
+        seen["after"] = after
+        seen["wait"] = json.loads(
+            (await client.call_tool(
+                "wait_for_change",
+                {"since_revision": before["revision"], "timeout_ms": 2000},
+            )).content[0].text
+        )
+
+    def runner() -> None:
+        async def main() -> None:
+            async with (
+                httpx2.AsyncClient(
+                    headers={"Authorization": f"Bearer {server.token}"},
+                    trust_env=False,
+                ) as http,
+                Client(
+                    streamable_http_client(server.url, http_client=http),
+                    raise_exceptions=False,
+                ) as client,
+            ):
+                await scenario(client)
+
+        asyncio.run(main())
+
+    try:
+        thread = threading.Thread(target=runner, daemon=True)
+        thread.start()
+        _pump_until(qapp, lambda: not thread.is_alive(), timeout=40)
+        thread.join(timeout=5)
+    finally:
+        server.stop()
+
+    before, after = seen["before"], seen["after"]
+    assert seen["added"].is_error is False
+    assert after["revision"] == before["revision"] + 1
+    assert len(after["diagrams"][0]["activities"]) == (
+        len(before["diagrams"][0]["activities"]) + 1
+    )
+    assert seen["wait"]["changed"] is True
+    # The MCP edit landed in the live desktop document
+    assert any(
+        a.name == "From SDK" for a in model_window.active_diagram().activities
+    )

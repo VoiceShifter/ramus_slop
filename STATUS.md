@@ -124,6 +124,32 @@ grab-priority fix, safe numeric conversion helpers.
 | delete_element | ✅ | Idempotent |
 | export_diagram | ✅ | PNG/SVG, optional SVG in response |
 
+The table above is the **headless stdio server** (`python -m slop_ramus.mcp.server`).
+It operates on a document JSON file, so it works without a GUI.
+
+### Live MCP server (`slop_ramus/mcp/live.py` + `transport.py` + `mcp_dialog.py`)
+
+A second, richer server that attaches to the **running editor** and edits the
+live document. Nothing listens until it is enabled (toolbar **MCP server**
+button or *File → MCP Server…*); each enable mints a fresh bearer token.
+
+| Feature | Status | Notes |
+|---------|--------|-------|
+| Transport | ✅ | Official `mcp` SDK, Streamable HTTP, stateless, JSON responses |
+| Security | ✅ | Loopback-only Host allow-list, `Origin` refused (blocks browser/DNS-rebinding), bearer token via `compare_digest`, 256 KB body cap |
+| Access modes | ✅ | Read-only by default; write tools are only *registered* when the user enables edits |
+| Optimistic concurrency | ✅ | Every mutation must echo `expected_revision`; stale requests are rejected. Revision increments on any document change, including human edits |
+| Real-time | ✅ | Edits land in the open window immediately; `wait_for_change` long-polls the revision (never blocks Qt) |
+| Thread safety | ✅ | Every document access is queued onto the Qt thread; HTTP thread never touches a `Diagram` |
+| Revocation | ✅ | `generation` counter invalidates in-flight work on stop/restart |
+| Busy guard | ✅ | Mutations refused while a modal dialog is open or the mouse is held |
+| Read tools | ✅ | `get_model`, `get_diagram`, `get_selection`, `find`, `validate`, `render_svg`, `wait_for_change` |
+| Write tools | ✅ | `add_activity`, `set_activity`, `delete_activity`, `add_arrow`, `set_arrow`, `delete_arrow`, `detach_arrow_end`, `decompose_activity`, `set_view`, `undo`, `redo` |
+| Resources | ✅ | `ramus://model` (JSON), `ramus://model/svg` (live SVG) |
+| Prompt | ✅ | `model-review` (FIPS 183 / ICOM review workflow) |
+| No file access | ✅ | SVG is returned inline; no paths are exposed or accepted |
+| Tests | ✅ | `tests/e2e/test_mcp_live.py` — 21 tests: every tool, revision protocol, read-only gating, auth/Host/Origin hardening, and a full SDK-client round-trip proving a live edit reaches the GUI |
+
 ---
 
 ## 2. What is NOT implemented (feature parity gaps)
