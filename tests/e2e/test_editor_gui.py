@@ -1793,3 +1793,50 @@ def test_toolbar_icons_visible_in_light_and_dark_themes(qapp) -> None:
 
     qapp.setPalette(original)
 
+def test_editor_canvas_panning(qapp) -> None:
+    """Middle-click and space+click both start a canvas pan; zoom_fit resets it."""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    win = EditorWindow()
+    win.resize(1180, 760)
+    win.show()
+    qapp.processEvents()
+    canvas = win.canvas
+
+    # Middle-click pan
+    QTest.mousePress(canvas, Qt.MouseButton.MiddleButton, pos=QPoint(400, 300))
+    qapp.processEvents()
+    assert canvas._panning is True
+    QTest.mouseMove(canvas, QPoint(450, 350))
+    qapp.processEvents()
+    assert win._pan_x == 50.0 and win._pan_y == 50.0
+    QTest.mouseRelease(canvas, Qt.MouseButton.MiddleButton, pos=QPoint(450, 350))
+    qapp.processEvents()
+    assert canvas._panning is False
+
+    # Reset and test space+click pan
+    win._pan_x = 0.0
+    win._pan_y = 0.0
+    QTest.keyPress(canvas, Qt.Key.Key_Space)
+    qapp.processEvents()
+    assert canvas._space_held is True
+    QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=QPoint(400, 300))
+    qapp.processEvents()
+    assert canvas._panning is True, "space+click must start a pan"
+    QTest.mouseMove(canvas, QPoint(380, 320))
+    qapp.processEvents()
+    assert win._pan_x == -20.0 and win._pan_y == 20.0
+    QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=QPoint(380, 320))
+    qapp.processEvents()
+    QTest.keyRelease(canvas, Qt.Key.Key_Space)
+    qapp.processEvents()
+    assert canvas._panning is False
+    assert canvas._space_held is False
+
+    # zoom_fit resets pan
+    win._pan_x = 100.0
+    win._pan_y = 50.0
+    win.zoom_fit()
+    assert win._pan_x == 0.0 and win._pan_y == 0.0
+

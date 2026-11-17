@@ -1071,6 +1071,9 @@ class EditorCanvas(QWidget):
         self._ghost_segments: list[list[Point]] | None = None
         self._border_src: PortSide | None = None
         self._hover_strip: PortSide | None = None
+        self._panning: bool = False
+        self._pan_start: tuple[float, float] | None = None
+        self._space_held: bool = False
 
     # -- coordinate mapping ------------------------------------------------
 
@@ -1078,8 +1081,8 @@ class EditorCanvas(QWidget):
         diag = self._win.active_diagram()
         w, h = diag.width, diag.height
         scale = min(self.width() / w, self.height() / h) * self._win.zoom
-        ox = (self.width() - w * scale) / 2.0
-        oy = (self.height() - h * scale) / 2.0
+        ox = (self.width() - w * scale) / 2.0 - self._win._pan_x
+        oy = (self.height() - h * scale) / 2.0 - self._win._pan_y
         return scale, ox, oy
 
     def _client_offset(self) -> float:
@@ -1792,6 +1795,8 @@ class EditorCanvas(QWidget):
         self._shaft_move = None
         self._endpoint = None
         self._ghost_segments = None
+        self._panning = False
+        self._pan_start = None
         self.update()
 
     def _mode_arrow_click(self, p: Point) -> None:
@@ -1824,6 +1829,14 @@ class EditorCanvas(QWidget):
         self.update()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
+        # Middle-click or space+click starts a canvas pan at any zoom level.
+        if event.button() == Qt.MouseButton.MiddleButton or (
+            event.button() == Qt.MouseButton.LeftButton and self._space_held
+        ):
+            self._panning = True
+            self._pan_start = (event.position().x(), event.position().y())
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            return
         if event.button() == Qt.MouseButton.RightButton:
             self._cancel_interactions()
             return
@@ -1922,6 +1935,12 @@ class EditorCanvas(QWidget):
         self._win.select(None)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._panning and self._pan_start is not None:
+            dx = event.position().x() - self._pan_start[0]
+            dy = event.position().y() - self._pan_start[1]
+            self._pan_start = (event.position().x(), event.position().y())
+            self._win.pan_by(dx, dy)
+            return
         p = self._to_logical(event.position())
         snap = self._win.snap_enabled
         if self._mode_src is not None:
@@ -2072,6 +2091,13 @@ class EditorCanvas(QWidget):
         return FRectangle(left, top, right - left, bottom - top)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if self._panning and event.button() in (
+            Qt.MouseButton.LeftButton, Qt.MouseButton.MiddleButton
+        ):
+            self._panning = False
+            self._pan_start = None
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            return
         if event.button() != Qt.MouseButton.LeftButton:
             return
         p = self._to_logical(event.position())
@@ -2384,6 +2410,12 @@ class EditorCanvas(QWidget):
             return Point(ref.x, PART_SPACE)
         return Point(ref.x, client_h - PART_SPACE)
 
+    def keyReleaseEvent(self, event: Any) -> None:
+        if event.key() == Qt.Key.Key_Space:
+            self._space_held = False
+            return
+        super().keyReleaseEvent(event)
+
     def wheelEvent(self, event: Any) -> None:
         if event.angleDelta().y() > 0:
             self._win.zoom_in()
@@ -2391,6 +2423,9 @@ class EditorCanvas(QWidget):
             self._win.zoom_out()
 
     def keyPressEvent(self, event: Any) -> None:
+        if event.key() == Qt.Key.Key_Space:
+            self._space_held = True
+            return
         if event.key() == Qt.Key.Key_Delete:
             self._win.delete_selected()
         elif event.key() == Qt.Key.Key_Escape:
@@ -2856,8 +2891,19 @@ class EditorWindow(QMainWindow):
         self.canvas.update()
         self._update_status()
 
+    _pan_x: float = 0.0
+    _pan_y: float = 0.0
+
+    def pan_by(self, dx: float, dy: float) -> None:
+        """Pan the canvas by (dx, dy) device pixels."""
+        self._pan_x += dx
+        self._pan_y += dy
+        self.canvas.update()
+
     def zoom_fit(self) -> None:
         self._zoom = 1.0
+        self._pan_x = 0.0
+        self._pan_y = 0.0
         self.canvas.update()
         self._update_status()
 
