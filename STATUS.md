@@ -84,6 +84,7 @@ upstream spelling *is* the compatibility guarantee.
 | Project name (shrinks to fit) | ✅ | Wrapped + top-aligned, no overlap |
 | Activity boxes (fill, border, name, node code, tick) | ✅ | Cosmetic pen, auto-shrink font, tight fit |
 | Arrows (single cosmetic-pen polyline) | ✅ | Uniform 1px at every zoom, no 45° segments |
+| Rounded arrow bends | ✅ | Every interior corner is drawn as a circular fillet (`ARROW_ROTATE_WIDTH = 5 pt`), matching `ArrowPainter`'s corner arcs, instead of a hard miter. The core already exposed the geometry (`compute_corner_arc`); `render._stroke_shaft` now builds a `QPainterPath` of tangent-in -> sampled arc -> tangent-out per bend. The radius self-clamps to half the shorter leg, so tight elbows cannot overlap. Verified by pixel probes (vertex cut, arc inked, legs intact) and a zoomed visual check |
 | Arrowheads (6×8pt, only at function entries) | ✅ | |
 | Arrow labels (per-arrow font, effective bounds) | ✅ | Default 8pt (legacy DEFAULT_ARROW_FONT) |
 | Merged-arrow labels (SHOW_TEXT=0 hides branches) | ✅ | |
@@ -241,7 +242,7 @@ button or *File → MCP Server…*); each enable mints a fresh bearer token.
 | `tests/e2e/test_adversarial_m0_challenger2.py` | 28 | Edge cases: zero-size, negative coords, huge values, unicode |
 | `tests/e2e/test_adversarial_m1_challenger1.py` | 59 | Persistence attacks: corrupt blobs, circular refs, id collisions |
 | `tests/e2e/test_adversarial_m1_challenger2.py` | 32 | More persistence edge cases |
-| `tests/e2e/test_render_text_fit.py` | 14 | Box text fitting (minimum size, tight fit, no slicing), arrow label growth, uniform strokes at all zooms, project name fits cell, tilda squiggle drawn on toggle |
+| `tests/e2e/test_render_text_fit.py` | 16 | Box text fitting (minimum size, tight fit, no slicing), arrow label growth, uniform strokes at all zooms, project name fits cell, tilda squiggle drawn on toggle |
 | `tests/e2e/test_viewer_gui.py` | 9 | Viewer opens all 3 formats, click-to-inspect, export |
 | `tests/e2e/test_smoke_infra.py` | 16 | Infrastructure sanity (imports, offscreen Qt, xvfb tooling) |
 | `tests/test_font_parity.py` | 12 | Per-activity font round-trips (metamodel, JSON, RSF, doc format, real file), per-arrow font (dict, JSON, RSF, blob codec) |

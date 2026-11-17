@@ -546,3 +546,76 @@ def test_point_at_fraction_walks_arc_length(qapp) -> None:
     assert (quarter.x, quarter.y) == pytest.approx((50.0, 0.0))
     # Clamped, like TildaPos.getPoint() with an out-of-range pos.
     assert point_at_fraction(pts, 2.0) == Point(100.0, 100.0)
+
+def test_arrow_bends_are_rounded_not_mitred(qapp) -> None:
+    """Ramus rounds every arrow bend with a small arc (ARROW_ROTATE_WIDTH = 5pt);
+    the shaft used to be stroked as a plain polyline, giving a hard miter.
+
+    The fillet cuts the vertex away and inks the arc between the tangent
+    points, so both facts are checkable from pixels.
+    """
+    from slop_ramus.core.geometry import Point
+    from slop_ramus.core.visual_geometry import compute_corner_arc
+    from slop_ramus.render import _paint_arrow
+
+    scale = 12
+    pts = [[6.0, 26.0], [30.0, 26.0], [30.0, 52.0]]  # right, then down
+    image = QImage(int(60 * scale), int(60 * scale), QImage.Format.Format_ARGB32)
+    image.fill(QColor("#FFFFFF"))
+    painter = QPainter(image)
+    painter.scale(scale, scale)
+    _paint_arrow(
+        painter,
+        {
+            "name": "",
+            "show_text": False,
+            "points": pts,
+            "start_port": {"side": "left", "connection_type": 0},
+            "end_port": {"side": "bottom", "connection_type": 0},
+        },
+        0.0,
+    )
+    painter.end()
+
+    def inked(x: float, y: float) -> bool:
+        """True when any pixel in a 3x3 window around the point is dark."""
+        cx, cy = int(round(x * scale)), int(round(y * scale))
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                if image.pixelColor(cx + dx, cy + dy).red() < 128:
+                    return True
+        return False
+
+    # Index explicitly: Point(*sequence) cannot be type-checked against the
+    # dataclass signature.
+    vertex = Point(pts[1][0], pts[1][1])
+    assert not inked(vertex.x, vertex.y), (
+        "the corner vertex is inked: the bend is a miter, not a fillet"
+    )
+
+    arc = compute_corner_arc(
+        Point(pts[0][0], pts[0][1]), vertex, Point(pts[2][0], pts[2][1])
+    )
+    assert arc.arc_spec.bounds.width > 0
+    midpoint = arc.sampled_points[len(arc.sampled_points) // 2]
+    assert inked(midpoint.x, midpoint.y), "the fillet arc is missing"
+
+    # Straight runs keep their ink, so this is not a "nothing is drawn" pass
+    assert inked(12.0, 26.0), "horizontal leg lost its ink"
+    assert inked(30.0, 44.0), "vertical leg lost its ink"
+
+
+def test_arrow_bend_radius_is_clamped_on_short_legs(qapp) -> None:
+    """A bend whose legs are shorter than the radius must not overshoot: the
+    arc is clamped to half the shorter leg, so adjacent corners cannot cross."""
+    from slop_ramus.core.geometry import Point
+    from slop_ramus.core.visual_geometry import ARROW_ROTATE_WIDTH, compute_corner_arc
+
+    tight = compute_corner_arc(Point(4, 0), Point(6, 0), Point(6, 2))
+    assert tight.tangent_in.x >= 4.0 and tight.tangent_in.x <= 6.0
+    assert tight.tangent_out.y >= 0.0 and tight.tangent_out.y <= 2.0
+
+    wide = compute_corner_arc(Point(0, 0), Point(100, 0), Point(100, 100))
+    assert wide.tangent_in.x == pytest.approx(100.0 - ARROW_ROTATE_WIDTH)
+    assert wide.tangent_out.y == pytest.approx(ARROW_ROTATE_WIDTH)
+

@@ -32,6 +32,7 @@ from slop_ramus.core.geometry import FRectangle, Point
 from slop_ramus.core.visual_geometry import (
     THIN_STROKE,
     compute_arrowhead_from_shaft,
+    compute_corner_arc,
     compute_tilda_geometry,
     point_at_fraction,
 )
@@ -647,6 +648,29 @@ def _paint_tilda(
     painter.drawPolyline(QPolygonF([QPointF(p.x, p.y) for p in geom.polyline]))
 
 
+def _stroke_shaft(painter: Any, pts: list[Point]) -> None:
+    """Stroke an orthogonal polyline with ROUNDED bends.
+
+    Ramus's ArrowPainter rounds every corner with a small arc
+    (ARROW_ROTATE_WIDTH = 5 pt) instead of a hard miter. The core exposes that
+    geometry as ``compute_corner_arc``; here each interior vertex is replaced
+    by its tangent-in -> arc -> tangent-out run, which also clamps the radius
+    on short legs so neighbouring corners cannot overlap.
+    """
+    from PySide6.QtGui import QPainterPath
+
+    path = QPainterPath()
+    path.moveTo(pts[0].x, pts[0].y)
+    for i in range(1, len(pts) - 1):
+        arc = compute_corner_arc(pts[i - 1], pts[i], pts[i + 1])
+        path.lineTo(arc.tangent_in.x, arc.tangent_in.y)
+        # The sampled run starts at tangent_in and ends at tangent_out.
+        for sample in arc.sampled_points[1:]:
+            path.lineTo(sample.x, sample.y)
+    path.lineTo(pts[-1].x, pts[-1].y)
+    painter.drawPath(path)
+
+
 def _paint_arrow(
     painter: Any, arr: dict[str, Any], dy: float, line_width: float = 1.0
 ) -> None:
@@ -678,7 +702,8 @@ def _paint_arrow(
     pen.setCapStyle(Qt.PenCapStyle.SquareCap)
     painter.setPen(pen)
     painter.setBrush(Qt.BrushStyle.NoBrush)
-    painter.drawPolyline(QPolygonF([QPointF(p.x, p.y) for p in pts]))
+    # Rounded bends, like the original's corner arcs (see _stroke_shaft).
+    _stroke_shaft(painter, pts)
 
     # Arrowheads at the arrow's terminus: at box entries AND at the diagram
     # border (output arrows point outward toward the boundary). Only
