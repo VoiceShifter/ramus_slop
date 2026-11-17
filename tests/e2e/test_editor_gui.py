@@ -38,6 +38,7 @@ from slop_ramus.editor import (
     doc_to_diagram,
     fit_box_to_text,
     project_onto_face,
+    reattach_points_for_bounds,
     snap_to_grid,
     split_polyline_at,
     text_height_at,
@@ -1633,6 +1634,54 @@ def test_move_box_carries_arrows(qapp, tmp_e2e_dir, monkeypatch) -> None:
     assert seg.points[0].to_list() == [260.0, 140.0]
 
 
+def test_move_box_up_preserves_pin_positions(qapp) -> None:
+    """Moving a block must not pile its arrows onto the edge it moved past.
+
+    Two inputs attach to the LEFT face at 20% and 80%. Moving the block up
+    far enough that the old attachment y's both fall below the new bottom
+    used to clamp every pin to the bottom edge, collapsing them together.
+    ``IDEF0Object.setAddedSectorPosWC`` preserves the FRACTION along the
+    face instead:  ``t = newTop + newHeight * (y - oldTop) / oldHeight``.
+    """
+    old = FRectangle(200.0, 200.0, 200.0, 160.0)
+    segs = []
+    for sid, y in (("upper", 232.0), ("lower", 328.0)):  # 20% and 80% of 160
+        segs.append(
+            ArrowSegment(
+                id=sid,
+                stream_id="s",
+                stream_name=sid,
+                start_port=Port(
+                    side=PortSide.LEFT, connection_type=ConnectionType.BORDER
+                ),
+                end_port=Port(
+                    side=PortSide.LEFT,
+                    connection_type=ConnectionType.FUNCTION,
+                    activity_id="block",
+                ),
+                points=[Point(7.0, y), Point(200.0, y)],
+            )
+        )
+
+    # Move far up: the box now spans -400..-240, well above both pins.
+    new = FRectangle(200.0, -400.0, 200.0, 160.0)
+    ys = {}
+    for seg in segs:
+        pts = reattach_points_for_bounds(seg, "block", old, new)
+        ys[seg.id] = pts[-1].y
+        assert pts[-1].x == pytest.approx(new.left)
+        for a, b in zip(pts, pts[1:], strict=False):
+            assert math.isclose(a.x, b.x, abs_tol=1e-6) or math.isclose(
+                a.y, b.y, abs_tol=1e-6
+            ), f"non-Manhattan leg in {seg.id}"
+
+    # Still two distinct pins, still at 20% and 80% of the face.
+    assert ys["upper"] == pytest.approx(-400.0 + 0.2 * 160.0)
+    assert ys["lower"] == pytest.approx(-400.0 + 0.8 * 160.0)
+    assert ys["upper"] != pytest.approx(ys["lower"])
+    assert ys["lower"] < new.bottom  # not clamped onto the bottom edge
+
+
 def test_resize_box_carries_arrows(qapp, tmp_e2e_dir, monkeypatch) -> None:
     """Resizing a box carries its connected arrows along; undo restores
     both the bounds and the arrow geometry."""
@@ -1651,9 +1700,12 @@ def test_resize_box_carries_arrows(qapp, tmp_e2e_dir, monkeypatch) -> None:
     _mouse(canvas, QEvent.Type.MouseButtonRelease, 300.0, 220.0)
 
     assert box.bounds == FRectangle(100.0, 100.0, 200.0, 120.0)
-    # The start endpoint rode along onto the new right face (x=300)
+    # The start endpoint rode onto the new right face (x=300) and kept its
+    # FRACTION down that face, not its absolute y: 50% of the old 80px height
+    # is 50% of the new 120px, so 100 + 120*0.5 = 160 (IDEF0Object.
+    # setAddedSectorPosWC). Clamping the absolute y would have pinned it at 140.
     assert seg.points[0].x == pytest.approx(300.0)
-    assert seg.points[0].y == pytest.approx(140.0)
+    assert seg.points[0].y == pytest.approx(160.0)
     assert seg.is_manhattan()
 
     win.undo()

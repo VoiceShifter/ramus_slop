@@ -73,8 +73,8 @@ grab-priority fix, safe numeric conversion helpers.
 | Feature | Status | Notes |
 |---------|--------|-------|
 | Box add (double-click, staircase placement) | ✅ | |
-| Box move (drag, snap-to-grid) | ✅ | Connected arrows ride along |
-| Box resize (8 handles, min 60×40) | ✅ | Connected arrows ride along |
+| Box move (drag, snap-to-grid) | ✅ | Connected arrows ride along, keeping each pin's FRACTION along its face (`IDEF0Object.setAddedSectorPosWC`), so moving a block past its inputs does not pile them onto the edge |
+| Box resize (8 handles, min 60×40) | ✅ | Connected arrows ride along, pin fraction preserved |
 | Box delete (with connected-arrow cleanup) | ✅ | |
 | Box rename (F2, double-click) | ✅ | |
 | Arrow drawing (port hotspot drag) | ✅ | ICOM direction semantics |
@@ -180,12 +180,12 @@ grab-priority fix, safe numeric conversion helpers.
 | `tests/e2e/test_tier2_boundaries.py` | 224 | Empty inputs, malformed XML, truncated data, boundary values, error recovery |
 | `tests/e2e/test_tier3_combinations.py` | 60 | Cross-feature combinations (load+edit+save, multi-level hierarchy, stream+sector+border) |
 | `tests/e2e/test_tier4_applications.py` | 25 | Real-world scenarios (full model round-trips, complex hierarchies) |
-| `tests/e2e/test_editor_gui.py` | 66 | Box add/move/resize/delete/rename, arrow draw/reattach/shaft-move/break, undo/redo, dialogs, settings drawer, auto-fit, save formats, label marks, font round-trips, canvas panning, toolbar icon visibility in light+dark themes, shaft-grab-over-label priority, perpendicular slide keeping the port anchor |
+| `tests/e2e/test_editor_gui.py` | 81 | Box add/move/resize/delete/rename, arrow draw/reattach/shaft-move/break, undo/redo, dialogs, settings drawer, auto-fit, save formats, label marks, font round-trips, canvas panning, toolbar icon visibility in light+dark themes, shaft-grab-over-label priority, perpendicular slide keeping the port anchor, pin fractions preserved across move/resize |
 | `tests/e2e/test_adversarial_m0_challenger1.py` | 25 | Malformed RSF: bad ZIP, bad XML, missing tables, wrong types |
 | `tests/e2e/test_adversarial_m0_challenger2.py` | 28 | Edge cases: zero-size, negative coords, huge values, unicode |
 | `tests/e2e/test_adversarial_m1_challenger1.py` | 59 | Persistence attacks: corrupt blobs, circular refs, id collisions |
 | `tests/e2e/test_adversarial_m1_challenger2.py` | 32 | More persistence edge cases |
-| `tests/e2e/test_render_text_fit.py` | 10 | Box text fitting (minimum size, tight fit, no slicing), arrow label growth, uniform strokes at all zooms, project name fits cell |
+| `tests/e2e/test_render_text_fit.py` | 14 | Box text fitting (minimum size, tight fit, no slicing), arrow label growth, uniform strokes at all zooms, project name fits cell, tilda squiggle drawn on toggle |
 | `tests/e2e/test_viewer_gui.py` | 9 | Viewer opens all 3 formats, click-to-inspect, export |
 | `tests/e2e/test_smoke_infra.py` | 16 | Infrastructure sanity (imports, offscreen Qt, xvfb tooling) |
 | `tests/test_font_parity.py` | 12 | Per-activity font round-trips (metamodel, JSON, RSF, doc format, real file), per-arrow font (dict, JSON, RSF, blob codec) |

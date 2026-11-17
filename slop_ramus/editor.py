@@ -474,6 +474,13 @@ def _face_at_point(
     return None
 
 
+def _face_fraction(value: float, origin: float, extent: float) -> float:
+    """Position of ``value`` along a face, as a fraction of that face."""
+    if extent <= 0.0:
+        return 0.5
+    return max(0.0, min(1.0, (value - origin) / extent))
+
+
 def reattach_points_for_bounds(
     seg: ArrowSegment,
     activity_id: str,
@@ -484,11 +491,16 @@ def reattach_points_for_bounds(
     from the old bounds onto the new bounds.
 
     The face is detected geometrically from the OLD bounds (which edge the
-    endpoint lies on), the pin keeps its position along that face (clamped
-    to the new face extent), and the adjacent leg keeps its original axis.
-    Any knock-on diagonal is repaired with ensure_manhattan, so the
-    polyline is always strictly orthogonal. Endpoints that still sit on
-    the new face are left untouched.
+    endpoint lies on), the pin keeps its FRACTIONAL position along that face,
+    and the adjacent leg keeps its original axis. Any knock-on diagonal is
+    repaired with ensure_manhattan, so the polyline is always strictly
+    orthogonal. Endpoints that still sit on the new face are left untouched.
+
+    The fraction is what ``IDEF0Object.setAddedSectorPosWC`` preserves:
+    ``t = newTop + newHeight * (y - oldTop) / oldHeight``. Clamping the
+    absolute old coordinate instead collapsed every pin onto whichever edge
+    the box moved past - moving a block up past its inputs piled them all
+    onto the bottom face.
     """
     pts = [Point(p.x, p.y) for p in seg.points]
     if not pts:
@@ -509,12 +521,12 @@ def reattach_points_for_bounds(
             face = port.side  # detached point: trust the metadata
         if face in (PortSide.LEFT, PortSide.RIGHT):
             x = new_bounds.left if face == PortSide.LEFT else new_bounds.right
-            y = min(max(old.y, new_bounds.top), new_bounds.bottom)
-            new_pt = Point(x, y)
+            frac = _face_fraction(old.y, old_bounds.top, old_bounds.height)
+            new_pt = Point(x, new_bounds.top + frac * new_bounds.height)
         else:
             y = new_bounds.top if face == PortSide.TOP else new_bounds.bottom
-            x = min(max(old.x, new_bounds.left), new_bounds.right)
-            new_pt = Point(x, y)
+            frac = _face_fraction(old.x, old_bounds.left, old_bounds.width)
+            new_pt = Point(new_bounds.left + frac * new_bounds.width, y)
         if math.isclose(new_pt.x, old.x, abs_tol=1e-6) and math.isclose(
             new_pt.y, old.y, abs_tol=1e-6
         ):
