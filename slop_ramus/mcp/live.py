@@ -330,6 +330,7 @@ class LiveMcpServer(QObject):
                 "render_svg",
                 "export_diagram",
                 "export_model",
+                "find_overlaps",
             }:
                 future.set_result(self._read(editor, operation, arguments))
                 return
@@ -623,6 +624,24 @@ class LiveMcpServer(QObject):
                 "path": str(target),
                 "bytes": target.stat().st_size,
                 "diagrams": len(editor._root.all_diagrams()),
+            }
+
+        if operation == "find_overlaps":
+            from slop_ramus.core.overlaps import find_overlaps
+
+            node = str(args.get("node", ""))
+            targets = (
+                [self._resolve(editor, node)] if node else editor._root.all_diagrams()
+            )
+            reports = [
+                find_overlaps(diag).to_dict() for diag in targets
+            ]
+            dirty = [r for r in reports if not r["clean"]]
+            return {
+                "clean": not dirty,
+                "checked_levels": [r["node"] for r in reports],
+                "problem_levels": len(dirty),
+                "reports": dirty,
             }
 
         raise ValueError(f"Unknown MCP read operation {operation!r}.")

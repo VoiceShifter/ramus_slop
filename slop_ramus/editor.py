@@ -143,6 +143,7 @@ def _si(val: Any, default: int = 0) -> int:
 
 
 HIGHLIGHT_COLOR = "#0066CC"
+OVERLAP_COLOR = "#D50000"  # red outline for colliding objects
 HOTSPOT_COLOR = "#CC6600"
 HIT_TOLERANCE = 6.0
 HOTSPOT_RADIUS = 8.0
@@ -2046,6 +2047,31 @@ class EditorCanvas(QWidget):
         )
         dy = client_offset(diag.width, diag.height)
 
+        # Overlap outlines: every object that collides with another gets a
+        # solid red frame, drawn under the selection so the two never fight.
+        report = self._win.overlap_report()
+        if report is not None and not report.is_clean:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            for pair in report.pairs:
+                for target in (pair.first, pair.second):
+                    b = target.bounds
+                    painter.setPen(
+                        QPen(QColor(OVERLAP_COLOR), 2.0 / scale, Qt.PenStyle.SolidLine)
+                    )
+                    painter.drawRect(
+                        QRectF(b.x, b.y + dy, b.width, b.height)
+                    )
+            # Mark the shared area with a translucent wash so the actual
+            # collision rectangle is obvious, not just its two parents.
+            painter.setPen(Qt.PenStyle.NoPen)
+            for pair in report.pairs:
+                o = pair.overlap
+                painter.fillRect(
+                    QRectF(o.x, o.y + dy, o.width, o.height),
+                    QColor(OVERLAP_COLOR + "40"),
+                )
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+
         # Selection highlight
         sel = self._win.selected_id()
         if sel is not None:
@@ -3159,6 +3185,8 @@ class EditorWindow(QMainWindow):
         self._selected_id: str | None = None
         self._zoom = 1.0
         self._snap = True
+        self._show_overlaps = False
+        self._overlap_report: Any = None
         self._mode = "select"
         self._mode_actions: dict[str, QAction] = {}
         self._id_seq = 0
@@ -3201,6 +3229,8 @@ class EditorWindow(QMainWindow):
         from slop_ramus.mcp.live import LiveMcpServer
 
         self.mcp = LiveMcpServer(self)
+        # Keep the overlap outlines live: recompute whenever the model edits.
+        self.modelChanged.connect(self._refresh_overlaps)
 
         self._build_toolbar()
         self._build_menus()
@@ -3828,8 +3858,66 @@ class EditorWindow(QMainWindow):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
         )
         tb.addWidget(spacer)
+        self._overlap_action = QAction("Show overlaps", self)
+        overlap_icon = bundled_icon("overlaps")
+        if overlap_icon is not None:
+            self._overlap_action.setIcon(overlap_icon)
+        self._overlap_action.setCheckable(True)
+        self._overlap_action.setToolTip(
+            "Outline every object that overlaps another in red"
+        )
+        self._overlap_action.setStatusTip(
+            "Outline every object that overlaps another in red"
+        )
+        self._overlap_action.toggled.connect(self.toggle_overlaps)
+        tb.addAction(self._overlap_action)
+        tb.addSeparator()
         add("MCP server", self.open_mcp_dialog, "diagnostics")
         add("Settings", self.toggle_settings_drawer, "settings")
+
+    # -- overlap highlighting -------------------------------------------
+
+    @property
+    def show_overlaps(self) -> bool:
+        return self._show_overlaps
+
+    def overlap_report(self) -> Any:
+        """Cached overlap report for the active level (None when disabled)."""
+        return self._overlap_report if self._show_overlaps else None
+
+    def _refresh_overlaps(self) -> None:
+        """Recompute the active level's overlaps when highlighting is on."""
+        if not self._show_overlaps:
+            self._overlap_report = None
+            return
+        from slop_ramus.core.overlaps import find_overlaps
+
+        self._overlap_report = find_overlaps(self.active_diagram())
+        self.canvas.update()
+
+    def toggle_overlaps(self, checked: bool | None = None) -> None:
+        """Turn the red overlap outlines on or off (one toolbar toggle).
+
+        Switching on always re-checks from scratch, so objects that stopped
+        colliding while it was off are not shown stale.
+        """
+        self._show_overlaps = (
+            not self._show_overlaps if checked is None else bool(checked)
+        )
+        if hasattr(self, "_overlap_action"):
+            self._overlap_action.setChecked(self._show_overlaps)
+        self._refresh_overlaps()
+        if self._show_overlaps:
+            report = self._overlap_report
+            count = len(report.pairs) if report is not None else 0
+            self.statusBar().showMessage(
+                f"Overlaps: {count} overlapping pair(s)"
+                if count
+                else "Overlaps: none on this level"
+            )
+        else:
+            self.canvas.update()
+            self.statusBar().showMessage("Overlap highlighting off")
 
     def open_mcp_dialog(self) -> None:
         """Open the MCP server control dialog (enable/disable + copy config)."""
@@ -4097,6 +4185,10 @@ class EditorWindow(QMainWindow):
         self._action(view_menu, "Zoom &In", "Ctrl++", self.zoom_in)
         self._action(view_menu, "Zoom &Out", "Ctrl+-", self.zoom_out)
         self._action(view_menu, "&Fit", "Ctrl+0", self.zoom_fit)
+        view_menu.addSeparator()
+        self._action(
+            view_menu, "Show &Overlaps", "Ctrl+Shift+O", lambda: self.toggle_overlaps()
+        )
 
     def _action(
         self, menu: Any, text: str, shortcut: str, handler: Any

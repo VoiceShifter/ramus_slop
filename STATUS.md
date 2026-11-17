@@ -92,6 +92,7 @@ grab-priority fix, safe numeric conversion helpers.
 | Snap to grid (toggle, 3px) | ✅ | |
 | Hierarchy navigation (drill down, go up, breadcrumbs) | ✅ | |
 | Decompose activity (Ctrl+D) | ✅ | |
+| Overlap highlighting (toolbar toggle / Ctrl+Shift+O) | ✅ | `core/overlaps.py` finds every pair of colliding objects (activity boxes and arrow labels) using strict area overlap — touching edges do not count. Flagged objects get a solid red frame plus a translucent wash of the shared area. Recomputes live on every model change, so moving an object clears its outline without re-clicking. The toggle clears everything when switched off and re-checks from scratch on the next click. |
 | Diagnostics (Ctrl+E: FIPS 183 box count, ICOM balance) | ✅ | |
 | Activity properties dialog (name, node#, colors, font) | ✅ | |
 | Arrow properties dialog (text, tilda, color, line style, font, bounds) | ✅ | `show_tilda` / `tilda_pos` toggle now repaints the arrow |
@@ -143,14 +144,15 @@ button or *File → MCP Server…*); each enable mints a fresh bearer token.
 | Thread safety | ✅ | Every document access is queued onto the Qt thread; HTTP thread never touches a `Diagram` |
 | Revocation | ✅ | `generation` counter invalidates in-flight work on stop/restart |
 | Busy guard | ✅ | Mutations refused while a modal dialog is open or the mouse is held |
-| Read tools | ✅ | `get_model`, `get_diagram`, `get_selection`, `find`, `validate`, `render_svg`, `export_diagram`, `export_model`, `wait_for_change` |
+| Read tools | ✅ | `get_model`, `get_diagram`, `get_selection`, `find`, `validate`, `find_overlaps`, `render_svg`, `export_diagram`, `export_model`, `wait_for_change` |
 | Write tools | ✅ | `add_activity`, `set_activity`, `delete_activity`, `add_arrow`, `set_arrow`, `move_arrow`, `move_arrow_label`, `delete_arrow`, `detach_arrow_end`, `decompose_activity`, `set_view`, `undo`, `redo` |
 | Export | ✅ | `export_diagram` returns SVG text or base64 PNG inline and writes only when a `path` is given; `export_model` writes the whole hierarchy as `rsf`, `idef0` or `doc` to an explicit path |
 | Moving | ✅ | `move_arrow` translates the polyline; with `segment=N` it slides just that segment perpendicular to its run (stays orthogonal, same rule as the desktop drag); `move_arrow_label` translates the text bounds, creating defaults when absent |
 | Resources | ✅ | `ramus://model` (JSON), `ramus://model/svg` (live SVG) |
 | Prompt | ✅ | `model-review` (FIPS 183 / ICOM review workflow) |
+| Overlaps | ✅ | `find_overlaps(node="")` returns the same detector's output as text: each colliding pair with both objects' kind/id/name/bounds plus the overlapping rectangle; `clean` and `problem_levels` summarise it. The GUI toggle and this tool share `core/overlaps.py`, so they never disagree |
 | No file access | ✅ | SVG is returned inline; no paths are exposed or accepted |
-| Tests | ✅ | `tests/e2e/test_mcp_live.py` — 28 tests: every tool, revision protocol, read-only gating, auth/Host/Origin hardening, and a full SDK-client round-trip proving a live edit reaches the GUI |
+| Tests | ✅ | `tests/e2e/test_mcp_live.py` — 31 tests: every tool, revision protocol, read-only gating, auth/Host/Origin hardening, and a full SDK-client round-trip proving a live edit reaches the GUI |
 
 ---
 

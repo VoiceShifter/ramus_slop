@@ -154,6 +154,17 @@ def build_app(
         return await call("export_model", format=format, path=path)
 
     @server.tool(annotations=read)
+    async def find_overlaps(node: str = "") -> Result:
+        """Report every pair of objects whose areas overlap on a level.
+
+        Objects are activity boxes and arrow labels (text blocks). Each pair
+        carries both objects' kind/id/name/bounds and the overlapping
+        rectangle, so a caller can say exactly what collides and by how much.
+        Touching edges (shared borders) do not count. Empty node = every level.
+        """
+        return await call("find_overlaps", node=node)
+
+    @server.tool(annotations=read)
     async def wait_for_change(since_revision: Revision, timeout_ms: Annotated[int, Field(strict=True, ge=0, le=25000)] = 20000) -> Result:
         """Long-poll until the model revision changes (or the timeout).
 

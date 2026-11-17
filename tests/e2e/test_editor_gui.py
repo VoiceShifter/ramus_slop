@@ -2655,3 +2655,124 @@ def test_context_menu_on_empty_canvas_offers_add_block(qapp) -> None:
     finally:
         menu.deleteLater()
 
+# ---------------------------------------------------------------------------
+# Overlap highlighting
+# ---------------------------------------------------------------------------
+
+
+def _overlap_window(qapp) -> EditorWindow:
+    """Editor with two overlapping boxes and two overlapping labels."""
+    from slop_ramus.core.enums import ConnectionType, PortSide
+    from slop_ramus.core.geometry import FRectangle, Point
+    from slop_ramus.core.metamodel import ActivityBox, ArrowSegment, Port
+
+    win = EditorWindow()
+    win.resize(1180, 760)
+    win.show()
+    qapp.processEvents()
+    diag = win.active_diagram()
+    diag.add_activity(ActivityBox("b1", "A1", "Alpha", FRectangle(100, 100, 160, 80)))
+    diag.add_activity(ActivityBox("b2", "A2", "Beta", FRectangle(180, 140, 160, 80)))
+    diag.add_activity(ActivityBox("b3", "A3", "Clean", FRectangle(600, 400, 160, 80)))
+    for seg_id, label, bounds in (
+        ("s1", "LabelOne", FRectangle(95, 30, 120, 16)),
+        ("s2", "LabelTwo", FRectangle(150, 36, 120, 16)),
+    ):
+        diag.add_segment(
+            ArrowSegment(
+                seg_id, f"st{seg_id}", label,
+                Port(PortSide.RIGHT, ConnectionType.BORDER),
+                Port(PortSide.RIGHT, ConnectionType.BORDER),
+                points=[Point(40.0, 50.0), Point(300.0, 50.0)],
+                text=label,
+                text_bounds=bounds,
+            )
+        )
+    win.modelChanged.emit()
+    return win
+
+
+def test_overlap_toggle_flags_colliding_objects(qapp) -> None:
+    win = _overlap_window(qapp)
+    assert win.show_overlaps is False
+    assert win.overlap_report() is None
+
+    win.toggle_overlaps(True)
+
+    report = win.overlap_report()
+    assert report is not None
+    assert len(report.pairs) == 2  # box<->box and label<->label
+    assert report.flagged_ids == {"b1", "b2", "s1", "s2"}
+    assert "b3" not in report.flagged_ids, "the clean box must not be flagged"
+
+
+def test_overlap_outlines_follow_edits_live(qapp) -> None:
+    """Moving an object clears its outline without re-toggling."""
+    from slop_ramus.core.geometry import FRectangle
+
+    win = _overlap_window(qapp)
+    win.toggle_overlaps(True)
+    assert "b2" in win.overlap_report().flagged_ids
+
+    moved = win.active_diagram().find_activity("b2")
+    assert moved is not None
+    moved.bounds = FRectangle(700, 100, 160, 80)
+    win.modelChanged.emit()
+
+    assert "b2" not in win.overlap_report().flagged_ids
+    assert "b1" not in win.overlap_report().flagged_ids
+    assert win.overlap_report().flagged_ids == {"s1", "s2"}  # labels still collide
+
+
+def test_overlap_toggle_off_clears_then_rechecks_on_next_click(qapp) -> None:
+    from slop_ramus.core.geometry import FRectangle
+
+    win = _overlap_window(qapp)
+    win.toggle_overlaps(True)
+    assert len(win.overlap_report().pairs) == 2
+
+    win.toggle_overlaps(False)
+    assert win.show_overlaps is False
+    assert win.overlap_report() is None, "outlines must be cleared when off"
+
+    # Put the boxes back together while highlighting is off, then re-enable:
+    # the fresh check must see them again (no stale cache).
+    restored = win.active_diagram().find_activity("b2")
+    assert restored is not None
+    restored.bounds = FRectangle(180, 140, 160, 80)
+    win.modelChanged.emit()
+    win.toggle_overlaps(True)
+    assert len(win.overlap_report().pairs) == 2
+
+
+def test_overlap_toolbar_action_is_checkable(qapp) -> None:
+    win = _overlap_window(qapp)
+    assert win._overlap_action.isCheckable() is True
+    assert win._overlap_action.isChecked() is False
+
+    win._overlap_action.setChecked(True)
+    qapp.processEvents()
+    assert win.show_overlaps is True
+    assert win.overlap_report() is not None
+
+    win._overlap_action.setChecked(False)
+    qapp.processEvents()
+    assert win.show_overlaps is False
+
+
+def test_overlap_outlines_are_painted_red(qapp) -> None:
+    """The canvas must actually draw red pixels for a colliding object."""
+    win = _overlap_window(qapp)
+    win.toggle_overlaps(True)
+    qapp.processEvents()
+
+    image = win.canvas.grab().toImage()
+
+    red = 0
+    for x in range(image.width()):
+        for y in range(image.height()):
+            c = image.pixelColor(x, y)
+            if c.red() > 150 and c.green() < 90 and c.blue() < 90:
+                red += 1
+    assert red > 50, f"expected red overlap outlines, found {red} red pixels"
+

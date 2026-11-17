@@ -378,7 +378,7 @@ def test_read_only_transport_advertises_only_read_tools(model_window, qapp) -> N
         assert names == {
             "get_model", "get_diagram", "get_selection", "find",
             "validate", "render_svg", "export_diagram", "export_model",
-            "wait_for_change",
+            "find_overlaps", "wait_for_change",
         }
     finally:
         server.stop()
@@ -571,4 +571,64 @@ def test_move_arrow_label_creates_and_moves_bounds(model_window) -> None:
     model_window.undo()
     model_window.undo()
     assert seg.text_bounds is None
+
+# ---------------------------------------------------------------------------
+# Overlap report over MCP
+# ---------------------------------------------------------------------------
+
+
+def test_find_overlaps_reports_colliding_objects_textually(model_window) -> None:
+    """The MCP equivalent of the red outlines: names, kinds, coordinates and
+    the overlapping rectangle, as data a model can reason about."""
+    from slop_ramus.core.geometry import FRectangle
+
+    diag = model_window.active_diagram()
+    # Push the second box on top of the first
+    box = diag.find_activity("b2")
+    assert box is not None
+    box.bounds = FRectangle(180, 140, 160, 80)
+    model_window.modelChanged.emit()
+
+    report = call(model_window.mcp, "find_overlaps")
+
+    assert report["clean"] is False
+    assert report["problem_levels"] == 1
+    assert report["checked_levels"] == ["A0"]
+    level = report["reports"][0]
+    assert level["node"] == "A0"
+    assert level["flagged_count"] == 2
+    assert set(level["flagged"]) == {"b1", "b2"}
+
+    pair = level["pairs"][0]
+    names = {pair["first"]["name"], pair["second"]["name"]}
+    assert names == {"Receive Order", "Ship Order"}
+    for side in ("first", "second"):
+        assert set(pair[side]["bounds"]) == {"x", "y", "width", "height"}
+        assert pair[side]["kind"] == "box"
+    assert pair["overlap"]["width"] == 80.0
+    assert pair["overlap"]["height"] == 40.0
+
+
+def test_find_overlaps_reports_clean_model(model_window) -> None:
+    report = call(model_window.mcp, "find_overlaps")
+    assert report["clean"] is True
+    assert report["problem_levels"] == 0
+    assert report["reports"] == []
+
+
+def test_find_overlaps_detects_label_collisions(model_window) -> None:
+    from slop_ramus.core.geometry import FRectangle
+
+    seg = model_window.active_diagram().find_segment("s1")
+    assert seg is not None
+    seg.text_bounds = FRectangle(120, 120, 120, 16)  # inside b1's box
+    model_window.modelChanged.emit()
+
+    report = call(model_window.mcp, "find_overlaps")
+    kinds = {
+        (p["first"]["kind"], p["second"]["kind"])
+        for level in report["reports"]
+        for p in level["pairs"]
+    }
+    assert ("box", "label") in kinds or ("label", "box") in kinds
 

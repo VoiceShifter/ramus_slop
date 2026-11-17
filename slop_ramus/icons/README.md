@@ -16,3 +16,4 @@ Icons included:
   go-up, go-down                                — hierarchy navigation
   view-refresh                                  — select tool
   tools-wizard                                  — diagnostics
+  object-ungroup                                — show overlaps
