@@ -2030,6 +2030,104 @@ def test_drag_endpoint_onto_shaft_creates_junction(
     assert target.is_manhattan()
 
 
+def _draw_arrow_onto_shaft(
+    win, canvas, diag, src_pt: tuple[float, float], at: tuple[float, float]
+) -> ArrowSegment:
+    """Draw a new arrow from src_pt and release it on a shaft at `at`.
+
+    Returns the new (moving) segment — the one attached to a box, as opposed
+    to the split's second half which has no box port.
+    """
+    before = {s.id for s in diag.segments}
+    _mouse(canvas, QEvent.Type.MouseButtonPress, src_pt[0], src_pt[1])
+    _mouse(canvas, QEvent.Type.MouseMove, at[0], at[1])
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, at[0], at[1])
+    new = [s for s in diag.segments if s.id not in before]
+    assert len(new) == 2, f"expected split half + new arrow, got {len(new)}"
+    # CreateJunctionCommand adds the split's second half first and the moving
+    # arrow last, so new[-1] is the arrow the user drew.
+    return new[-1]
+
+
+def test_new_arrow_onto_shaft_inherits_stream_and_styling(
+    qapp, tmp_e2e_dir, monkeypatch
+) -> None:
+    """Regression: an arrow drawn onto another arrow's shaft inherits that
+    arrow's stream and styling instead of becoming a nameless 'Arrow N'."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    win._snap = False
+    canvas = win.canvas
+    diag = win.active_diagram()
+    target = diag.segments[0]  # Flow
+    target.color = "#123456"
+    target.stroke_style = 5
+    target.font_size = 11
+
+    box = diag.activities[0]  # First: (100,100,160,80)
+    b = box.bounds
+    moving = _draw_arrow_onto_shaft(
+        win, canvas, diag, (b.right, b.y + b.height / 2.0), (295.0, 140.0)
+    )
+
+    assert moving.stream_id == target.stream_id
+    assert moving.stream_name == target.stream_name
+    assert moving.color == "#123456"
+    assert moving.stroke_style == 5
+    assert moving.font_size == 11
+    assert moving.is_manhattan()
+
+
+def test_new_arrow_onto_shaft_keeps_icom_direction(
+    qapp, tmp_e2e_dir, monkeypatch
+) -> None:
+    """Regression: the arrowhead must land on the box when the grabbed port
+    is an input/control/mechanism, and the arrow must end at the junction
+    when the grabbed port is an output."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    win._snap = False
+    canvas = win.canvas
+    diag = win.active_diagram()
+    box = diag.activities[0]  # First: (100,100,160,80)
+    b = box.bounds
+
+    # TOP = control: the arrow ENTERS the box, so its head is on the box.
+    moving = _draw_arrow_onto_shaft(
+        win, canvas, diag, (b.x + b.width / 2.0, b.y), (295.0, 140.0)
+    )
+    assert moving.start_port.connection_type == ConnectionType.SPOT
+    assert moving.end_port.connection_type == ConnectionType.FUNCTION
+    assert moving.end_port.activity_id == box.id
+    assert moving.end_port.side == PortSide.TOP
+    # A junction where one arrow arrives and two leave is a fork.
+    cp = next(
+        c for c in diag.crosspoints if moving.id in c.out_segment_ids
+    )
+    assert cp.type == CrosspointType.ONE_IN
+
+    # RIGHT = output: the arrow LEAVES the box and ends at the junction.
+    win2 = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    win2._snap = False
+    canvas2 = win2.canvas
+    diag2 = win2.active_diagram()
+    box2 = diag2.activities[0]
+    b2 = box2.bounds
+    moving2 = _draw_arrow_onto_shaft(
+        win2,
+        canvas2,
+        diag2,
+        (b2.right, b2.y + b2.height / 2.0),
+        (295.0, 140.0),
+    )
+    assert moving2.start_port.connection_type == ConnectionType.FUNCTION
+    assert moving2.start_port.activity_id == box2.id
+    assert moving2.end_port.connection_type == ConnectionType.SPOT
+    # A junction where two arrows arrive and one leaves is a join.
+    cp2 = next(
+        c for c in diag2.crosspoints if moving2.id in c.in_segment_ids
+    )
+    assert cp2.type == CrosspointType.ONE_OUT
+
+
 def test_resize_can_shrink_back_after_growing(qapp, tmp_e2e_dir, monkeypatch) -> None:
     """Regression: after growing a box by dragging, it can be shrunk back.
 

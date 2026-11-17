@@ -2596,29 +2596,61 @@ class EditorCanvas(QWidget):
             junction = self._junction_target_at(release)
             if junction is not None:
                 target_seg, at = junction
-                points = ensure_manhattan([src_pt, at])
-                new_seg = ArrowSegment(
-                    id=f"s{self._win.next_id()}",
-                    stream_id=f"st{self._win.next_id()}",
-                    stream_name=f"Arrow {self._win.next_id()}",
-                    start_port=Port(
+                if src_side == PortSide.RIGHT:
+                    # Output: the arrow LEAVES the box and ends at the
+                    # junction (a junction takes no arrowhead, like the
+                    # original).
+                    start_port = Port(
                         side=src_side,
                         connection_type=ConnectionType.FUNCTION,
                         activity_id=src_box.id,
-                    ),
-                    end_port=Port(
+                    )
+                    end_port = Port(
                         side=PortSide.LEFT,
                         connection_type=ConnectionType.SPOT,
-                    ),
-                    points=points,
-                    text="",
-                    show_text=False,
+                    )
+                    moving_end = "end"
+                else:
+                    # Input/control/mechanism: the arrow ENTERS the box, so
+                    # it starts at the junction and its arrowhead lands on
+                    # the box face that was grabbed.
+                    start_port = Port(
+                        side=PortSide.LEFT,
+                        connection_type=ConnectionType.SPOT,
+                    )
+                    end_port = Port(
+                        side=src_side,
+                        connection_type=ConnectionType.FUNCTION,
+                        activity_id=src_box.id,
+                    )
+                    moving_end = "start"
+                # Inherit the joined arrow's stream and styling: the new
+                # segment is part of the same flow, so it carries the same
+                # name, colour, stroke and font (the original's
+                # SectorRefactor.createNewSector copies the stream and the
+                # visual attributes from the sector it connects to).
+                new_seg = ArrowSegment(
+                    id=f"s{self._win.next_id()}",
+                    stream_id=target_seg.stream_id,
+                    stream_name=target_seg.stream_name,
+                    start_port=start_port,
+                    end_port=end_port,
+                    points=ensure_manhattan([src_pt, at]),
+                    text=target_seg.text,
+                    show_text=False,  # the joined arrow keeps the label
+                    show_tilda=target_seg.show_tilda,
+                    tilda_pos=target_seg.tilda_pos,
+                    stroke_style=target_seg.stroke_style,
+                    color=target_seg.color,
+                    font_name=target_seg.font_name,
+                    font_size=target_seg.font_size,
+                    font_style=target_seg.font_style,
                 )
                 self._win.push_command(
                     CreateJunctionCommand(
                         diag,
                         new_seg,
-                        "end",
+                        moving_end,
                         target_seg,
                         at,
                         new_seg_id=f"s{self._win.next_id()}",
