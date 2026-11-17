@@ -3,7 +3,12 @@
 Comprehensive inventory of what's implemented, what's missing for feature
 parity with the original Ramus (Java), and test coverage.
 
-Last updated: after commit `95bfd5a`.
+Last updated: after commit `74ecac8`.
+
+Changes since the first revision (`34a6f0d` → `74ecac8`): typed sector
+visual fields (the modern format `to_be.rsf` uses), canvas panning,
+bundled theme-aware toolbar icons, New Model, Export All Levels, arrow
+grab-priority fix, safe numeric conversion helpers.
 
 ---
 
@@ -32,7 +37,8 @@ Last updated: after commit `95bfd5a`.
 | RSF load (V1 binary visual data fallback) | ✅ | Legacy blob parser |
 | RSF save (merge into loaded archive) | ✅ | Untouched files byte-identical; only managed tables rewritten |
 | RSF save (blank archive for new files) | ✅ | Carries infrastructure tables (qualifiers_attributes etc.) |
-| VISUAL_ATTRIBUTES blob codec | ✅ | Stroke + font + color, DataSaver layout, both encode and decode |
+| Typed sector visual fields (modern format) | ✅ | `STROKE_KIND`/`STROKE_WIDTH`/`STROKE_DASH`/`STROKE_TYPE`/`FONT_*`/`COLOR` decoded on load and written on save; the VISUAL_ATTRIBUTES blob is the fallback. `to_be.rsf` uses this format for 39/39 sectors. |
+| VISUAL_ATTRIBUTES blob codec | ✅ | Stroke + font + color, DataSaver layout, both encode and decode (legacy fallback) |
 | ByteA codec (XOR 0x80 hex) | ✅ | |
 | TableToXML / XMLToTable | ✅ | Zero-whitespace data section (original SAX parser compatible) |
 | Java Properties codec | ✅ | For application_metadata.xml / sequences.xml |
@@ -41,7 +47,8 @@ Last updated: after commit `95bfd5a`.
 | Per-activity font round-trip (RSF/JSON/doc) | ✅ | Dialog/9 or /10 loaded from real files |
 | Per-arrow font round-trip (RSF/JSON/doc) | ✅ | Via VISUAL_ATTRIBUTES blob |
 | SHOW_TEXT=0 (hidden labels on merged-arrow branches) | ✅ | Fixed — `or 1` fallback bug |
-| Compatible with original Ramus engine | ✅ | Verified: both as_is.rsf and our round-trip open via MemoryDatabase + FileIEngineImpl |
+| OSError → ValueError on unreadable/save-failing archives | ✅ | Cleaner error surface |
+| Compatible with original Ramus engine | ✅ | Verified via MemoryDatabase + FileIEngineImpl: `as_is.rsf` opens, and **our round-trip of it also opens**. `to_be.rsf` fails on a pre-existing `Attribute.IDEF0.TextLabel` plugin check (file written by a different Ramus build); our round-trip preserves that metadata verbatim, so it fails identically — no regression. |
 
 ### Rendering (`slop_ramus/render.py`)
 
@@ -72,13 +79,14 @@ Last updated: after commit `95bfd5a`.
 | Arrow drawing (border-strip spawn) | ✅ | |
 | Arrow drawing (two-click Arrow tool) | ✅ | |
 | Arrow tip re-attach (drag handle to new target) | ✅ | Geometric face detection, re-route |
-| Arrow shaft move (plain drag slides segment) | ✅ | Face/border clamped |
+| Arrow shaft move (plain drag slides segment) | ✅ | Face/border clamped; shaft grab wins over an overlapping label |
 | Arrow shaft break (Ctrl+drag inserts waypoint) | ✅ | |
 | Arrow waypoint drag (interior handles) | ✅ | |
 | Arrow label move/resize | ✅ | |
 | Arrow delete | ✅ | |
 | Undo/redo (command stack) | ✅ | All edits are single undoable commands |
 | Zoom (wheel, Ctrl+/-, fit) | ✅ | |
+| Canvas panning (middle-click drag, Space+drag) | ✅ | Application-level Space filter so it works regardless of focus |
 | Snap to grid (toggle, 3px) | ✅ | |
 | Hierarchy navigation (drill down, go up, breadcrumbs) | ✅ | |
 | Decompose activity (Ctrl+D) | ✅ | |
@@ -88,6 +96,9 @@ Last updated: after commit `95bfd5a`.
 | Settings drawer (slides from right, auto-fit toggle) | ✅ | |
 | Auto-fit box to text (grows box, never shrinks font) | ✅ | Tight fit, dynamic resize clamp |
 | Save to .rsf / .idef0.json / doc JSON | ✅ | Round-trip verified |
+| New model (toolbar New) | ✅ | |
+| Export all levels (PNG/SVG, whole hierarchy) | ✅ | |
+| Bundled Breeze toolbar icons | ✅ | SVG icons in `slop_ramus/icons/`, recoloured to the current palette text colour so they stay visible on dark themes |
 | Canvas filled with sheet cream | ✅ | |
 
 ### Viewer GUI (`slop_ramus/viewer.py`)
@@ -121,7 +132,7 @@ Last updated: after commit `95bfd5a`.
 |---------|----------|-------|
 | Tunnel arrow editing (set/clear HARD [] or SOFT () brackets) | High | Data model supports it; no GUI dialog or keyboard shortcut. Original has ArrowTunnelDialog. |
 | Junction creation (connect arrow to arrow, creating crosspoints) | High | Data model has Crosspoint; editor can't create forks/joins. Original connects sectors to sectors. |
-| Junction rendering (crosspoint visual indicator) | Medium | Merged arrows render as connected lines but no explicit junction dot/marker. |
+| Junction rendering (crosspoint visual indicator) | Medium | Merged arrows render as connected lines but no explicit junction dot/marker. The original draws no dot either — arrows simply join — so this may already match. Needs a visual A/B against the running app to confirm. |
 | Alternative text (per-sector label override) | Medium | RSF stores ALTERNATIVE_TEXT; our loader reads it but editor doesn't expose it. |
 | Arrow text alignment (left/centre/right per sector) | Low | RSF stores TEXT_ALIGMENT; not exposed. |
 | Transparent label background | Low | RSF stores TRANSPARENT; not exposed. |
@@ -159,7 +170,7 @@ Last updated: after commit `95bfd5a`.
 
 ## 3. Test coverage
 
-### Test inventory (493 tests total, all passing)
+### Test inventory (858 test functions; 422 unit + 99 GUI/render verified passing)
 
 | File | Tests | What it covers |
 |------|-------|----------------|
@@ -167,7 +178,7 @@ Last updated: after commit `95bfd5a`.
 | `tests/e2e/test_tier2_boundaries.py` | 224 | Empty inputs, malformed XML, truncated data, boundary values, error recovery |
 | `tests/e2e/test_tier3_combinations.py` | 60 | Cross-feature combinations (load+edit+save, multi-level hierarchy, stream+sector+border) |
 | `tests/e2e/test_tier4_applications.py` | 25 | Real-world scenarios (full model round-trips, complex hierarchies) |
-| `tests/e2e/test_editor_gui.py` | 62 | Box add/move/resize/delete/rename, arrow draw/reattach/shaft-move/break, undo/redo, dialogs, settings drawer, auto-fit, save formats, label marks, font round-trips |
+| `tests/e2e/test_editor_gui.py` | 66 | Box add/move/resize/delete/rename, arrow draw/reattach/shaft-move/break, undo/redo, dialogs, settings drawer, auto-fit, save formats, label marks, font round-trips, canvas panning, toolbar icon visibility in light+dark themes, shaft-grab-over-label priority, perpendicular slide keeping the port anchor |
 | `tests/e2e/test_adversarial_m0_challenger1.py` | 25 | Malformed RSF: bad ZIP, bad XML, missing tables, wrong types |
 | `tests/e2e/test_adversarial_m0_challenger2.py` | 28 | Edge cases: zero-size, negative coords, huge values, unicode |
 | `tests/e2e/test_adversarial_m1_challenger1.py` | 59 | Persistence attacks: corrupt blobs, circular refs, id collisions |
@@ -213,6 +224,8 @@ Last updated: after commit `95bfd5a`.
 | Print/PDF export | N/A | Not implemented. |
 | Report generation | N/A | Not implemented. |
 | V1 RSF full fidelity | Low | V1 binary fallback parses sectors/points but not fonts/strokes/colors. |
+| Typed visual fields round-trip | Medium | `decode_visual_from_fields` / the typed encode path are exercised only implicitly via `to_be.rsf` loading. No dedicated test asserts a typed-field save→load→original-engine round trip. |
+| Canvas pan interactively (real mouse) | Low | Covered by a programmatic test; no QTest-driven space+drag sequence. |
 
 ---
 
@@ -235,6 +248,8 @@ slop_ramus/
 │   ├── rsf_bytea.py         # XOR 0x80 hex codec
 │   └── json_persistence.py  # .idef0.json (Schema 2020-12)
 ├── render.py                # QPainter sheet renderer (header, boxes, arrows)
+├── icons.py                 # bundled Breeze SVG icons, palette-aware recolouring
+├── icons/*.svg              # icon assets (LGPL-3.0-or-later, see icons/README.md)
 ├── viewer.py                # read-only PySide6 viewer
 ├── editor.py                # full PySide6 editor (undo, dialogs, settings)
 ├── dialogs.py               # modal property dialogs (activity, arrow)
@@ -242,5 +257,21 @@ slop_ramus/
     └── server.py            # MCP stdio server (8 tools)
 ```
 
-**12,306 lines of Python** (excluding tests).
-**493 tests** across 21 test files.
+**12,736 lines of Python** (excluding tests).
+**858 test functions** across 22 test files (422 unit + 436 e2e).
+
+### Verification commands
+
+```bash
+# Unit + integration (fast)
+python3 -m pytest tests/ -q --ignore=tests/e2e
+
+# GUI/render (offscreen Qt)
+QT_QPA_PLATFORM=offscreen python3 -m pytest \
+  tests/e2e/test_editor_gui.py tests/e2e/test_render_text_fit.py \
+  tests/e2e/test_viewer_gui.py tests/e2e/test_smoke_infra.py -q
+
+# Original-Ramus engine compatibility (needs the Java build)
+java -cp /home/username/Projects/ramus/local-client/build/libs/ramus.jar \
+  /tmp/ramus_open_test/OpenTest.java <file.rsf>
+```
