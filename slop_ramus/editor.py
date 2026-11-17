@@ -111,6 +111,22 @@ from slop_ramus.render import (
 )
 from slop_ramus.viewer import _default_view, _dist_to_segment
 
+def _sf(val: Any, default: float = 0.0) -> float:
+    """Safe float conversion for external (doc-format / dialog) values."""
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _si(val: Any, default: int = 0) -> int:
+    """Safe int conversion for external (doc-format / dialog) values."""
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
 HIGHLIGHT_COLOR = "#0066CC"
 HOTSPOT_COLOR = "#CC6600"
 HIT_TOLERANCE = 6.0
@@ -162,8 +178,8 @@ def doc_to_diagram(doc: dict[str, Any], diagram_id: str = "d_root") -> Diagram:
                 node_number=f"A{i + 1}",
                 name=str(a.get("name", f"Activity {i + 1}")),
                 bounds=FRectangle(
-                    x=float(a.get("x", 100.0)),
-                    y=float(a.get("y", 100.0)),
+                    x=_sf(a.get("x"), 100.0),
+                    y=_sf(a.get("y"), 100.0),
                     width=float(a.get("width", DEFAULT_BOX_W)),
                     height=float(a.get("height", DEFAULT_BOX_H)),
                 ),
@@ -177,7 +193,7 @@ def doc_to_diagram(doc: dict[str, Any], diagram_id: str = "d_root") -> Diagram:
     for i, arr in enumerate(doc.get("arrows", [])):
         name = str(arr.get("name", f"Arrow {i + 1}"))
         points = [
-            Point(float(p[0]), float(p[1])) for p in arr.get("points", [])
+            Point(_sf(p[0]), _sf(p[1])) for p in arr.get("points", [])
         ]
         start_port = _doc_endpoint_to_port(arr.get("source"), diag)
         end_port = _doc_endpoint_to_port(arr.get("target"), diag)
@@ -186,8 +202,8 @@ def doc_to_diagram(doc: dict[str, Any], diagram_id: str = "d_root") -> Diagram:
             text_bounds = FRectangle(
                 x=float(arr.get("text_x", 150.0)),
                 y=float(arr.get("text_y", 90.0)),
-                width=float(arr.get("text_width", 80.0)),
-                height=float(arr.get("text_height", 16.0)),
+                width=_sf(arr.get("text_width"), 80.0),
+                height=_sf(arr.get("text_height"), 16.0),
             )
         diag.add_segment(
             ArrowSegment(
@@ -201,7 +217,7 @@ def doc_to_diagram(doc: dict[str, Any], diagram_id: str = "d_root") -> Diagram:
                 text_bounds=text_bounds,
                 show_text=bool(arr.get("show_text", True)),
                 show_tilda=bool(arr.get("show_tilda", False)),
-                tilda_pos=float(arr.get("tilda_pos", 0.5)),
+                tilda_pos=_sf(arr.get("tilda_pos"), 0.5),
                 color=str(arr.get("color", "#000000")),
                 font_name=str(arr.get("font_name", "Arial")),
                 font_size=int(arr.get("font_size", 8)),
@@ -217,7 +233,7 @@ def _doc_endpoint_to_port(ep: Any, diag: Diagram) -> Port:
         return Port(side=PortSide.LEFT, connection_type=ConnectionType.BORDER)
     side = PortSide.from_str(str(ep.get("side", "left")))
     if "activity_index" in ep:
-        idx = int(ep["activity_index"])
+        idx = _si(ep.get("activity_index"))
         if 0 <= idx < len(diag.activities):
             return Port(
                 side=side,
