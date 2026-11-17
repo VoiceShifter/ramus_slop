@@ -1,12 +1,11 @@
 """Unit tests for slop_ramus.core.decomposition."""
 
 import sys
+
 import pytest
 
 from slop_ramus.core.balance import validate_icom_balance
 from slop_ramus.core.decomposition import (
-    PART_SECTOR_LENGTH,
-    PART_SPACE,
     calculate_proportional_position,
     decompose_activity,
     derive_child_node_index,
@@ -167,8 +166,14 @@ def test_decompose_activity_full_icom():
     assert stub_m.points[1].y == pytest.approx(518.0)  # points UP
 
 
-def test_tunneling_suppression():
-    """Verify that SOFT and HARD tunneled arrows do not generate stubs."""
+def test_tunneling_arrows_are_transferred():
+    """Tunneled arrows DO become boundary stubs.
+
+    The original's MovingArea.addLevel() transfers every sector of the
+    decomposed function - tunneled or not - and the tunnel type is carried
+    onto the stub so the ICOM balance validator (which ignores tunneled
+    arrows on both sides) stays consistent.
+    """
     parent = Diagram(id="p1", title="Parent", node_index="A0")
     box = ActivityBox(id="b1", node_number="A1", name="Box", bounds=FRectangle(100, 100, 100, 100))
     parent.activities.append(box)
@@ -202,8 +207,15 @@ def test_tunneling_suppression():
     parent.segments.extend([arr_tunneled, arr_normal])
 
     child = decompose_activity(parent, "b1")
-    assert len(child.segments) == 1
-    assert child.segments[0].stream_name == "Public Output"
+    assert len(child.segments) == 2
+    tunneled = next(
+        s for s in child.segments if s.stream_name == "Local Input"
+    )
+    assert tunneled.start_port.tunnel_type == TunnelType.SOFT
+    normal = next(
+        s for s in child.segments if s.stream_name == "Public Output"
+    )
+    assert normal.end_port.tunnel_type == TunnelType.NONE
 
 
 def test_hierarchical_node_index_generation():
@@ -327,7 +339,8 @@ def test_complex_12_arrow_decomposition_balance():
             )
         )
 
-    # 5. 1 Tunneled arrow on box_main (must be suppressed from child decomposition)
+    # 5. 1 Tunneled arrow on box_main (transferred too, keeping its tunnel;
+    #    the balance counters below ignore it on both sides)
     parent.segments.append(
         ArrowSegment(
             id="arr_tunneled",
@@ -359,10 +372,11 @@ def test_complex_12_arrow_decomposition_balance():
     # Decompose activity
     child = decompose_activity(parent, "box_main")
 
-    # Invariant checks
+    # Invariant checks: 12 plain arrows plus the tunneled one, which the
+    # original also transfers.
     assert child.node_index == "A1"
-    assert len(child.segments) == 12
-    assert len(child.crosspoints) == 12
+    assert len(child.segments) == 13
+    assert len(child.crosspoints) == 13
 
     # Validate ICOM balance
     report = validate_icom_balance(parent, child)

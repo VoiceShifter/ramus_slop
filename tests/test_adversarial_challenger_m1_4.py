@@ -6,20 +6,12 @@ Target: slop_ramus.core.decomposition & integration with slop_ramus.core.balance
 """
 
 import math
-import sys
 import time
+
 import pytest
 
-from slop_ramus.core.balance import (
-    ICOMBalanceReport,
-    count_dangling_sectors,
-    validate_icom_balance,
-)
+from slop_ramus.core.balance import validate_icom_balance
 from slop_ramus.core.decomposition import (
-    DEFAULT_DIAGRAM_HEIGHT,
-    DEFAULT_DIAGRAM_WIDTH,
-    PART_SECTOR_LENGTH,
-    PART_SPACE,
     calculate_proportional_position,
     decompose_activity,
     derive_child_node_index,
@@ -35,7 +27,6 @@ from slop_ramus.core.geometry import FRectangle, Point
 from slop_ramus.core.metamodel import (
     ActivityBox,
     ArrowSegment,
-    Crosspoint,
     Diagram,
     Port,
 )
@@ -47,7 +38,8 @@ def test_challenge_1_e2e_integration_invariant_16_arrows():
     - Parent diagram with 16 arrows (4 per ICOM side: 4 In, 4 Ctrl, 4 Out, 4 Mech).
     - Multi-box parent (target box + adjacent boxes).
     - Duplicate stream names to stress multi-set conservation.
-    - Soft & hard tunneled arrows to verify suppression.
+    - Soft & hard tunneled arrows, transferred with their tunnel preserved
+      (the balance counters ignore them on both sides).
     - Decompose target box.
     - Validate ICOM balance: must be is_balanced=True and dangling_sectors_count=0.
     """
@@ -155,7 +147,8 @@ def test_challenge_1_e2e_integration_invariant_16_arrows():
             )
         )
 
-    # Add 2 Tunneled arrows on target box (SOFT and HARD) - must NOT appear in child
+    # Add 2 Tunneled arrows on target box (SOFT and HARD) - transferred to the
+    # child with the tunnel preserved, so the balance counters skip them
     parent.segments.append(
         ArrowSegment(
             id="arr_tunneled_soft",
@@ -212,10 +205,10 @@ def test_challenge_1_e2e_integration_invariant_16_arrows():
     # Perform decomposition
     child = decompose_activity(parent, "box_target", child_width=1200.0, child_height=800.0)
 
-    # Verify structural counts
+    # Verify structural counts: 16 plain arrows plus the 2 tunneled ones.
     assert child.node_index == "A1"
-    assert len(child.segments) == 16, f"Expected exactly 16 stubs, got {len(child.segments)}"
-    assert len(child.crosspoints) == 16, f"Expected 16 crosspoints, got {len(child.crosspoints)}"
+    assert len(child.segments) == 18, f"Expected 18 stubs, got {len(child.segments)}"
+    assert len(child.crosspoints) == 18, f"Expected 18 crosspoints, got {len(child.crosspoints)}"
 
     # Run balance verification
     report = validate_icom_balance(parent, child)

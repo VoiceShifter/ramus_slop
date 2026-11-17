@@ -7,7 +7,6 @@ Zero GUI dependencies. Pure Python 3.12+ standard library.
 
 from __future__ import annotations
 
-from typing import Optional
 import uuid
 
 from slop_ramus.core.enums import (
@@ -69,12 +68,18 @@ def generate_boundary_stub(
     pos: float,
     diagram_width: float = DEFAULT_DIAGRAM_WIDTH,
     diagram_height: float = DEFAULT_DIAGRAM_HEIGHT,
-    stub_id: Optional[str] = None,
-    crosspoint_id: Optional[str] = None,
+    stub_id: str | None = None,
+    crosspoint_id: str | None = None,
     color: str = "#000000",
     stroke_style: int = 0,
+    tunnel_type: TunnelType = TunnelType.NONE,
 ) -> tuple[ArrowSegment, Crosspoint]:
     """Generates a 2-point 30px boundary arrow stub and its inner crosspoint.
+
+    ``tunnel_type`` is carried onto the border port so a tunneled parent
+    arrow stays tunneled on the decomposition: the ICOM balance validator
+    ignores tunneled arrows on both sides, so propagation keeps the two
+    levels consistent.
 
     Coordinate mappings:
     - Input (LEFT, incoming):  (7, pos) -> (37, pos), points right (+X) into diagram
@@ -92,7 +97,11 @@ def generate_boundary_stub(
 
     if is_incoming:
         # Arrow enters child diagram from boundary
-        start_port = Port(side=side, connection_type=ConnectionType.BORDER)
+        start_port = Port(
+            side=side,
+            connection_type=ConnectionType.BORDER,
+            tunnel_type=tunnel_type,
+        )
         end_port = Port(
             side=side,
             connection_type=ConnectionType.SPOT,
@@ -149,7 +158,11 @@ def generate_boundary_stub(
             connection_type=ConnectionType.SPOT,
             crosspoint_id=crosspoint_id,
         )
-        end_port = Port(side=side, connection_type=ConnectionType.BORDER)
+        end_port = Port(
+            side=side,
+            connection_type=ConnectionType.BORDER,
+            tunnel_type=tunnel_type,
+        )
         crosspoint = Crosspoint(
             id=crosspoint_id,
             type=CrosspointType.ONE_OUT,
@@ -261,8 +274,8 @@ def derive_child_node_index(parent_node_index: str, activity_node_number: str) -
 def decompose_activity(
     parent_diagram: Diagram,
     activity_id: str,
-    child_diagram_id: Optional[str] = None,
-    child_title: Optional[str] = None,
+    child_diagram_id: str | None = None,
+    child_title: str | None = None,
     child_width: float = DEFAULT_DIAGRAM_WIDTH,
     child_height: float = DEFAULT_DIAGRAM_HEIGHT,
 ) -> Diagram:
@@ -282,7 +295,7 @@ def decompose_activity(
     Raises:
         KeyError: If activity_id does not exist in parent_diagram.
     """
-    parent_box: Optional[ActivityBox] = None
+    parent_box: ActivityBox | None = None
     for box in parent_diagram.activities:
         if box.id == activity_id:
             parent_box = box
@@ -317,98 +330,72 @@ def decompose_activity(
 
     box_b = parent_box.bounds
 
-    # Scan parent diagram segments for connected arrows
+    # Every arrow attached to the decomposed box becomes a boundary stub on
+    # the child, grouped by the face it attaches to and ordered along that
+    # face. The original's MovingArea.addLevel() transfers ALL of the
+    # function's sectors - tunneled or not - and spreads them evenly along
+    # the face so the stubs never overlap. (Skipping tunneled arrows lost
+    # most of the boundary arrows: a tunnel marks where an arrow comes from,
+    # not that it should be hidden on the decomposition.)
+    incoming: dict[PortSide, list[tuple[float, ArrowSegment]]] = {}
+    outgoing: dict[PortSide, list[tuple[float, ArrowSegment]]] = {}
     for seg in parent_diagram.segments:
-        # Check incoming arrow to parent box (Input, Control, Mechanism)
         if seg.end_port.activity_id == activity_id:
-            # Suppress tunneled arrows
-            if seg.end_port.tunnel_type in (
-                TunnelType.SOFT,
-                TunnelType.HARD,
-                TunnelType.SIMPLE_SOFT,
-            ):
-                continue
-
             side = seg.end_port.side
-            if seg.points:
-                px = seg.points[-1].x
-                py = seg.points[-1].y
-            else:
-                px = box_b.x + box_b.width / 2.0
-                py = box_b.y + box_b.height / 2.0
-
-            if side in (PortSide.LEFT, PortSide.RIGHT):
-                pos = calculate_proportional_position(
-                    py, box_b.y, box_b.height, child_height
-                )
-            else:
-                pos = calculate_proportional_position(
-                    px, box_b.x, box_b.width, child_width
-                )
-
-            stub_id = f"{seg.id}_stub_in"
-            cp_id = f"cp_{stub_id}"
-            stub, cp = generate_boundary_stub(
-                stream_id=seg.stream_id,
-                stream_name=seg.stream_name,
-                side=side,
-                is_incoming=True,
-                pos=pos,
-                diagram_width=child_width,
-                diagram_height=child_height,
-                stub_id=stub_id,
-                crosspoint_id=cp_id,
-                color=seg.color,
-                stroke_style=seg.stroke_style,
-            )
-            stub.text = seg.text if seg.text else seg.stream_name
-            child_diagram.segments.append(stub)
-            child_diagram.crosspoints.append(cp)
-
-        # Check outgoing arrow from parent box (Output, Call)
+            anchor = seg.points[-1] if seg.points else box_b.center
+            along = anchor.y if side.is_horizontal else anchor.x
+            incoming.setdefault(side, []).append((along, seg))
         if seg.start_port.activity_id == activity_id:
-            # Suppress tunneled arrows
-            if seg.start_port.tunnel_type in (
-                TunnelType.SOFT,
-                TunnelType.HARD,
-                TunnelType.SIMPLE_SOFT,
-            ):
-                continue
-
             side = seg.start_port.side
-            if seg.points:
-                px = seg.points[0].x
-                py = seg.points[0].y
-            else:
-                px = box_b.x + box_b.width / 2.0
-                py = box_b.y + box_b.height / 2.0
+            anchor = seg.points[0] if seg.points else box_b.center
+            along = anchor.y if side.is_horizontal else anchor.x
+            outgoing.setdefault(side, []).append((along, seg))
 
-            if side in (PortSide.LEFT, PortSide.RIGHT):
-                pos = calculate_proportional_position(
-                    py, box_b.y, box_b.height, child_height
+    def _emit_stubs(
+        groups: dict[PortSide, list[tuple[float, ArrowSegment]]],
+        is_incoming: bool,
+    ) -> None:
+        for side, group in groups.items():
+            extent = child_height if side.is_horizontal else child_width
+            for along, seg in sorted(group, key=lambda item: item[0]):
+                # Project the arrow's own attachment point onto the child edge,
+                # so the boundary arrows keep the layout the author arranged.
+                if side.is_horizontal:
+                    pos = calculate_proportional_position(
+                        along, box_b.y, box_b.height, extent
+                    )
+                else:
+                    pos = calculate_proportional_position(
+                        along, box_b.x, box_b.width, extent
+                    )
+                suffix = "stub_in" if is_incoming else "stub_out"
+                stub_id = f"{seg.id}_{suffix}"
+                cp_id = f"cp_{stub_id}"
+                port = seg.end_port if is_incoming else seg.start_port
+                stub, cp = generate_boundary_stub(
+                    stream_id=seg.stream_id,
+                    stream_name=seg.stream_name,
+                    side=side,
+                    is_incoming=is_incoming,
+                    pos=pos,
+                    diagram_width=child_width,
+                    diagram_height=child_height,
+                    stub_id=stub_id,
+                    crosspoint_id=cp_id,
+                    color=seg.color,
+                    stroke_style=seg.stroke_style,
+                    tunnel_type=port.tunnel_type,
                 )
-            else:
-                pos = calculate_proportional_position(
-                    px, box_b.x, box_b.width, child_width
-                )
+                stub.text = seg.text if seg.text else seg.stream_name
+                # The original copies the sector's visual attributes, which
+                # include the font.
+                stub.font_name = seg.font_name
+                stub.font_size = seg.font_size
+                stub.font_style = seg.font_style
+                child_diagram.segments.append(stub)
+                child_diagram.crosspoints.append(cp)
 
-            stub_id = f"{seg.id}_stub_out"
-            cp_id = f"cp_{stub_id}"
-            stub, cp = generate_boundary_stub(
-                stream_id=seg.stream_id,
-                stream_name=seg.stream_name,
-                side=side,
-                is_incoming=False,
-                pos=pos,
-                diagram_width=child_width,
-                diagram_height=child_height,
-                stub_id=stub_id,
-                crosspoint_id=cp_id,
-                color=seg.color,
-                stroke_style=seg.stroke_style,
-            )
-            stub.text = seg.text if seg.text else seg.stream_name
-            child_diagram.segments.append(stub)
-            child_diagram.crosspoints.append(cp)
+    _emit_stubs(incoming, True)
+    _emit_stubs(outgoing, False)
 
     return child_diagram

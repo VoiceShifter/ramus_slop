@@ -25,7 +25,7 @@ grab-priority fix, safe numeric conversion helpers.
 | Stream (global dictionary of arrow labels) | ✅ | |
 | Diagram (hierarchical, child_diagrams, find/search) | ✅ | Full recursion |
 | ICOM balance validator (FIPS 183 / GOST R 50.1.028) | ✅ | Multi-set (stream_name, side) conservation |
-| Decomposition with 30px boundary stubs | ✅ | Proportional port projection, node-index derivation |
+| Decomposition with 30px boundary stubs | ✅ | Proportional port projection, node-index derivation. ALL attached arrows are transferred (tunneled included, matching `MovingArea.addLevel()`); the stub keeps the parent's tunnel type and font |
 | Manhattan router (PointBuilder port) | ✅ | All 4 port-pair cases, feedback loops, obstacles |
 | Visual geometry (ArrowPainter port) | ✅ | 21 line styles, tildas, tunnels, arrowheads, corner arcs |
 
