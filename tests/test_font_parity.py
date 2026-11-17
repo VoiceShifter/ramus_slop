@@ -9,6 +9,7 @@ legacy style.font nesting), legacy .rsf archives, and the real original file.
 from __future__ import annotations
 
 import json
+import struct
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ from slop_ramus.core.geometry import FRectangle, Point
 from slop_ramus.core.metamodel import ActivityBox, ArrowSegment, Diagram, Port
 from slop_ramus.persistence import load_json, load_rsf, save_json, save_rsf
 from slop_ramus.persistence.rsf_archive import (
+    _VisualMemory,
     decode_visual_attributes,
     encode_visual_attributes,
 )
@@ -219,6 +221,74 @@ def test_visual_attributes_codec_round_trip() -> None:
 def test_visual_attributes_empty_blob_is_none() -> None:
     assert decode_visual_attributes(b"") is None
     assert decode_visual_attributes(b"\x01\x02") is None  # truncated
+
+
+def _visual_blob(font_index: int | None, color_index: int | None) -> bytes:
+    """Build a style-0 blob whose font and color are new records or indexes."""
+    out = bytearray()
+    out.append(1)  # BasicStroke
+    out += struct.pack("<d", 0.5)  # line width
+    out += struct.pack("<i", 2)  # end cap
+    out += struct.pack("<i", 0)  # line join
+    out += struct.pack("<d", 0.0)  # dash phase
+    out += struct.pack("<d", 1.0)  # miter limit
+    out += struct.pack("<i", -1)  # no dash array
+    out.append(0)  # font is not null
+    if font_index is None:
+        out.append(1)  # new font record
+        name = b"Dialog"
+        out += struct.pack("<i", len(name)) + name
+        out += struct.pack("<i", 8)  # size
+        out += struct.pack("<i", 0)  # style
+    else:
+        out.append(0)  # shared font
+        out += struct.pack("<i", font_index)
+    if color_index is None:
+        out.append(1)  # new color record
+        out += struct.pack("<iii", 0x00, 0xAA, 0x00)
+    else:
+        out.append(0)  # shared color
+        out += struct.pack("<i", color_index)
+    return bytes(out)
+
+
+def test_visual_attributes_shared_color_index() -> None:
+    """A repeated color is written as an index into the file's color table.
+
+    DataSaver.saveColor emits the RGB triple only for the first use and an
+    index afterwards, so the index must resolve against the colors seen in
+    the rows before it - otherwise every repeated color loads as black.
+    """
+    memory = _VisualMemory()
+    first = decode_visual_attributes(
+        _visual_blob(font_index=None, color_index=None), memory
+    )
+    assert first is not None and first["color"] == "#00AA00"
+
+    indexed = _visual_blob(font_index=0, color_index=0)
+    decoded = decode_visual_attributes(indexed, memory)
+    assert decoded is not None and decoded["color"] == "#00AA00"
+
+    # Without the table the index cannot resolve, so the default stands.
+    alone = decode_visual_attributes(indexed)
+    assert alone is not None and alone["color"] == "#000000"
+
+
+def test_visual_attributes_shared_font_index() -> None:
+    """A repeated font is likewise written as an index."""
+    memory = _VisualMemory()
+    decode_visual_attributes(_visual_blob(font_index=None, color_index=None), memory)
+    assert memory.fonts == [("Dialog", 8, "plain")]
+
+    decoded = decode_visual_attributes(
+        _visual_blob(font_index=0, color_index=0), memory
+    )
+    assert decoded is not None
+    assert (decoded["font_name"], decoded["font_size"], decoded["font_style"]) == (
+        "Dialog",
+        8,
+        "plain",
+    )
 
 
 def test_rsf_round_trip_segment_font(tmp_path: Path) -> None:

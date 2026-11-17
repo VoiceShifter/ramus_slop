@@ -399,3 +399,72 @@ def decompose_activity(
     _emit_stubs(outgoing, False)
 
     return child_diagram
+
+
+def sync_boundary_visuals(
+    parent_diagram: Diagram,
+    child_diagram: Diagram,
+    activity_id: str,
+) -> int:
+    """Copy the parent arrows' visual attributes onto an existing child's stubs.
+
+    The original copies a sector's visual attributes only in ``addLevel()``,
+    so a decomposition created before the arrows were recoloured keeps the
+    old colour forever. Re-decomposing an already decomposed function syncs
+    them instead of creating a second child diagram.
+
+    Stubs are matched by stream name, which also works for decompositions
+    the original created: it represents a LEFT input as a crosspoint-to-
+    function sector (no BORDER port), so side-based matching misses them.
+
+    Returns:
+        Number of stubs updated.
+    """
+    box = parent_diagram.find_activity(activity_id)
+    if box is None:
+        return 0
+
+    def _is_border(seg: ArrowSegment) -> bool:
+        return (
+            seg.start_port.connection_type == ConnectionType.BORDER
+            or seg.end_port.connection_type == ConnectionType.BORDER
+        )
+
+    stubs: dict[str, ArrowSegment] = {}
+    for seg in child_diagram.segments:
+        touches_boundary = (
+            seg.start_port.connection_type
+            in (ConnectionType.BORDER, ConnectionType.SPOT)
+            or seg.end_port.connection_type
+            in (ConnectionType.BORDER, ConnectionType.SPOT)
+        )
+        if not touches_boundary:
+            continue
+        existing = stubs.get(seg.stream_name)
+        # Prefer an explicit border segment over a crosspoint-only one.
+        if existing is None or (_is_border(seg) and not _is_border(existing)):
+            stubs[seg.stream_name] = seg
+
+    updated = 0
+    for seg in parent_diagram.segments:
+        if seg.end_port.activity_id == activity_id:
+            port = seg.end_port
+        elif seg.start_port.activity_id == activity_id:
+            port = seg.start_port
+        else:
+            continue
+        stub = stubs.get(seg.stream_name)
+        if stub is None:
+            continue
+        stub.color = seg.color
+        stub.stroke_style = seg.stroke_style
+        stub.font_name = seg.font_name
+        stub.font_size = seg.font_size
+        stub.font_style = seg.font_style
+        stub.text = seg.text if seg.text else seg.stream_name
+        if stub.start_port.connection_type == ConnectionType.BORDER:
+            stub.start_port.tunnel_type = port.tunnel_type
+        else:
+            stub.end_port.tunnel_type = port.tunnel_type
+        updated += 1
+    return updated

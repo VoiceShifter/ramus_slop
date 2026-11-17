@@ -174,8 +174,27 @@ class _VisualBlobReader:
         return self._pos >= len(self._data)
 
 
-def decode_visual_attributes(blob: bytes) -> dict[str, Any] | None:
+class _VisualMemory:
+    """Per-file shared tables, mirroring the original's DataLoader.MemoryData.
+
+    The original writes a repeated color or font as an index into a table
+    built while the sector rows are read in file order, so a blob can only
+    be decoded against the tables accumulated from the rows before it.
+    """
+
+    def __init__(self) -> None:
+        self.colors: list[str] = []
+        self.fonts: list[tuple[str, int, str]] = []
+
+
+def decode_visual_attributes(
+    blob: bytes, memory: _VisualMemory | None = None
+) -> dict[str, Any] | None:
     """Decode a sector VISUAL_ATTRIBUTES blob into visual property values.
+
+    ``memory`` carries the shared color/font tables across rows; pass one
+    instance per file when decoding a whole sector table in order. Without
+    it, indexed colors and fonts fall back to the defaults.
 
     Returns a dict with stroke_style / font_name / font_size / font_style /
     color, or None when the blob is empty or malformed (the original falls
@@ -183,6 +202,8 @@ def decode_visual_attributes(blob: bytes) -> dict[str, Any] | None:
     """
     if not blob:
         return None
+    if memory is None:
+        memory = _VisualMemory()
     reader = _VisualBlobReader(blob)
     try:
         stroke_style = 0
@@ -217,8 +238,11 @@ def decode_visual_attributes(blob: bytes) -> dict[str, Any] | None:
                 font_name = reader.read_string()
                 font_size = reader.read_int()
                 font_style = FONT_STYLE_FROM_INT.get(reader.read_int(), "plain")
+                memory.fonts.append((font_name, font_size, font_style))
             else:
-                reader.read_int()  # shared font index - keep default
+                index = reader.read_int()  # shared font index
+                if 0 <= index < len(memory.fonts):
+                    font_name, font_size, font_style = memory.fonts[index]
 
         color = "#000000"
         if not reader.exhausted and reader.read_bool():
@@ -226,8 +250,11 @@ def decode_visual_attributes(blob: bytes) -> dict[str, Any] | None:
             g = reader.read_int() & 0xFF
             b = reader.read_int() & 0xFF
             color = f"#{r:02X}{g:02X}{b:02X}"
+            memory.colors.append(color)
         elif not reader.exhausted:
-            reader.read_int()  # shared color index - keep default
+            index = reader.read_int()  # shared color index
+            if 0 <= index < len(memory.colors):
+                color = memory.colors[index]
     except (struct.error, IndexError):
         return None
     return {
@@ -237,6 +264,30 @@ def decode_visual_attributes(blob: bytes) -> dict[str, Any] | None:
         "font_style": font_style,
         "color": color,
     }
+
+
+def _decode_sector_visuals(
+    sectors: list[dict[str, Any]],
+) -> dict[Any, dict[str, Any]]:
+    """Decode every sector row's visuals in file order.
+
+    The shared color/font tables are built as rows are read, so an index is
+    only resolvable against the rows before it - decoding per diagram would
+    miss tables established by earlier diagrams.
+    """
+    memory = _VisualMemory()
+    visuals: dict[Any, dict[str, Any]] = {}
+    for row in sectors:
+        blob = row.get("VISUAL_ATTRIBUTES")
+        blob_visual = (
+            decode_visual_attributes(bytes(blob), memory)
+            if isinstance(blob, (bytes, bytearray)) and blob
+            else None
+        )
+        visual = decode_visual_from_fields(row) or blob_visual
+        if visual is not None:
+            visuals[row.get("ELEMENT_ID")] = visual
+    return visuals
 
 
 def _typed_stroke_kind(stroke_style: int) -> str:
@@ -598,6 +649,7 @@ class RSFArchive:
         self._raw_files: dict[str, bytes] = {}
         self._tables: dict[str, RSFTable] = {}
         self._dirty_tables: set[str] = set()
+        self._sector_visuals: dict[Any, dict[str, Any]] | None = None
         self._metadata: dict[str, str] = {}
         self._sequences: dict[str, str] = {}
         self.application_version: str = APPLICATION_VERSION
@@ -662,6 +714,9 @@ class RSFArchive:
     def set_table(self, table_zip_path: str, table: RSFTable) -> None:
         self._tables[table_zip_path] = table
         self._dirty_tables.add(table_zip_path)
+        if table_zip_path == "data/IDEF0/attribute_sectors.xml":
+            # The cached decode was built from the rows we just replaced.
+            self._sector_visuals = None
 
     def mark_table_dirty(self, table_zip_path: str) -> None:
         """Mark a parsed table as modified so to_bytes re-serializes it.
@@ -848,6 +903,9 @@ class RSFMetamodelMapper:
         colors = color_table.rows if color_table else []
         fonts = font_table.rows if font_table else []
         sectors = sector_table.rows if sector_table else []
+        if archive._sector_visuals is None:
+            archive._sector_visuals = _decode_sector_visuals(sectors)
+        sector_visuals = archive._sector_visuals
         borders = border_table.rows if border_table else []
         points = point_table.rows if point_table else []
         props = prop_table.rows if prop_table else []
@@ -1080,14 +1138,9 @@ class RSFMetamodelMapper:
 
             # Visual attributes: typed fields first (the modern format the
             # original writes), then the deprecated VISUAL_ATTRIBUTES blob.
-            visual = decode_visual_from_fields(s_elem) if s_elem else None
-            if visual is None:
-                vis = s_elem.get("VISUAL_ATTRIBUTES") if s_elem else None
-                visual = (
-                    decode_visual_attributes(bytes(vis))
-                    if isinstance(vis, (bytes, bytearray)) and vis
-                    else None
-                )
+            # Decoded up front for the whole table so shared color/font
+            # indexes resolve against the rows that precede them.
+            visual = sector_visuals.get(sid)
 
             segment = ArrowSegment(
                 id=str(sid),

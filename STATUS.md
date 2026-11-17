@@ -26,6 +26,7 @@ grab-priority fix, safe numeric conversion helpers.
 | Diagram (hierarchical, child_diagrams, find/search) | ✅ | Full recursion |
 | ICOM balance validator (FIPS 183 / GOST R 50.1.028) | ✅ | Multi-set (stream_name, side) conservation |
 | Decomposition with 30px boundary stubs | ✅ | Proportional port projection, node-index derivation. ALL attached arrows are transferred (tunneled included, matching `MovingArea.addLevel()`); the stub keeps the parent's tunnel type and font |
+| Decomposition visual sync | ✅ | `sync_boundary_visuals` copies colour/stroke/font onto an existing child's stubs. Re-decomposing a decomposed box syncs instead of creating a duplicate child (the original refuses, `Function.isLocked()`) |
 | Manhattan router (PointBuilder port) | ✅ | All 4 port-pair cases, feedback loops, obstacles |
 | Visual geometry (ArrowPainter port) | ✅ | 21 line styles, tildas, tunnels, arrowheads, corner arcs |
 
@@ -38,7 +39,7 @@ grab-priority fix, safe numeric conversion helpers.
 | RSF save (merge into loaded archive) | ✅ | Untouched files byte-identical; only managed tables rewritten |
 | RSF save (blank archive for new files) | ✅ | Carries infrastructure tables (qualifiers_attributes etc.) |
 | Typed sector visual fields (modern format) | ✅ | `STROKE_KIND`/`STROKE_WIDTH`/`STROKE_DASH`/`STROKE_TYPE`/`FONT_*`/`COLOR` decoded on load and written on save; the VISUAL_ATTRIBUTES blob is the fallback. `to_be.rsf` uses this format for 39/39 sectors. |
-| VISUAL_ATTRIBUTES blob codec | ✅ | Stroke + font + color, DataSaver layout, both encode and decode (legacy fallback) |
+| VISUAL_ATTRIBUTES blob codec | ✅ | Stroke + font + color, DataSaver layout, both encode and decode (legacy fallback). Shared color/font indexes resolve per file through `_VisualMemory`, matching `DataLoader.MemoryData` |
 | ByteA codec (XOR 0x80 hex) | ✅ | |
 | TableToXML / XMLToTable | ✅ | Zero-whitespace data section (original SAX parser compatible) |
 | Java Properties codec | ✅ | For application_metadata.xml / sequences.xml |

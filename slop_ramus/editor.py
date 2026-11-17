@@ -75,7 +75,11 @@ from PySide6.QtWidgets import (
 )
 
 from slop_ramus.core.balance import validate_icom_balance
-from slop_ramus.core.decomposition import PART_SPACE, decompose_activity
+from slop_ramus.core.decomposition import (
+    PART_SPACE,
+    decompose_activity,
+    sync_boundary_visuals,
+)
 from slop_ramus.core.enums import (
     ConnectionType,
     CrosspointType,
@@ -3314,7 +3318,13 @@ class EditorWindow(QMainWindow):
     # -- hierarchy ------------------------------------------------------------
 
     def decompose_selected(self) -> None:
-        """Decompose the selected activity into a child diagram with stubs."""
+        """Decompose the selected activity into a child diagram with stubs.
+
+        A function can only be decomposed once (the original refuses a
+        second attempt with "function is locked"). Asking again syncs the
+        existing child's boundary arrows from the parent instead of adding
+        a duplicate child diagram.
+        """
         diag = self.active_diagram()
         sel = self._selected_id
         if sel is None:
@@ -3322,6 +3332,13 @@ class EditorWindow(QMainWindow):
         box = diag.find_activity(sel)
         if box is None:
             return
+        if box.decomposition_id is not None:
+            child = diag.find_diagram(box.decomposition_id)
+            if child is not None:
+                sync_boundary_visuals(diag, child, box.id)
+                self.canvas.update()
+                self._update_status()
+                return
         child = decompose_activity(diag, box.id)
         self.push_command(DecomposeCommand(diag, child, box))
 

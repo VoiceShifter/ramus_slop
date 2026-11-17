@@ -10,6 +10,7 @@ from slop_ramus.core.decomposition import (
     decompose_activity,
     derive_child_node_index,
     generate_boundary_stub,
+    sync_boundary_visuals,
 )
 from slop_ramus.core.enums import (
     ConnectionType,
@@ -444,6 +445,110 @@ def test_decompose_activity_without_segment_points():
     # Box bounds: y=100, height=100 -> center y=150. Ratio = (150-100)/100 = 0.5. Child height 555 -> 277.5
     stub = child.segments[0]
     assert stub.points[0].y == pytest.approx(277.5)
+
+
+def test_sync_boundary_visuals_updates_existing_stubs():
+    """Re-decomposing syncs colours onto a child created before the recolour.
+
+    The original copies a sector's visual attributes only in addLevel(), so
+    an existing decomposition keeps the colour it was built with.
+    """
+    parent = Diagram(id="p1", title="Parent", node_index="A0")
+    box = ActivityBox(
+        id="b1", node_number="1", name="Box", bounds=FRectangle(100, 100, 200, 150)
+    )
+    parent.activities.append(box)
+    parent.segments.append(
+        ArrowSegment(
+            id="a1",
+            stream_id="s1",
+            stream_name="Input Stream",
+            start_port=Port(side=PortSide.LEFT, connection_type=ConnectionType.BORDER),
+            end_port=Port(
+                side=PortSide.LEFT,
+                connection_type=ConnectionType.FUNCTION,
+                activity_id="b1",
+            ),
+            points=[Point(7.0, 150.0), Point(100.0, 150.0)],
+            color="#000000",
+        )
+    )
+
+    child = decompose_activity(parent, "b1")
+    assert child.segments[0].color == "#000000"
+
+    # The author recolours the parent arrow after the decomposition exists.
+    parent.segments[0].color = "#00AA00"
+    parent.segments[0].stroke_style = 3
+    parent.segments[0].font_size = 11
+
+    assert sync_boundary_visuals(parent, child, "b1") == 1
+    stub = child.segments[0]
+    assert stub.color == "#00AA00"
+    assert stub.stroke_style == 3
+    assert stub.font_size == 11
+
+
+def test_sync_boundary_visuals_matches_crosspoint_stub():
+    """A LEFT input is a crosspoint-to-function sector, with no BORDER port.
+
+    The original writes child inputs that way, so side-based matching would
+    miss them; the sync matches on the stream name instead.
+    """
+    parent = Diagram(id="p1", title="Parent", node_index="A0")
+    box = ActivityBox(
+        id="b1", node_number="1", name="Box", bounds=FRectangle(100, 100, 200, 150)
+    )
+    parent.activities.append(box)
+    parent.segments.append(
+        ArrowSegment(
+            id="a1",
+            stream_id="s1",
+            stream_name="Left Input",
+            start_port=Port(side=PortSide.LEFT, connection_type=ConnectionType.BORDER),
+            end_port=Port(
+                side=PortSide.LEFT,
+                connection_type=ConnectionType.FUNCTION,
+                activity_id="b1",
+            ),
+            points=[Point(7.0, 150.0), Point(100.0, 150.0)],
+            color="#123456",
+        )
+    )
+
+    child = Diagram(id="c1", title="Child", node_index="A1")
+    stub = ArrowSegment(
+        id="202",
+        stream_id="s1",
+        stream_name="Left Input",
+        start_port=Port(
+            side=PortSide.LEFT,
+            connection_type=ConnectionType.SPOT,
+            crosspoint_id="1",
+        ),
+        end_port=Port(
+            side=PortSide.LEFT,
+            connection_type=ConnectionType.FUNCTION,
+            activity_id="child_box",
+        ),
+        points=[Point(7.0, 150.0), Point(37.0, 150.0)],
+        color="#000000",
+    )
+    child.segments.append(stub)
+
+    assert sync_boundary_visuals(parent, child, "b1") == 1
+    assert stub.color == "#123456"
+
+
+def test_sync_boundary_visuals_no_match_returns_zero():
+    parent = Diagram(id="p1", title="Parent", node_index="A0")
+    box = ActivityBox(
+        id="b1", node_number="1", name="Box", bounds=FRectangle(100, 100, 200, 150)
+    )
+    parent.activities.append(box)
+    child = Diagram(id="c1", title="Child", node_index="A1")
+    assert sync_boundary_visuals(parent, child, "b1") == 0
+    assert sync_boundary_visuals(parent, child, "missing") == 0
 
 
 def test_zero_gui_dependencies():
