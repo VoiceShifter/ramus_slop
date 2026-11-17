@@ -404,9 +404,14 @@ def _face_at_point(
     Original files can end an arrow on a different edge than the border
     metadata claims (e.g. an endpoint on the TOP edge with a LEFT port
     side), so the geometry decides, not the metadata.
+
+    At a CORNER the face is the one PERPENDICULAR to the leg: an arrow
+    exiting rightward from the top-right corner is on the RIGHT face
+    (it can slide vertically), not the TOP face (which would pin it
+    during a vertical slide and insert an unwanted elbow).
     """
     tol = 1e-6
-    leg_vertical = leg is not None and math.isclose(leg.x, p.x, abs_tol=tol)
+    leg_horizontal = leg is not None and math.isclose(leg.y, p.y, abs_tol=tol)
     on_top = (
         math.isclose(p.y, bounds.top, abs_tol=tol)
         and bounds.left - tol <= p.x <= bounds.right + tol
@@ -423,9 +428,22 @@ def _face_at_point(
         math.isclose(p.x, bounds.right, abs_tol=tol)
         and bounds.top - tol <= p.y <= bounds.bottom + tol
     )
-    if on_top and (not on_left or leg_vertical):
+    # Corner resolution: a horizontal leg (arrow exits sideways) means a
+    # VERTICAL face; a vertical leg means a HORIZONTAL face. The old code
+    # returned TOP at the top-right corner even when the leg went right,
+    # pinning the endpoint during vertical slides.
+    if on_top and on_right:
+        return PortSide.RIGHT if leg_horizontal else PortSide.TOP
+    if on_top and on_left:
+        return PortSide.LEFT if leg_horizontal else PortSide.TOP
+    if on_bottom and on_right:
+        return PortSide.RIGHT if leg_horizontal else PortSide.BOTTOM
+    if on_bottom and on_left:
+        return PortSide.LEFT if leg_horizontal else PortSide.BOTTOM
+    # Single-edge cases (no ambiguity)
+    if on_top:
         return PortSide.TOP
-    if on_bottom and (not on_left or leg_vertical):
+    if on_bottom:
         return PortSide.BOTTOM
     if on_left:
         return PortSide.LEFT
