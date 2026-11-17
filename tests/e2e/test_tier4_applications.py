@@ -938,10 +938,13 @@ class TestScenario2SDLCDecompositionHierarchy:
         assert reference_icom_validator(ctx, diag_a0)["is_balanced"] is True
 
     def test_s2_sdlc_tunneling_suppression_and_adversarial_diagnostics(self) -> None:
-        """2.5: Verify soft/hard tunneling suppression across tiers and adversarial diagnostics."""
+        """2.5: Verify soft/hard tunneling transfer across tiers and adversarial diagnostics."""
         _, diag_a0, diag_a2 = build_scenario2_multi_tier_model()
 
-        # A. Tunneling suppression
+        # A. Tunneling transfer (the original's MovingArea.addLevel() moves
+        #    every sector, tunneled included; the tunnel type rides on the
+        #    stub and the ICOM validator ignores tunneled arrows on both
+        #    sides, so the balance stays intact).
         tunneled_arrow = ArrowSegment(
             id="arr_tunneled_ctrl",
             stream_id="str_internal_policy",
@@ -954,7 +957,12 @@ class TestScenario2SDLCDecompositionHierarchy:
 
         child = decompose_activity(diag_a0, "act_s2_2")
         stream_names = [s.stream_name for s in child.segments]
-        assert "Internal Development Policy" not in stream_names
+        assert "Internal Development Policy" in stream_names
+        tunneled_stub = next(
+            s for s in child.segments
+            if s.stream_name == "Internal Development Policy"
+        )
+        assert tunneled_stub.start_port.tunnel_type == TunnelType.SOFT
         rep_tun = validate_icom_balance(diag_a0, child, parent_activity_id="act_s2_2")
         assert rep_tun.is_balanced is True
 

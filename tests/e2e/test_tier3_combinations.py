@@ -1311,8 +1311,15 @@ class TestHierarchyDecompositionICOMBalanceCombinations:
         assert rep["is_balanced"] is False
         assert "Order" in rep["missing_on_decomposition"]
 
-    def test_pairwise_tunnel_suppression_hard_soft_simple_soft(self) -> None:
-        """Decomposition suppresses HARD (0), SOFT (1), and SIMPLE_SOFT (3) boundary stubs."""
+    def test_pairwise_tunnel_transfer_hard_soft_simple_soft(self) -> None:
+        """Decomposition TRANSFERS HARD (0), SOFT (1), and SIMPLE_SOFT (3)
+        boundary arrows as stubs, carrying their tunnel type.
+
+        Matches the original's MovingArea.addLevel(), which transfers every
+        sector of the decomposed function - tunneled or not - and keeps the
+        tunnel type on the stub. (An earlier revision suppressed tunneled
+        arrows; the ICOM validator ignores tunneled arrows on both sides, so
+        transferring them stays balanced.)"""
         box = ActivityBox("box_0", "A0", "Box", FRectangle(200, 150, 200, 100))
         p = Diagram("p", "Parent", "A-0", activities=[box])
         s_in = ArrowSegment("s1", "st1", "InFlow", Port(PortSide.LEFT, ConnectionType.BORDER), Port(PortSide.LEFT, ConnectionType.FUNCTION, activity_id="box_0", tunnel_type=TunnelType.NONE))
@@ -1322,8 +1329,18 @@ class TestHierarchyDecompositionICOMBalanceCombinations:
         p.segments = [s_in, s_ctrl, s_mech, s_soft]
 
         child = decompose_activity(p, "box_0")
-        assert len(child.segments) == 1
-        assert child.segments[0].stream_name == "InFlow"
+        # All four arrows transfer (one stub each), tunnel types preserved.
+        assert len(child.segments) == 4
+        by_name = {s.stream_name: s for s in child.segments}
+        assert set(by_name) == {"InFlow", "CtrlFlow", "MechFlow", "SimpleSoftFlow"}
+        # Incoming stubs carry the tunnel type on their BORDER (start) port.
+        assert by_name["InFlow"].start_port.tunnel_type == TunnelType.NONE
+        assert by_name["CtrlFlow"].start_port.tunnel_type == TunnelType.HARD
+        assert by_name["MechFlow"].start_port.tunnel_type == TunnelType.SOFT
+        assert (
+            by_name["SimpleSoftFlow"].start_port.tunnel_type
+            == TunnelType.SIMPLE_SOFT
+        )
 
         rep = validate_icom_balance(p, child)
         assert rep.is_balanced is True

@@ -798,6 +798,11 @@ def test_editor_launches_under_xvfb(tmp_e2e_dir) -> None:
     # native platform. Real-display rendering works via TCP Xvfb
     # (-nolisten unix -listen tcp -ac, DISPLAY=127.0.0.1:N).
     env["QT_QPA_PLATFORM"] = "offscreen"
+    # xvfb-run mktemp()s under $TMPDIR; a stale/nonexistent TMPDIR makes it
+    # die with "failed to create directory via template" before Qt starts.
+    tmpdir = env.get("TMPDIR")
+    if not tmpdir or not Path(tmpdir).is_dir():
+        env["TMPDIR"] = "/tmp"
     proc = subprocess.Popen(
         ["xvfb-run", "-a", sys.executable, "-m", "slop_ramus.editor", str(model_path)],
         cwd=str(_PROJECT_ROOT),
