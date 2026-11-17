@@ -468,3 +468,28 @@ def sync_boundary_visuals(
             stub.end_port.tunnel_type = port.tunnel_type
         updated += 1
     return updated
+
+
+def sync_all_boundary_visuals(root: Diagram) -> int:
+    """Sync every decomposition's boundary stubs from its parent diagram.
+
+    Walks the whole model so a file saved before its arrows were recoloured
+    shows the colours its parent diagrams carry - the original only copies
+    visuals in ``addLevel()``, so an existing decomposition keeps whatever it
+    had at creation time forever.
+
+    Returns:
+        Total number of stubs updated.
+    """
+    updated = 0
+    pending = [root]
+    while pending:
+        diag = pending.pop()
+        pending.extend(diag.child_diagrams)
+        for box in diag.activities:
+            if box.decomposition_id is None:
+                continue
+            child = diag.find_diagram(box.decomposition_id)
+            if child is not None:
+                updated += sync_boundary_visuals(diag, child, box.id)
+    return updated

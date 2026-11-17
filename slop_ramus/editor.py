@@ -78,6 +78,7 @@ from slop_ramus.core.balance import validate_icom_balance
 from slop_ramus.core.decomposition import (
     PART_SPACE,
     decompose_activity,
+    sync_all_boundary_visuals,
     sync_boundary_visuals,
 )
 from slop_ramus.core.enums import (
@@ -3105,6 +3106,11 @@ class EditorWindow(QMainWindow):
         self._rsf_archive = rsf_archive
 
         self._root = diagram
+        # A decomposition keeps whatever visuals it had when it was created
+        # (the original only copies them in addLevel), so a file saved before
+        # its arrows were recoloured would still show black stubs. Sync them
+        # from the parent diagrams on load so the colours actually show.
+        sync_all_boundary_visuals(diagram)
         # Open the A0 working view by default (a single-box root is the A-0
         # context; the original opens its decomposition).
         view = _default_view(diagram)
@@ -3254,6 +3260,28 @@ class EditorWindow(QMainWindow):
                 new = dlg.values()
                 if any(new[k] != old[k] for k in old):
                     self.push_command(ArrowPropertiesCommand(seg, old, new))
+                    if (
+                        seg.color != old["color"]
+                        or seg.stroke_style != old["stroke_style"]
+                        or seg.font_name != old["font_name"]
+                        or seg.font_size != old["font_size"]
+                        or seg.font_style != old["font_style"]
+                    ):
+                        self._restyle_decomposition_stubs(diag, seg)
+
+    def _restyle_decomposition_stubs(self, diag: Diagram, seg: ArrowSegment) -> None:
+        """Push an arrow's new visuals onto its decomposition's boundary stub."""
+        for box in diag.activities:
+            if box.decomposition_id is None:
+                continue
+            if box.id not in (
+                seg.start_port.activity_id,
+                seg.end_port.activity_id,
+            ):
+                continue
+            child = diag.find_diagram(box.decomposition_id)
+            if child is not None:
+                sync_boundary_visuals(diag, child, box.id)
 
     def rename_selected(self, new_name: str | None = None) -> None:
         """Quick-rename: set the selected element's name directly.

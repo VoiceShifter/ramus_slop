@@ -10,6 +10,7 @@ from slop_ramus.core.decomposition import (
     decompose_activity,
     derive_child_node_index,
     generate_boundary_stub,
+    sync_all_boundary_visuals,
     sync_boundary_visuals,
 )
 from slop_ramus.core.enums import (
@@ -549,6 +550,116 @@ def test_sync_boundary_visuals_no_match_returns_zero():
     child = Diagram(id="c1", title="Child", node_index="A1")
     assert sync_boundary_visuals(parent, child, "b1") == 0
     assert sync_boundary_visuals(parent, child, "missing") == 0
+
+
+def test_sync_all_boundary_visuals_is_retroactive():
+    """Opening an old model recolours its decompositions without any edit.
+
+    The original copies visuals only in addLevel(), so a child saved before
+    its arrows were recoloured keeps the old colour. The file loader runs
+    this over the whole tree so the colours actually show.
+    """
+    root = Diagram(id="p1", title="Context", node_index="A-0")
+    box = ActivityBox(
+        id="b1", node_number="0", name="Box", bounds=FRectangle(100, 100, 200, 150)
+    )
+    box.decomposition_id = "c1"
+    root.activities.append(box)
+    root.segments.append(
+        ArrowSegment(
+            id="a1",
+            stream_id="s1",
+            stream_name="Green Input",
+            start_port=Port(side=PortSide.LEFT, connection_type=ConnectionType.BORDER),
+            end_port=Port(
+                side=PortSide.LEFT,
+                connection_type=ConnectionType.FUNCTION,
+                activity_id="b1",
+            ),
+            points=[Point(7.0, 150.0), Point(100.0, 150.0)],
+            color="#00AA00",
+        )
+    )
+
+    child = Diagram(id="c1", title="Child", node_index="A0")
+    stub = ArrowSegment(
+        id="202",
+        stream_id="s1",
+        stream_name="Green Input",
+        start_port=Port(side=PortSide.LEFT, connection_type=ConnectionType.BORDER),
+        end_port=Port(
+            side=PortSide.LEFT,
+            connection_type=ConnectionType.SPOT,
+            crosspoint_id="cp",
+        ),
+        points=[Point(7.0, 150.0), Point(37.0, 150.0)],
+        color="#000000",
+    )
+    child.segments.append(stub)
+    root.add_child_diagram(child)
+
+    assert stub.color == "#000000"
+    assert sync_all_boundary_visuals(root) == 1
+    assert stub.color == "#00AA00"
+    # Idempotent: nothing left to change on a second pass is still counted
+    # (the values already match), so only the colour result is asserted.
+    sync_all_boundary_visuals(root)
+    assert stub.color == "#00AA00"
+
+
+def test_sync_all_boundary_visuals_reaches_nested_levels():
+    """The walk descends past the first child diagram."""
+    root = Diagram(id="p0", title="Context", node_index="A-0")
+    mid = Diagram(id="p1", title="Middle", node_index="A0")
+    deep = Diagram(id="p2", title="Deep", node_index="A1")
+
+    outer_box = ActivityBox(
+        id="b0", node_number="0", name="Outer", bounds=FRectangle(0, 0, 100, 100)
+    )
+    outer_box.decomposition_id = "p1"
+    root.activities.append(outer_box)
+
+    mid_box = ActivityBox(
+        id="b1", node_number="1", name="Inner", bounds=FRectangle(0, 0, 100, 100)
+    )
+    mid_box.decomposition_id = "p2"
+    mid.activities.append(mid_box)
+    mid.segments.append(
+        ArrowSegment(
+            id="a1",
+            stream_id="s1",
+            stream_name="Deep Signal",
+            start_port=Port(side=PortSide.TOP, connection_type=ConnectionType.BORDER),
+            end_port=Port(
+                side=PortSide.TOP,
+                connection_type=ConnectionType.FUNCTION,
+                activity_id="b1",
+            ),
+            points=[Point(50.0, 7.0), Point(50.0, 0.0)],
+            color="#E5A50A",
+        )
+    )
+
+    deep_stub = ArrowSegment(
+        id="d1",
+        stream_id="s1",
+        stream_name="Deep Signal",
+        start_port=Port(side=PortSide.TOP, connection_type=ConnectionType.BORDER),
+        end_port=Port(
+            side=PortSide.TOP,
+            connection_type=ConnectionType.SPOT,
+            crosspoint_id="cp",
+        ),
+        points=[Point(50.0, 7.0), Point(50.0, 37.0)],
+        color="#000000",
+    )
+    deep.segments.append(deep_stub)
+
+    mid.add_child_diagram(deep)
+    root.add_child_diagram(mid)
+
+    assert sync_all_boundary_visuals(root) == 1
+    assert deep_stub.color == "#E5A50A"
 
 
 def test_zero_gui_dependencies():

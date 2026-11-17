@@ -26,7 +26,7 @@ grab-priority fix, safe numeric conversion helpers.
 | Diagram (hierarchical, child_diagrams, find/search) | ✅ | Full recursion |
 | ICOM balance validator (FIPS 183 / GOST R 50.1.028) | ✅ | Multi-set (stream_name, side) conservation |
 | Decomposition with 30px boundary stubs | ✅ | Proportional port projection, node-index derivation. ALL attached arrows are transferred (tunneled included, matching `MovingArea.addLevel()`); the stub keeps the parent's tunnel type and font |
-| Decomposition visual sync | ✅ | `sync_boundary_visuals` copies colour/stroke/font onto an existing child's stubs. Re-decomposing a decomposed box syncs instead of creating a duplicate child (the original refuses, `Function.isLocked()`) |
+| Decomposition visual sync | ✅ | `sync_boundary_visuals` copies colour/stroke/font onto an existing child's stubs. `sync_all_boundary_visuals` runs on file load so old models recolour retroactively, and an arrow edit repaints its stub. Re-decomposing a decomposed box syncs instead of creating a duplicate child (the original refuses, `Function.isLocked()`). Deliberate deviation: the original copies visuals only at `addLevel()`, so it never propagates a later recolour |
 | Manhattan router (PointBuilder port) | ✅ | All 4 port-pair cases, feedback loops, obstacles |
 | Visual geometry (ArrowPainter port) | ✅ | 21 line styles, tildas, tunnels, arrowheads, corner arcs |
 
