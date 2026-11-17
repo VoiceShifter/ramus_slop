@@ -23,7 +23,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import secrets
 import socket
 import threading
 import weakref
@@ -161,6 +160,32 @@ class LiveMcpServer(QObject):
             return ""
         return "MCP · " + ("read/write" if self.allow_writes else "read-only")
 
+    @property
+    def token_is_persistent(self) -> bool:
+        """True when the token will be reused on the next launch."""
+        from slop_ramus.mcp import settings as mcp_settings
+
+        return mcp_settings.token_is_persistent()
+
+    @property
+    def settings_path(self) -> str:
+        from slop_ramus.mcp import settings as mcp_settings
+
+        return str(mcp_settings.settings_path())
+
+    def rotate_token(self) -> str:
+        """Issue a new persistent token (old client configs stop working)."""
+        from slop_ramus.mcp import settings as mcp_settings
+
+        token = mcp_settings.rotate_token()
+        if self.running:
+            # Restart so the running app enforces the new token.
+            allow = self.allow_writes
+            port = int(self.url.rsplit(":", 1)[-1].split("/")[0]) if self.url else 0
+            self.stop()
+            self.start(port, allow)
+        return token
+
     def configuration(self) -> str:
         """Copy-pastable client entry for the current enable."""
         if not self.running:
@@ -194,11 +219,24 @@ class LiveMcpServer(QObject):
 
         from slop_ramus.mcp.transport import build_app
 
-        sock = socket.create_server(("127.0.0.1", port), backlog=16)
+        from slop_ramus.mcp import settings as mcp_settings
+
+        try:
+            sock = socket.create_server(("127.0.0.1", port), backlog=16)
+        except OSError as error:
+            raise ValueError(
+                f"Cannot listen on 127.0.0.1:{port} ({error}). "
+                "Free the port or pick another one - the port is remembered, "
+                "so changing it once keeps an agent's URL stable."
+            ) from error
         try:
             sock.setblocking(False)
             bound = sock.getsockname()[1]
-            token = secrets.token_urlsafe(32)
+            # A CONSTANT token: persisted on first use so an agent's client
+            # configuration keeps working across restarts. RAMUS_MCP_TOKEN
+            # overrides it; rotate_token() issues a new one on demand.
+            token = mcp_settings.resolve_token()
+            mcp_settings.remember_port(bound, allow_writes)
             generation = self._generation + 1
             app = build_app(self.request, generation, token, bound, allow_writes)
             server = uvicorn.Server(
@@ -234,6 +272,13 @@ class LiveMcpServer(QObject):
         self._thread.start()
         self._timer.start()
         self.changed.emit()
+
+    def start_from_settings(self) -> None:
+        """Start using the persisted port and access mode (autostart path)."""
+        from slop_ramus.mcp import settings as mcp_settings
+
+        current = mcp_settings.load()
+        self.start(mcp_settings.resolve_port(current), current.allow_writes)
 
     @Slot()
     def _poll(self) -> None:

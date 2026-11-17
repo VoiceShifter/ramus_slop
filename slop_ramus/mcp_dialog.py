@@ -27,6 +27,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from slop_ramus.mcp import settings as mcp_settings
+
 if TYPE_CHECKING:
     from slop_ramus.mcp.live import LiveMcpServer
 
@@ -51,16 +53,39 @@ class McpDialog(QDialog):
         intro.setWordWrap(True)
         layout.addWidget(intro)
 
+        saved = mcp_settings.load()
+
         form = QFormLayout()
         self.port = QSpinBox(self)
         self.port.setRange(0, 65535)
-        self.port.setValue(8765)
+        self.port.setValue(mcp_settings.resolve_port(saved))
         self.port.setSpecialValueText("automatic")
-        self.port.setToolTip("0 picks a free port automatically")
+        self.port.setToolTip(
+            "0 picks a free port automatically. The value is remembered, so "
+            "an agent's URL keeps working."
+        )
         form.addRow("Port:", self.port)
         self.writes = QCheckBox("Allow edits (read/write)", self)
+        self.writes.setChecked(saved.allow_writes)
         form.addRow("Access:", self.writes)
+        self.autostart = QCheckBox("Start automatically when the editor opens", self)
+        self.autostart.setChecked(saved.autostart)
+        self.autostart.setToolTip(
+            "Keeps the listener up on every launch so a saved client "
+            "configuration never has to change."
+        )
+        self.autostart.toggled.connect(
+            lambda checked: mcp_settings.set_autostart(bool(checked))
+        )
+        form.addRow("", self.autostart)
         layout.addLayout(form)
+
+        self.token_state = QLabel("", self)
+        self.token_state.setWordWrap(True)
+        self.token_state.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        layout.addWidget(self.token_state)
 
         self.status = QLabel("Disabled", self)
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -82,6 +107,13 @@ class McpDialog(QDialog):
         self.copy.clicked.connect(self._copy)
         self.copy.setEnabled(False)
         buttons.addWidget(self.copy)
+        self.rotate = QPushButton("New token…", self)
+        self.rotate.setToolTip(
+            "Issue a different persistent token (existing client "
+            "configurations stop working)"
+        )
+        self.rotate.clicked.connect(self._rotate)
+        buttons.addWidget(self.rotate)
         buttons.addStretch(1)
         layout.addLayout(buttons)
 
@@ -104,6 +136,19 @@ class McpDialog(QDialog):
             QMessageBox.critical(self, "MCP server", f"Could not start: {error}")
         self._refresh()
 
+    def _rotate(self) -> None:
+        answer = QMessageBox.question(
+            self,
+            "New token",
+            "Issue a new token? Existing agent configurations will stop "
+            "working until you paste the new one.",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.server.rotate_token()
+        self.copy.setText("Copy configuration")
+        self._refresh()
+
     def _copy(self) -> None:
         config = self.server.configuration()
         if not config:
@@ -121,6 +166,28 @@ class McpDialog(QDialog):
         self.writes.setEnabled(not running)
         self.copy.setEnabled(running)
         self.config_box.setPlainText(self.server.configuration())
+        origin = mcp_settings.token_origin()
+        path = self.server.settings_path
+        if origin == "env":
+            self.token_state.setText(
+                "Token: constant, taken from RAMUS_MCP_TOKEN (nothing written "
+                "to disk)."
+            )
+        elif origin == "file":
+            self.token_state.setText(
+                f"Token: constant, saved in {path} — the same client "
+                "configuration works after a restart."
+            )
+        elif mcp_settings.config_dir_writable():
+            self.token_state.setText(
+                f"Token: not created yet — the first Enable saves one to "
+                f"{path}, so it stays constant from then on."
+            )
+        else:
+            self.token_state.setText(
+                f"Token: session only (cannot write {path}). Set "
+                "RAMUS_MCP_TOKEN to keep it constant."
+            )
         if running:
             self.writes.setChecked(self.server.allow_writes)
 

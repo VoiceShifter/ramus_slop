@@ -138,6 +138,8 @@ button or *File → MCP Server…*); each enable mints a fresh bearer token.
 |---------|--------|-------|
 | Transport | ✅ | Official `mcp` SDK, Streamable HTTP, stateless, JSON responses |
 | Security | ✅ | Loopback-only Host allow-list, `Origin` refused (blocks browser/DNS-rebinding), bearer token via `compare_digest`, 256 KB body cap |
+| Constant token + port | ✅ | `mcp/settings.py` persists `{token, port, autostart, allow_writes}` in `mcp.json` under the user config dir (`%APPDATA%`, `~/Library/Application Support`, `$XDG_CONFIG_HOME`/`~/.config`), file 0600 in a 0700 dir. The token is created once and reused, so an agent's client configuration never has to be edited again. "New token…" rotates it; `RAMUS_MCP_TOKEN` / `RAMUS_MCP_PORT` / `RAMUS_MCP_CONFIG_DIR` override without writing secrets to disk. If the directory is read-only the session still works and the dialog says so instead of pretending |
+| Autostart | ✅ | "Start automatically when the editor opens" is persisted; the listener comes up with the window so the saved URL stays valid |
 | Access modes | ✅ | Read-only by default; write tools are only *registered* when the user enables edits |
 | Optimistic concurrency | ✅ | Every mutation must echo `expected_revision`; stale requests are rejected. Revision increments on any document change, including human edits |
 | Real-time | ✅ | Edits land in the open window immediately; `wait_for_change` long-polls the revision (never blocks Qt) |
@@ -150,9 +152,10 @@ button or *File → MCP Server…*); each enable mints a fresh bearer token.
 | Moving | ✅ | `move_arrow` translates the polyline; with `segment=N` it slides just that segment perpendicular to its run (stays orthogonal, same rule as the desktop drag); `move_arrow_label` translates the text bounds, creating defaults when absent |
 | Resources | ✅ | `ramus://model` (JSON), `ramus://model/svg` (live SVG) |
 | Prompt | ✅ | `model-review` (FIPS 183 / ICOM review workflow) |
+| Settings tests | ✅ | `tests/unit/test_mcp_settings.py` — 19 tests: location resolution, round-trip, 0600/0700 permissions, token creation then reuse, rotation, env overrides, read-only directory behaviour, port defaults/validation, autostart |
 | Overlaps | ✅ | `find_overlaps(node="")` returns the same detector's output as text: each colliding pair with both objects' kind/id/name/bounds plus the overlapping rectangle; `clean` and `problem_levels` summarise it. The GUI toggle and this tool share `core/overlaps.py`, so they never disagree |
 | No file access | ✅ | SVG is returned inline; no paths are exposed or accepted |
-| Tests | ✅ | `tests/e2e/test_mcp_live.py` — 31 tests: every tool, revision protocol, read-only gating, auth/Host/Origin hardening, and a full SDK-client round-trip proving a live edit reaches the GUI |
+| Tests | ✅ | `tests/e2e/test_mcp_live.py` — 34 tests: every tool, revision protocol, read-only gating, auth/Host/Origin hardening, and a full SDK-client round-trip proving a live edit reaches the GUI |
 
 ---
 

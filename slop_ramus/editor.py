@@ -46,6 +46,7 @@ from PySide6.QtCore import (
     QPropertyAnimation,
     QRectF,
     QSize,
+    QTimer,
     Qt,
     Signal,
 )
@@ -3225,10 +3226,14 @@ class EditorWindow(QMainWindow):
         if app is not None:
             app.installEventFilter(self)
 
-        # Live MCP server: disabled until the user enables it (MCP… button).
+        # Live MCP server. With "start automatically" saved it comes up with
+        # the window, so an agent's client configuration never has to change.
         from slop_ramus.mcp.live import LiveMcpServer
+        from slop_ramus.mcp.settings import load as load_mcp_settings
 
         self.mcp = LiveMcpServer(self)
+        if load_mcp_settings().autostart:
+            QTimer.singleShot(0, self._autostart_mcp)
         # Keep the overlap outlines live: recompute whenever the model edits.
         self.modelChanged.connect(self._refresh_overlaps)
 
@@ -3918,6 +3923,16 @@ class EditorWindow(QMainWindow):
         else:
             self.canvas.update()
             self.statusBar().showMessage("Overlap highlighting off")
+
+    def _autostart_mcp(self) -> None:
+        """Bring the MCP listener up on launch when the setting is saved."""
+        if self.mcp.running:
+            return
+        try:
+            self.mcp.start_from_settings()
+        except Exception as error:  # noqa: BLE001 - surfaced in the status bar
+            self.mcp.status = f"MCP autostart failed: {error}"
+            self.mcp.changed.emit()
 
     def open_mcp_dialog(self) -> None:
         """Open the MCP server control dialog (enable/disable + copy config)."""

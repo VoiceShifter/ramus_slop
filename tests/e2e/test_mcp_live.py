@@ -632,3 +632,79 @@ def test_find_overlaps_detects_label_collisions(model_window) -> None:
     }
     assert ("box", "label") in kinds or ("label", "box") in kinds
 
+# ---------------------------------------------------------------------------
+# Constant token across runs
+# ---------------------------------------------------------------------------
+
+
+def test_token_and_port_are_constant_across_instances(tmp_path, monkeypatch, qapp) -> None:
+    """The agent's client configuration must keep working: enabling the server
+    in a later session reuses the same token and port, not fresh ones."""
+    monkeypatch.setenv("RAMUS_MCP_CONFIG_DIR", str(tmp_path / "cfg"))
+    for name in ("RAMUS_MCP_TOKEN", "RAMUS_MCP_PORT"):
+        monkeypatch.delenv(name, raising=False)
+    from slop_ramus.mcp import settings as mcp_settings
+
+    def serve(window) -> tuple[str, str]:
+        window.mcp.start(0, True)
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            qapp.processEvents()
+            if window.mcp.running:
+                break
+            time.sleep(0.01)
+        assert window.mcp.running, "server did not start"
+        result = (window.mcp.token, window.mcp.url)
+        window.mcp.stop()
+        return result
+
+    first = EditorWindow()
+    first.show()
+    qapp.processEvents()
+    token_one, url_one = serve(first)
+
+    # A brand-new window, as after restarting the app
+    second = EditorWindow()
+    second.show()
+    qapp.processEvents()
+    second.mcp.start_from_settings()
+    deadline = time.time() + 20
+    while time.time() < deadline and not second.mcp.running:
+        qapp.processEvents()
+        time.sleep(0.01)
+    try:
+        assert second.mcp.running
+        assert second.mcp.token == token_one, "token must be constant across runs"
+        assert second.mcp.url == url_one, "port must be constant across runs"
+        assert second.mcp.token_is_persistent is True
+    finally:
+        second.mcp.stop()
+
+    saved = mcp_settings.load()
+    assert saved.token == token_one
+    assert saved.port == int(url_one.rsplit(":", 1)[-1].split("/")[0])
+
+
+def test_rotating_the_token_invalidates_the_old_one(tmp_path, monkeypatch, qapp) -> None:
+    monkeypatch.setenv("RAMUS_MCP_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.delenv("RAMUS_MCP_TOKEN", raising=False)
+    from slop_ramus.mcp import settings as mcp_settings
+
+    first = mcp_settings.resolve_token()
+    rotated = mcp_settings.rotate_token()
+
+    assert rotated != first
+    assert mcp_settings.resolve_token() == rotated, "the new token is the constant one"
+
+
+def test_env_token_keeps_the_configuration_stable(tmp_path, monkeypatch, qapp) -> None:
+    """RAMUS_MCP_TOKEN is the escape hatch for a read-only config directory."""
+    monkeypatch.setenv("RAMUS_MCP_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("RAMUS_MCP_TOKEN", "fixed-by-environment")
+    from slop_ramus.mcp import settings as mcp_settings
+
+    assert mcp_settings.resolve_token() == "fixed-by-environment"
+    assert mcp_settings.resolve_token() == "fixed-by-environment"
+    assert mcp_settings.token_is_persistent() is True
+    assert not mcp_settings.settings_path().exists()
+
