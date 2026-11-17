@@ -198,6 +198,39 @@ def get_stroke_spec(index: int) -> StrokeSpec:
 # ---------------------------------------------------------------------------
 
 
+def point_at_fraction(points: list[Point], fraction: float) -> Point:
+    """Return the point a fraction of the way along a polyline by arc length.
+
+    Ports the original's `PaintSector.TildaPos.getPoint()`: the position is
+    normalised against the sector's total length, then walked pin by pin.
+
+    Args:
+        points: Polyline vertices, in order.
+        fraction: Position along the polyline, 0.0 (start) to 1.0 (end).
+
+    Returns:
+        The point at that position; the first vertex for an empty polyline.
+    """
+    if not points:
+        raise ValueError("point_at_fraction needs at least one point")
+    if len(points) == 1:
+        return points[0]
+
+    remaining = max(0.0, min(1.0, fraction)) * sum(
+        math.hypot(b.x - a.x, b.y - a.y)
+        for a, b in zip(points, points[1:], strict=False)
+    )
+    for a, b in zip(points, points[1:], strict=False):
+        seg = math.hypot(b.x - a.x, b.y - a.y)
+        if seg >= remaining:
+            if seg <= 0.0:
+                return a
+            t = remaining / seg
+            return Point(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+        remaining -= seg
+    return points[-1]
+
+
 def compute_tilda_polyline(
     shaft_pt: Point,
     label_rect: FRectangle,

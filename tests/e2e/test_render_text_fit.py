@@ -453,3 +453,96 @@ def test_sheet_metrics_unchanged(qapp) -> None:
     assert m.header_h == pytest.approx(66.6)
     assert m.footer_h == pytest.approx(44.4)
     assert m.client_h == pytest.approx(444.0)
+
+
+def _tilda_doc(show_tilda: bool) -> dict:
+    return {
+        "model_name": "Tilda",
+        "width": 800.0,
+        "height": 555.0,
+        "activities": [],
+        "arrows": [
+            {
+                "name": "Signal",
+                "points": [[100.0, 200.0], [400.0, 200.0]],
+                "end_type": "function",
+                "color": "#000000",
+                "show_text": True,
+                "show_tilda": show_tilda,
+                "tilda_pos": 0.5,
+                "font_name": BOX_FONT_FAMILY,
+                "font_size": 8,
+                "font_style": "plain",
+                "text_x": 230.0,
+                "text_y": 250.0,
+                "text_width": 80.0,
+                "text_height": 16.0,
+            }
+        ],
+    }
+
+
+def _dark_pixels(img: QImage, x0: int, x1: int, y0: int, y1: int) -> int:
+    count = 0
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            c = QColor(img.pixel(x, y))
+            if c.red() + c.green() + c.blue() < 500:
+                count += 1
+    return count
+
+
+def test_tilda_toggle_draws_squiggle(qapp) -> None:
+    """Ticking ``show_tilda`` paints the squiggle; leaving it off paints nothing.
+
+    The field round-tripped through JSON and RSF long before this, but no
+    renderer read it, so the checkbox was a no-op.
+    """
+    dy = sheet_metrics(800.0, 555.0).client_y
+    # The squiggle spans shaft (y=200) to label top (y=250), both in client
+    # coordinates; it hangs off the shaft midpoint x=250 with 3pt amplitude.
+    box = (238, 262, int(shaft_y := 200.0 + dy) + 4, int(250.0 + dy) - 3)
+
+    images = []
+    for show in (False, True):
+        img = QImage(800, 555, QImage.Format.Format_ARGB32)
+        img.fill(QColor("#FFFFEB"))
+        painter = QPainter(img)
+        paint_sheet(painter, _tilda_doc(show), 800.0, 555.0)
+        painter.end()
+        images.append(_dark_pixels(img, *box))
+
+    off, on = images
+    assert off == 0, f"no squiggle expected when off, found {off} dark px"
+    assert on > 20, f"squiggle missing when on, found {on} dark px"
+    assert shaft_y == pytest.approx(266.6)
+
+
+def test_tilda_skipped_without_label_bounds(qapp) -> None:
+    """Without real label bounds there is nothing to connect, so no squiggle."""
+    doc = _tilda_doc(True)
+    doc["arrows"][0]["text_width"] = 0.0
+    img = QImage(800, 555, QImage.Format.Format_ARGB32)
+    img.fill(QColor("#FFFFEB"))
+    painter = QPainter(img)
+    paint_sheet(painter, doc, 800.0, 555.0)
+    painter.end()
+    assert _dark_pixels(img, 238, 262, 271, 314) == 0
+
+
+def test_point_at_fraction_walks_arc_length(qapp) -> None:
+    """``tilda_pos`` is a fraction of total shaft length, not of one segment."""
+    from slop_ramus.core.geometry import Point
+    from slop_ramus.core.visual_geometry import point_at_fraction
+
+    # An L: 100 across then 100 down, so half the length is the corner.
+    pts = [Point(0.0, 0.0), Point(100.0, 0.0), Point(100.0, 100.0)]
+    assert point_at_fraction(pts, 0.0) == Point(0.0, 0.0)
+    corner = point_at_fraction(pts, 0.5)
+    assert (corner.x, corner.y) == pytest.approx((100.0, 0.0))
+    end = point_at_fraction(pts, 1.0)
+    assert (end.x, end.y) == pytest.approx((100.0, 100.0))
+    quarter = point_at_fraction(pts, 0.25)
+    assert (quarter.x, quarter.y) == pytest.approx((50.0, 0.0))
+    # Clamped, like TildaPos.getPoint() with an out-of-range pos.
+    assert point_at_fraction(pts, 2.0) == Point(100.0, 100.0)

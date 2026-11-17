@@ -29,7 +29,12 @@ from datetime import date
 from typing import Any
 
 from slop_ramus.core.geometry import FRectangle, Point
-from slop_ramus.core.visual_geometry import compute_arrowhead_from_shaft
+from slop_ramus.core.visual_geometry import (
+    THIN_STROKE,
+    compute_arrowhead_from_shaft,
+    compute_tilda_geometry,
+    point_at_fraction,
+)
 
 
 def default_label_rect(
@@ -594,6 +599,54 @@ def _paint_activity(
         )
 
 
+def _paint_tilda(
+    painter: Any,
+    arr: dict[str, Any],
+    pts: list[Point],
+    dy: float,
+    line_width: float,
+    color: Any,
+) -> None:
+    """Draw the label-to-shaft squiggle (ArrowPainter.paintTilda).
+
+    Only when the arrow opts in and its label has real bounds to attach to -
+    without bounds there is nothing to connect and the squiggle would point
+    at an arbitrary spot.
+    """
+    if not arr.get("show_tilda") or _num(arr.get("text_width"), 0.0) <= 0.0:
+        return
+
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QBrush, QPen, QPolygonF
+
+    rect = FRectangle(
+        _num(arr.get("text_x"), pts[0].x + 4.0),
+        _num(arr.get("text_y"), pts[0].y - 16.0) + dy,
+        _num(arr.get("text_width"), 0.0),
+        _num(arr.get("text_height"), 16.0),
+    )
+    geom = compute_tilda_geometry(
+        point_at_fraction(pts, _num(arr.get("tilda_pos"), 0.5)),
+        rect,
+        stroke_width=float(line_width),
+    )
+
+    # Filled anchor disc where the squiggle meets the shaft, then the zig-zag.
+    r = geom.anchor_disc_radius
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QBrush(color))
+    painter.drawEllipse(
+        QPointF(geom.anchor_disc_center.x, geom.anchor_disc_center.y), r, r
+    )
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+
+    squiggle = QPen(color, THIN_STROKE)
+    squiggle.setCosmetic(True)
+    squiggle.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+    painter.setPen(squiggle)
+    painter.drawPolyline(QPolygonF([QPointF(p.x, p.y) for p in geom.polyline]))
+
+
 def _paint_arrow(
     painter: Any, arr: dict[str, Any], dy: float, line_width: float = 1.0
 ) -> None:
@@ -646,6 +699,9 @@ def _paint_arrow(
         painter.setBrush(color)
         painter.drawPolygon(poly)
         painter.setBrush(Qt.BrushStyle.NoBrush)
+
+    # Tilda: the squiggle that ties a displaced label back to its shaft.
+    _paint_tilda(painter, arr, pts, dy, line_width, color)
 
     if arr.get("show_text", True) and arr.get("name"):
         from PySide6.QtCore import QRectF

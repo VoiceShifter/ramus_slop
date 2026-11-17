@@ -29,6 +29,7 @@ grab-priority fix, safe numeric conversion helpers.
 | Decomposition visual sync | ✅ | `sync_boundary_visuals` copies colour/stroke/font onto an existing child's stubs. `sync_all_boundary_visuals` runs on file load so old models recolour retroactively, and an arrow edit repaints its stub. Re-decomposing a decomposed box syncs instead of creating a duplicate child (the original refuses, `Function.isLocked()`). Deliberate deviation: the original copies visuals only at `addLevel()`, so it never propagates a later recolour |
 | Manhattan router (PointBuilder port) | ✅ | All 4 port-pair cases, feedback loops, obstacles |
 | Visual geometry (ArrowPainter port) | ✅ | 21 line styles, tildas, tunnels, arrowheads, corner arcs |
+| Tilda squiggle rendering | ✅ | `_paint_tilda` draws the label-to-shaft squiggle when `show_tilda` is set: anchor disc + 3-segment zigzag, attached at `tilda_pos` along the shaft by arc length (`point_at_fraction`, mirroring `TildaPos.getPoint()`). Skipped when the label has no bounds. Deviation: disc radius is `max(1.5, lw*0.75)` where the original's `max(lw*1.5, 2)` *diameter* gives `max(1.0, lw*0.75)` |
 
 ### Persistence (`slop_ramus/persistence/`)
 
@@ -93,7 +94,7 @@ grab-priority fix, safe numeric conversion helpers.
 | Decompose activity (Ctrl+D) | ✅ | |
 | Diagnostics (Ctrl+E: FIPS 183 box count, ICOM balance) | ✅ | |
 | Activity properties dialog (name, node#, colors, font) | ✅ | |
-| Arrow properties dialog (text, tilda, color, line style, font, bounds) | ✅ | |
+| Arrow properties dialog (text, tilda, color, line style, font, bounds) | ✅ | `show_tilda` / `tilda_pos` toggle now repaints the arrow |
 | Settings drawer (slides from right, auto-fit toggle) | ✅ | |
 | Auto-fit box to text (grows box, never shrinks font) | ✅ | Tight fit, dynamic resize clamp |
 | Save to .rsf / .idef0.json / doc JSON | ✅ | Round-trip verified |
