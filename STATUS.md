@@ -12,6 +12,28 @@ grab-priority fix, safe numeric conversion helpers.
 
 ---
 
+## 0. Conventions that must NOT be "fixed"
+
+Linters report the identifiers below as typos. They are **verbatim upstream
+names** — Ramus's RSF schema, its Java sources, or the file/tool contract the
+tests pin. Renaming any of them breaks round-trips, byte-identical saves, or
+the public tool interface. Keep the spelling; add new exceptions to this table.
+
+| Identifier | Origin | Why it must stay |
+|---|---|---|
+| `tilda`, `show_tilda`, `tilda_pos`, `tilda_point`, `_paint_tilda` | Ramus sector column `TILDA_POS` (`PaintSector`) | 144 test references; MCP tool args and the document format both use `show_tilda` / `tilda_pos` |
+| `TEXT_HIEGHT`, `TEXT_ALIGMENT` | Real `attribute_sector_properties` columns | They are the XML field names read from actual `.rsf` archives (`TEXT_ALIGMENT` is spelled that way in Ramus's own `report-common/.../Attribute.java`) |
+| `is_dlevel` | Ramus's "decomposition level" crosspoint flag | Serialized in `.idef0.json` (schema + tests) |
+| `attribute_visual_datas.xml`, `attribute_function_ouners.xml`, `attribute_any_to_any_elements.xml` | Real archive table paths | Looked up by exact path inside the ZIP |
+| `datas` (inside `attribute_visual_datas`) | Upstream table name | Same |
+| `AUTOR_T`, `PROJECT_T` | Ramus's resource keys | Resolve the title-block labels |
+| `legacy_id`, `stream_id`, `text_bounds` | This project's on-disk contract | Asserted by the JSON schema and tests |
+
+Rationale: we reimplement a format other software still reads. Matching the
+upstream spelling *is* the compatibility guarantee.
+
+---
+
 ## 1. What IS implemented
 
 ### Core domain model (`slop_ramus/core/`)
