@@ -1282,9 +1282,14 @@ class EditorCanvas(QWidget):
         a break; a plain drag slides the grabbed segment. Near the polyline's
         endpoints (within HOTSPOT_RADIUS), the port hotspot / endpoint drag
         takes over instead - so you can still draw a new arrow from a port
-        that already has one attached.
+        that already has one attached. Shift bypasses the endpoint checks:
+        the shaft is always grabbed, giving a reliable escape hatch from
+        the tip handle when it overlaps the shaft.
         """
-        if seg.points:
+        shift_held = bool(
+            event.modifiers() & Qt.KeyboardModifier.ShiftModifier
+        )
+        if seg.points and not shift_held:
             if p.distance_to(seg.points[0]) < HOTSPOT_RADIUS:
                 return
             if p.distance_to(seg.points[-1]) < HOTSPOT_RADIUS:
@@ -1911,9 +1916,17 @@ class EditorCanvas(QWidget):
             self._mode_arrow_click(p)
             return
 
+        # Shift+drag ALWAYS grabs the shaft — it can never enter the
+        # endpoint re-attach mode, so there is a reliable escape hatch when
+        # the tip handle overlaps the shaft the user is aiming at.
+        shift_held = bool(
+            event.modifiers() & Qt.KeyboardModifier.ShiftModifier
+        )
+
         # 0. Tip handle of the SELECTED arrow -> endpoint re-attach drag
+        #    (skipped when Shift is held)
         sel = self._win.selected_id()
-        if sel is not None:
+        if sel is not None and not shift_held:
             sel_seg = self._win.active_diagram().find_segment(sel)
             if sel_seg is not None:
                 which = self._endpoint_at(p, sel_seg)
@@ -1929,12 +1942,13 @@ class EditorCanvas(QWidget):
         #     aiming at the line must get the line, not the label. Near the
         #     polyline's endpoints (within HOTSPOT_RADIUS), the port hotspot /
         #     endpoint drag takes over instead - so you can still draw a new
-        #     arrow from a port that already has one attached.
+        #     arrow from a port that already has one attached. Shift bypasses
+        #     the endpoint proximity check: the shaft is always grabbed.
         seg = self._segment_at(p)
         if seg is not None and seg.points:
             near_start = p.distance_to(seg.points[0]) < HOTSPOT_RADIUS
             near_end = p.distance_to(seg.points[-1]) < HOTSPOT_RADIUS
-            if not near_start and not near_end:
+            if shift_held or (not near_start and not near_end):
                 self._grab_shaft(seg, p, event)
                 return
 

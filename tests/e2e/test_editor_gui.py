@@ -1794,6 +1794,49 @@ def test_shaft_slide_moves_endpoint_along_geometric_face(
     assert seg.points[0].to_list() == [140.0, 100.0]
 
 
+def test_shift_drag_grabs_shaft_not_endpoint(
+    qapp, tmp_e2e_dir, monkeypatch
+) -> None:
+    """Regression: Shift+drag on the shaft ALWAYS grabs the shaft.
+
+    The endpoint re-attach drag (step 0 in mousePressEvent) runs BEFORE the
+    shaft grab (step 3b) and triggers whenever the press is within
+    ENDPOINT_GRAB_RADIUS of the arrow's tip — even when the user is aiming
+    at the shaft. This made it impossible to slide a segment near an
+    endpoint without detaching it. Shift bypasses the endpoint check so
+    the shaft is always grabbed.
+    """
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    canvas = win.canvas
+    diag = win.active_diagram()
+    seg = diag.segments[0]  # Flow: endpoint at (400, 300)
+    win.select(seg.id)
+    original = [p.to_list() for p in seg.points]
+
+    # Press on the shaft 6px from the endpoint (within ENDPOINT_GRAB_RADIUS)
+    # WITHOUT Shift: the endpoint drag should trigger.
+    near_end = (seg.points[-1].x - 6.0, seg.points[-1].y)
+    _mouse(canvas, QEvent.Type.MouseButtonPress, near_end[0], near_end[1])
+    assert canvas._state == "endpoint_drag", (
+        f"without Shift, expected endpoint_drag, got {canvas._state}"
+    )
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, near_end[0], near_end[1])
+    canvas._cancel_interactions()
+
+    # Press the same spot WITH Shift: the shaft must be grabbed instead.
+    shift = Qt.KeyboardModifier.ShiftModifier
+    _mouse(canvas, QEvent.Type.MouseButtonPress, near_end[0], near_end[1], modifiers=shift)
+    assert canvas._state != "endpoint_drag", (
+        f"with Shift, endpoint_drag still triggered (state={canvas._state})"
+    )
+    assert canvas._state in ("shaft_move", "waypoint_drag", "shaft_drag"), (
+        f"with Shift, expected a shaft state, got {canvas._state}"
+    )
+    # Clean up without committing any change.
+    canvas._cancel_interactions()
+    assert [p.to_list() for p in seg.points] == original
+
+
 def test_resize_can_shrink_back_after_growing(qapp, tmp_e2e_dir, monkeypatch) -> None:
     """Regression: after growing a box by dragging, it can be shrunk back.
 
