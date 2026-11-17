@@ -710,14 +710,6 @@ def paint_sheet(
     w = _num(width if width is not None else doc.get("width"), SHEET_W)
     h = _num(height if height is not None else doc.get("height"), SHEET_H)
     m = sheet_metrics(w, h)
-    # Arrow stroke width: explicit argument first, then the document's own
-    # setting, then the original's 1px hairline.
-    arrow_width = (
-        float(line_width)
-        if line_width is not None
-        else _num(doc.get("line_width"), 1.0)
-    )
-
     # 1. Sheet background: the original's pale cream (the canvas must never
     # show the desktop theme)
     painter.fillRect(
@@ -728,8 +720,17 @@ def paint_sheet(
     # 2. Content (client-area relative -> offset by the header height)
     for act in doc.get("activities", []):
         _paint_activity(painter, act, m.client_y)
+    # Arrow stroke width: explicit argument first, then the document's own
+    # setting, then the original's 1px hairline.
     for arr in doc.get("arrows", []):
-        _paint_arrow(painter, arr, m.client_y, arrow_width)
+        _paint_arrow(
+            painter,
+            arr,
+            m.client_y,
+            float(line_width)
+            if line_width is not None
+            else _num(doc.get("line_width"), 1.0),
+        )
 
     # 3. Title blocks
     today = date.today().isoformat()

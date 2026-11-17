@@ -1301,6 +1301,10 @@ class EditorCanvas(QWidget):
         self._move: tuple[str, float, float, float, float] | None = None
         self._resize: tuple[str, str, FRectangle, float, float] | None = None
         self._arrow_src: tuple[str, PortSide, Point] | None = None
+        # Sticky arrow source: a plain click on a port hotspot starts arrow
+        # drawing and the next click completes it (the original's
+        # START_POINT_ADDING -> END_POINT_ADDING flow).
+        self._pending_arrow: tuple[str, PortSide, Point] | None = None
         self._arrow_cur: Point = Point(0.0, 0.0)
         self._ghost_bounds: FRectangle | None = None
         self._label_move: tuple[str, FRectangle, float, float] | None = None
@@ -2077,6 +2081,8 @@ class EditorCanvas(QWidget):
         preview_start: Point | None = None
         if self._state == "arrow" and self._arrow_src is not None:
             preview_start = self._arrow_src[2]
+        elif self._pending_arrow is not None:
+            preview_start = self._pending_arrow[2]
         elif self._mode_src is not None:
             preview_start = self._mode_src[2]
         elif self._state == "border_arrow" and self._border_src is not None:
@@ -2103,6 +2109,7 @@ class EditorCanvas(QWidget):
         self._move = None
         self._resize = None
         self._arrow_src = None
+        self._pending_arrow = None
         self._label_move = None
         self._label_resize = None
         self._ghost_bounds = None
@@ -2164,6 +2171,20 @@ class EditorCanvas(QWidget):
             return
         p = self._to_logical(event.position())
 
+        # A sticky arrow is waiting for its destination: this click completes
+        # it (the original's END_POINT_ADDING). Clicking empty space cancels
+        # instead of silently creating a border arrow.
+        if self._pending_arrow is not None:
+            src = self._pending_arrow
+            self._pending_arrow = None
+            if (
+                self._drop_target_at(p) is not None
+                or self._junction_target_at(p, (src[0],)) is not None
+            ):
+                self._finish_arrow(p, src)
+            self.update()
+            return
+
         # Drawing-tool modes take over the canvas.
         mode = self._win.mode
         if mode == "box":
@@ -2209,16 +2230,6 @@ class EditorCanvas(QWidget):
                 self._grab_shaft(seg, p, event)
                 return
 
-
-        # 1. Port hotspot on any box -> start arrow drawing
-        hotspot = self._hotspot_at(p)
-        if hotspot is not None:
-            box, side, hpt = hotspot
-            self._state = "arrow"
-            self._arrow_src = (box.id, side, hpt)
-            self._arrow_cur = p
-            self.update()
-            return
 
         # 1. Port hotspot on any box -> start arrow drawing
         hotspot = self._hotspot_at(p)
@@ -2289,6 +2300,12 @@ class EditorCanvas(QWidget):
             return
         p = self._to_logical(event.position())
         snap = self._win.snap_enabled
+        if self._pending_arrow is not None:
+            # Sticky arrow: the preview line follows the cursor until the
+            # next click picks the destination.
+            self._arrow_cur = p
+            self.update()
+            return
         if self._mode_src is not None:
             # Arrow tool: track the cursor for the preview line.
             self._arrow_cur = p
@@ -2465,7 +2482,16 @@ class EditorCanvas(QWidget):
             if box is not None and g != box.bounds:
                 self._win.push_command(ResizeBoxCommand(diag, box, g))
         elif state == "arrow" and self._arrow_src is not None:
-            self._finish_arrow(p)
+            # A click without dragging starts a STICKY arrow: the preview
+            # follows the mouse and the next click completes it, like the
+            # original's START_POINT_ADDING -> END_POINT_ADDING. A drag
+            # completes immediately, as before. (Creating an arrow on a
+            # zero-length click produced a degenerate one-point segment.)
+            if p.distance_to(self._arrow_src[2]) < 3.0:
+                self._pending_arrow = self._arrow_src
+                self._arrow_cur = p
+            else:
+                self._finish_arrow(p)
         elif state == "label_move" and self._label_move is not None and self._ghost_label is not None:
             seg_id, orig, _, _ = self._label_move
             seg = self._win.active_diagram().find_segment(seg_id)
@@ -2522,10 +2548,18 @@ class EditorCanvas(QWidget):
         self._border_src = None
         self.update()
 
-    def _finish_arrow(self, p: Point) -> None:
-        """Complete hotspot-drag arrow drawing with IDEF0 direction semantics."""
-        assert self._arrow_src is not None
-        src_id, src_side, src_pt = self._arrow_src
+    def _finish_arrow(
+        self, p: Point, src: tuple[str, PortSide, Point] | None = None
+    ) -> None:
+        """Complete arrow drawing with IDEF0 direction semantics.
+
+        ``src`` defaults to the current drag source; the sticky click-click
+        flow passes it explicitly.
+        """
+        source = src if src is not None else self._arrow_src
+        if source is None:
+            return
+        src_id, src_side, src_pt = source
         diag = self._win.active_diagram()
         src_box = diag.find_activity(src_id)
         if src_box is None:
@@ -2770,6 +2804,15 @@ class EditorCanvas(QWidget):
                 points = [start_pt, end_pt]
             else:
                 points = [start_pt, Point(end_pt.x, start_pt.y), end_pt]
+
+        # A zero-length polyline is never a real arrow (a stray click used to
+        # create one); drop it rather than polluting the model.
+        if len(points) < 2 or all(
+            math.isclose(points[0].x, pt.x, abs_tol=1e-6)
+            and math.isclose(points[0].y, pt.y, abs_tol=1e-6)
+            for pt in points[1:]
+        ):
+            return
 
         name = f"Arrow {self._win.next_id()}"
         # Size the label bounds to its text so the label is not clipped,

@@ -32,6 +32,7 @@ from slop_ramus.editor import (
     DiagnosticEngine,
     EditorCanvas,
     EditorWindow,
+    compute_port_hotspots,
     compute_resize_handles,
     diagram_to_doc,
     doc_to_diagram,
@@ -2126,6 +2127,72 @@ def test_new_arrow_onto_shaft_keeps_icom_direction(
         c for c in diag2.crosspoints if moving2.id in c.in_segment_ids
     )
     assert cp2.type == CrosspointType.ONE_OUT
+
+
+def test_port_hotspot_click_starts_sticky_arrow(
+    qapp, tmp_e2e_dir, monkeypatch
+) -> None:
+    """Regression: a plain click on a port hotspot arms arrow drawing and the
+    next click completes it (the original's click-click flow).
+
+    Previously the click created a degenerate one-point arrow that silently
+    joined whatever arrow already touched that face — visually nothing
+    happened, but the model was polluted.
+    """
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    win._snap = False
+    canvas = win.canvas
+    diag = win.active_diagram()
+    first, second = diag.activities[0], diag.activities[1]
+    pt = compute_port_hotspots(first.bounds)[PortSide.RIGHT]
+    n0 = len(diag.segments)
+
+    # 1. Plain click on the hotspot: nothing created, arrow armed.
+    _mouse(canvas, QEvent.Type.MouseButtonPress, pt.x, pt.y)
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, pt.x, pt.y)
+    assert len(diag.segments) == n0, "a click must not create an arrow"
+    assert canvas._pending_arrow is not None, "click did not arm the arrow"
+
+    # 2. Moving tracks the cursor for the preview.
+    _mouse(canvas, QEvent.Type.MouseMove, 400.0, 300.0)
+    assert canvas._arrow_cur.to_list() == [400.0, 300.0]
+
+    # 3. Second click on another box completes it.
+    tb = second.bounds
+    _mouse(
+        canvas,
+        QEvent.Type.MouseButtonPress,
+        tb.x + tb.width / 2.0,
+        tb.y + tb.height / 2.0,
+    )
+    assert canvas._pending_arrow is None
+    assert len(diag.segments) == n0 + 1
+    seg = diag.segments[-1]
+    assert seg.start_port.activity_id == first.id
+    assert seg.end_port.activity_id == second.id
+    assert seg.is_manhattan()
+
+
+def test_sticky_arrow_cancels_on_empty_space(
+    qapp, tmp_e2e_dir, monkeypatch
+) -> None:
+    """Clicking empty canvas while a sticky arrow is armed cancels it."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    win._snap = False
+    canvas = win.canvas
+    diag = win.active_diagram()
+    first = diag.activities[0]
+    pt = compute_port_hotspots(first.bounds)[PortSide.RIGHT]
+
+    _mouse(canvas, QEvent.Type.MouseButtonPress, pt.x, pt.y)
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, pt.x, pt.y)
+    assert canvas._pending_arrow is not None
+
+    n0 = len(diag.segments)
+    # A point inside the client area, clear of every box and border strip.
+    _mouse(canvas, QEvent.Type.MouseButtonPress, 760.0, 200.0)
+    assert canvas._pending_arrow is None
+    assert len(diag.segments) == n0, "cancel must not create an arrow"
 
 
 def test_line_width_setting(qapp, tmp_e2e_dir, monkeypatch) -> None:
