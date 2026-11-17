@@ -123,6 +123,7 @@ from slop_ramus.render import (
 )
 from slop_ramus.viewer import _default_view, _dist_to_segment
 
+
 def _sf(val: Any, default: float = 0.0) -> float:
     """Safe float conversion for external (doc-format / dialog) values."""
     try:
@@ -155,6 +156,10 @@ LABEL_MIN_H = 12.0
 # Width of the border strips where pressing spawns an arrow directly from
 # the diagram boundary (no mode change), like the original's BORDER_WIDTH.
 BORDER_STRIP = 20.0
+# How far a detached arrow end retracts from the block it was attached to.
+# Long enough to clear the block's port hotspots (so you can still spawn new
+# arrows from them) without flying off to the sheet edge.
+DETACH_STUB_LENGTH = 30.0
 # Dominance-diagonal (staircase) placement for new boxes, like the original.
 # Slot n sits at (STAIR_X0 + n*STAIR_DX, STAIR_Y0 + n*STAIR_DY) with the
 # STAIR_BOX_W x STAIR_BOX_H size. Steps exceed the box size so consecutive
@@ -1003,9 +1008,14 @@ def _travel_side(points: list[Point], at_end: bool) -> PortSide:
 class DetachEndpointCommand(GUICommand):
     """Detach one or both arrow ends from their activity box.
 
-    The detached end becomes a BORDER port on the nearest diagram edge, so
-    the arrow stays a valid IDEF0 boundary arrow instead of a floating line
-    (the data model has no unattached ports). Undoable.
+    The detached end does NOT jump to the sheet edge: it retracts along its
+    own leg by DETACH_STUB_LENGTH, so the arrow simply becomes shorter and
+    ends just outside the block - far enough to clear the block's port
+    hotspots (so new arrows can still be spawned from them).
+
+    The port becomes BORDER (the metamodel has no unattached ports); its side
+    records which way the dangling end faces, so the flow direction and the
+    arrowhead stay correct. Undoable.
     """
 
     def __init__(self, diag: Diagram, seg: ArrowSegment, which: str) -> None:
@@ -1015,87 +1025,56 @@ class DetachEndpointCommand(GUICommand):
         self.old_start = seg.start_port
         self.old_end = seg.end_port
         self.old_points = list(seg.points)
-        self.new_start, self.new_end = self._detached_ports()
-        self.new_points = self._routed_points()
+        self.new_start, self.new_end, self.new_points = self._detached()
 
     @staticmethod
-    def _outward_border_side(end_pt: Point, inner_pt: Point) -> PortSide:
-        """Diagram edge the detached end should move to.
-
-        Follows the arrow's own geometry: the detached end extends outward
-        along its last leg, so the arrow keeps flowing the same way and just
-        starts/ends at the sheet edge instead of the box face.
-        """
-        dx = end_pt.x - inner_pt.x
-        dy = end_pt.y - inner_pt.y
+    def _axis_step(dx: float, dy: float, length: float) -> tuple[float, float, PortSide]:
+        """Unit step along the dominant axis, plus the side it points at."""
         if abs(dx) >= abs(dy):
-            return PortSide.LEFT if dx < 0 else PortSide.RIGHT
-        return PortSide.TOP if dy < 0 else PortSide.BOTTOM
+            sign = 1.0 if dx >= 0 else -1.0
+            return (sign * length, 0.0, PortSide.RIGHT if sign > 0 else PortSide.LEFT)
+        sign = 1.0 if dy >= 0 else -1.0
+        return (0.0, sign * length, PortSide.BOTTOM if sign > 0 else PortSide.TOP)
 
-    def _border_pt(self, side: PortSide, ref: Point) -> Point:
-        client_h = sheet_metrics(self.diag.width, self.diag.height).client_h
-        if side == PortSide.LEFT:
-            return Point(PART_SPACE, ref.y)
-        if side == PortSide.RIGHT:
-            return Point(self.diag.width - PART_SPACE, ref.y)
-        if side == PortSide.TOP:
-            return Point(ref.x, PART_SPACE)
-        return Point(ref.x, client_h - PART_SPACE)
+    def _retract_start(self, pts: list[Point]) -> Port:
+        p0, p1 = pts[0], pts[1]
+        dx, dy = p1.x - p0.x, p1.y - p0.y
+        leg = abs(dx) + abs(dy)
+        step = min(DETACH_STUB_LENGTH, max(leg - 1.0, 0.0))
+        # The arrow leaves p0 towards p1, so retracting moves p0 forwards.
+        sx, sy, side = self._axis_step(dx, dy, step)
+        pts[0] = Point(p0.x + sx, p0.y + sy)
+        # The dangling start faces backwards, away from the arrow body.
+        return Port(side=side.opposite, connection_type=ConnectionType.BORDER)
 
-    def _detached_ports(self) -> tuple[Port, Port]:
+    def _retract_end(self, pts: list[Point]) -> Port:
+        pn, prev = pts[-1], pts[-2]
+        dx, dy = pn.x - prev.x, pn.y - prev.y
+        leg = abs(dx) + abs(dy)
+        step = min(DETACH_STUB_LENGTH, max(leg - 1.0, 0.0))
+        # The arrow arrives at pn travelling (dx, dy), so retracting moves it
+        # backwards along that direction.
+        sx, sy, side = self._axis_step(dx, dy, step)
+        pts[-1] = Point(pn.x - sx, pn.y - sy)
+        # The dangling end faces forwards, the way the arrow was travelling.
+        return Port(side=side, connection_type=ConnectionType.BORDER)
+
+    def _detached(self) -> tuple[Port, Port, list[Point]]:
+        pts = [Point(p.x, p.y) for p in self.old_points]
         start, end = self.old_start, self.old_end
-        pts = self.old_points
+        if len(pts) < 2:
+            return start, end, pts
         if (
             self.which in ("start", "both")
             and start.connection_type == ConnectionType.FUNCTION
-            and len(pts) >= 2
         ):
-            side = self._outward_border_side(pts[0], pts[1])
-            start = Port(side=side, connection_type=ConnectionType.BORDER)
+            start = self._retract_start(pts)
         if (
             self.which in ("end", "both")
             and end.connection_type == ConnectionType.FUNCTION
-            and len(pts) >= 2
         ):
-            side = self._outward_border_side(pts[-1], pts[-2])
-            end = Port(side=side, connection_type=ConnectionType.BORDER)
-        return start, end
-
-    def _routed_points(self) -> list[Point]:
-        if not self.old_points:
-            return []
-        start_pt = self.old_points[0]
-        end_pt = self.old_points[-1]
-        if self.new_start.connection_type == ConnectionType.BORDER:
-            start_pt = self._border_pt(self.new_start.side, start_pt)
-        if self.new_end.connection_type == ConnectionType.BORDER:
-            end_pt = self._border_pt(self.new_end.side, end_pt)
-        start_box = self._port_box(self.new_start)
-        end_box = self._port_box(self.new_end)
-        obstacles = [
-            b.bounds
-            for b in self.diag.activities
-            if b not in (start_box, end_box)
-        ]
-        try:
-            return route_arrow(
-                start_port=self.new_start,
-                end_port=self.new_end,
-                start_box=start_box,
-                end_box=end_box,
-                obstacles=obstacles or None,
-                start_point=start_pt,
-                end_point=end_pt,
-                diagram_width=self.diag.width,
-                diagram_height=self.diag.height,
-            )
-        except Exception:
-            return [start_pt, end_pt]
-
-    def _port_box(self, port: Port) -> ActivityBox | None:
-        if port.connection_type != ConnectionType.FUNCTION or not port.activity_id:
-            return None
-        return self.diag.find_activity(port.activity_id)
+            end = self._retract_end(pts)
+        return start, end, prune_collinear_points(pts)
 
     def execute(self) -> None:
         self.seg.start_port = self.new_start
@@ -2568,9 +2547,7 @@ class EditorCanvas(QWidget):
             w = snap_to_grid(max(p.x - orig.x, LABEL_MIN_W))
             h = snap_to_grid(max(p.y - orig.y, LABEL_MIN_H))
             self._ghost_label = FRectangle(orig.x, orig.y, w, h)
-        elif self._state == "arrow":
-            self._arrow_cur = p
-        elif self._state == "border_arrow":
+        elif self._state == "arrow" or self._state == "border_arrow":
             self._arrow_cur = p
         elif self._state == "endpoint_drag" and self._endpoint is not None:
             self._arrow_cur = p
@@ -3185,7 +3162,6 @@ class EditorWindow(QMainWindow):
 
         # Space key tracking for pan: use an application-level event
         # filter so space works regardless of which child has focus.
-        from PySide6.QtCore import QEvent
 
         app = QApplication.instance()
         if app is not None:

@@ -16,7 +16,9 @@ import shutil
 import subprocess
 import sys
 import time
+from itertools import pairwise
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 from PySide6.QtCore import QEvent, QRectF, Qt
@@ -28,6 +30,7 @@ from slop_ramus.core.geometry import FRectangle, Point
 from slop_ramus.core.metamodel import ActivityBox, ArrowSegment, Diagram, Port
 from slop_ramus.dialogs import ActivityPropertiesDialog, ArrowPropertiesDialog
 from slop_ramus.editor import (
+    DETACH_STUB_LENGTH,
     CreateJunctionCommand,
     DiagnosticEngine,
     EditorCanvas,
@@ -651,7 +654,7 @@ def test_mcp_staircase_defaults(tmp_e2e_dir) -> None:
     from slop_ramus.mcp.server import _tool_create_diagram
 
     path = str(tmp_e2e_dir.file_path("staircase_model.rsf"))
-    content, is_error = _tool_create_diagram(
+    _content, is_error = _tool_create_diagram(
         {
             "file_path": path,
             "model_name": "Staircase",
@@ -1111,7 +1114,7 @@ def test_editor_strip_to_box_body_real_events(qapp, tmp_e2e_dir, monkeypatch) ->
 class _StubActivityDialog:
     """Test double for ActivityPropertiesDialog; records construction."""
 
-    instances: list[_StubActivityDialog] = []
+    instances: ClassVar[list[_StubActivityDialog]] = []
     result: int = QDialog.DialogCode.Accepted
 
     def __init__(self, parent, activity) -> None:
@@ -1136,7 +1139,7 @@ class _StubActivityDialog:
 class _StubArrowDialog:
     """Test double for ArrowPropertiesDialog; records construction."""
 
-    instances: list[_StubArrowDialog] = []
+    instances: ClassVar[list[_StubArrowDialog]] = []
     result: int = QDialog.DialogCode.Accepted
 
     def __init__(self, parent, segment) -> None:
@@ -1230,7 +1233,7 @@ def test_arrow_dialog_collects_values(qapp) -> None:
         | Qt.AlignmentFlag.AlignTop
         | Qt.TextFlag.TextWordWrap
     )
-    ex, ey, ew, eh = effective_label_bounds(fm, "Old", 14.0, -6.0, 0.0, 16.0, flags)
+    _ex, ey, ew, eh = effective_label_bounds(fm, "Old", 14.0, -6.0, 0.0, 16.0, flags)
     assert values["text_bounds"] == FRectangle(24.0, ey, ew, eh)
 
 
@@ -1254,7 +1257,7 @@ def test_arrow_dialog_stores_edited_bounds(qapp) -> None:
         | Qt.AlignmentFlag.AlignTop
         | Qt.TextFlag.TextWordWrap
     )
-    ex, ey, ew, eh = effective_label_bounds(fm, "Old", 14.0, -6.0, 0.0, 16.0, flags)
+    ex, ey, _ew, eh = effective_label_bounds(fm, "Old", 14.0, -6.0, 0.0, 16.0, flags)
     assert dlg.values()["text_bounds"] == FRectangle(ex, ey, 120.0, eh)
 
 
@@ -1675,7 +1678,7 @@ def test_move_box_up_preserves_pin_positions(qapp) -> None:
         pts = reattach_points_for_bounds(seg, "block", old, new)
         ys[seg.id] = pts[-1].y
         assert pts[-1].x == pytest.approx(new.left)
-        for a, b in zip(pts, pts[1:], strict=False):
+        for a, b in pairwise(pts):
             assert math.isclose(a.x, b.x, abs_tol=1e-6) or math.isclose(
                 a.y, b.y, abs_tol=1e-6
             ), f"non-Manhattan leg in {seg.id}"
@@ -2533,7 +2536,8 @@ def _two_box_arrow_window(qapp) -> tuple[EditorWindow, Diagram, ArrowSegment]:
         "s1", "st1", "Flow",
         Port(PortSide.RIGHT, ConnectionType.FUNCTION, activity_id="b1"),
         Port(PortSide.LEFT, ConnectionType.FUNCTION, activity_id="b2"),
-        points=[Point(260, 140), Point(500, 340)],
+        # Manhattan: right, down, into box2's left face
+        points=[Point(260, 140), Point(420, 140), Point(420, 340), Point(500, 340)],
     )
     diag.add_segment(seg)
     win.select(seg.id)
@@ -2555,6 +2559,9 @@ def test_detach_start_endpoint_from_block(qapp) -> None:
     assert seg.start_port.activity_id is None
     assert seg.end_port.connection_type == ConnectionType.FUNCTION
     assert seg.is_manhattan()
+    # The end RETRACTS by the stub length instead of flying to the sheet edge
+    assert seg.points[0].x == pytest.approx(260.0 + DETACH_STUB_LENGTH)
+    assert seg.points[0].y == pytest.approx(140.0)
 
     win.undo()
     assert seg.start_port.connection_type == ConnectionType.FUNCTION
@@ -2571,6 +2578,9 @@ def test_detach_end_endpoint_from_block(qapp) -> None:
     assert seg.end_port.connection_type == ConnectionType.BORDER
     assert seg.end_port.side == PortSide.RIGHT
     assert seg.start_port.connection_type == ConnectionType.FUNCTION
+    # Retracted backwards along the final leg, not moved to the sheet edge
+    assert seg.points[-1].x == pytest.approx(500.0 - DETACH_STUB_LENGTH)
+    assert seg.points[-1].y == pytest.approx(340.0)
 
 
 def test_detach_both_ends(qapp) -> None:
@@ -2585,9 +2595,9 @@ def test_detach_both_ends(qapp) -> None:
     assert seg.end_port.connection_type == ConnectionType.BORDER
     assert seg.end_port.side == PortSide.RIGHT
     assert seg.is_manhattan()
-    # Both ends sit on the sheet edges
-    assert seg.points[0].x == pytest.approx(7.0)
-    assert seg.points[-1].x == pytest.approx(win.active_diagram().width - 7.0)
+    # Both ends retract by the stub length and stay near their blocks
+    assert seg.points[0].x == pytest.approx(260.0 + DETACH_STUB_LENGTH)
+    assert seg.points[-1].x == pytest.approx(500.0 - DETACH_STUB_LENGTH)
 
     win.undo()
     assert seg.start_port.activity_id == "b1"
@@ -2609,7 +2619,7 @@ def test_detach_already_detached_is_noop(qapp) -> None:
 def test_context_menu_offers_detach_for_attached_arrow(qapp) -> None:
     """Right-clicking an attached arrow offers the detach actions; an arrow
     with both ends on blocks enables all three."""
-    win, _diag, seg = _two_box_arrow_window(qapp)
+    win, _diag, _seg = _two_box_arrow_window(qapp)
     canvas = win.canvas
 
     menu, acts = canvas._build_context_menu(Point(380.0, 240.0))
