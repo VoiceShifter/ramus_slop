@@ -1000,6 +1000,114 @@ def _travel_side(points: list[Point], at_end: bool) -> PortSide:
     return PortSide.BOTTOM if b.y >= a.y else PortSide.TOP
 
 
+class DetachEndpointCommand(GUICommand):
+    """Detach one or both arrow ends from their activity box.
+
+    The detached end becomes a BORDER port on the nearest diagram edge, so
+    the arrow stays a valid IDEF0 boundary arrow instead of a floating line
+    (the data model has no unattached ports). Undoable.
+    """
+
+    def __init__(self, diag: Diagram, seg: ArrowSegment, which: str) -> None:
+        self.diag = diag
+        self.seg = seg
+        self.which = which  # "start" | "end" | "both"
+        self.old_start = seg.start_port
+        self.old_end = seg.end_port
+        self.old_points = list(seg.points)
+        self.new_start, self.new_end = self._detached_ports()
+        self.new_points = self._routed_points()
+
+    @staticmethod
+    def _outward_border_side(end_pt: Point, inner_pt: Point) -> PortSide:
+        """Diagram edge the detached end should move to.
+
+        Follows the arrow's own geometry: the detached end extends outward
+        along its last leg, so the arrow keeps flowing the same way and just
+        starts/ends at the sheet edge instead of the box face.
+        """
+        dx = end_pt.x - inner_pt.x
+        dy = end_pt.y - inner_pt.y
+        if abs(dx) >= abs(dy):
+            return PortSide.LEFT if dx < 0 else PortSide.RIGHT
+        return PortSide.TOP if dy < 0 else PortSide.BOTTOM
+
+    def _border_pt(self, side: PortSide, ref: Point) -> Point:
+        client_h = sheet_metrics(self.diag.width, self.diag.height).client_h
+        if side == PortSide.LEFT:
+            return Point(PART_SPACE, ref.y)
+        if side == PortSide.RIGHT:
+            return Point(self.diag.width - PART_SPACE, ref.y)
+        if side == PortSide.TOP:
+            return Point(ref.x, PART_SPACE)
+        return Point(ref.x, client_h - PART_SPACE)
+
+    def _detached_ports(self) -> tuple[Port, Port]:
+        start, end = self.old_start, self.old_end
+        pts = self.old_points
+        if (
+            self.which in ("start", "both")
+            and start.connection_type == ConnectionType.FUNCTION
+            and len(pts) >= 2
+        ):
+            side = self._outward_border_side(pts[0], pts[1])
+            start = Port(side=side, connection_type=ConnectionType.BORDER)
+        if (
+            self.which in ("end", "both")
+            and end.connection_type == ConnectionType.FUNCTION
+            and len(pts) >= 2
+        ):
+            side = self._outward_border_side(pts[-1], pts[-2])
+            end = Port(side=side, connection_type=ConnectionType.BORDER)
+        return start, end
+
+    def _routed_points(self) -> list[Point]:
+        if not self.old_points:
+            return []
+        start_pt = self.old_points[0]
+        end_pt = self.old_points[-1]
+        if self.new_start.connection_type == ConnectionType.BORDER:
+            start_pt = self._border_pt(self.new_start.side, start_pt)
+        if self.new_end.connection_type == ConnectionType.BORDER:
+            end_pt = self._border_pt(self.new_end.side, end_pt)
+        start_box = self._port_box(self.new_start)
+        end_box = self._port_box(self.new_end)
+        obstacles = [
+            b.bounds
+            for b in self.diag.activities
+            if b not in (start_box, end_box)
+        ]
+        try:
+            return route_arrow(
+                start_port=self.new_start,
+                end_port=self.new_end,
+                start_box=start_box,
+                end_box=end_box,
+                obstacles=obstacles or None,
+                start_point=start_pt,
+                end_point=end_pt,
+                diagram_width=self.diag.width,
+                diagram_height=self.diag.height,
+            )
+        except Exception:
+            return [start_pt, end_pt]
+
+    def _port_box(self, port: Port) -> ActivityBox | None:
+        if port.connection_type != ConnectionType.FUNCTION or not port.activity_id:
+            return None
+        return self.diag.find_activity(port.activity_id)
+
+    def execute(self) -> None:
+        self.seg.start_port = self.new_start
+        self.seg.end_port = self.new_end
+        self.seg.points = list(self.new_points)
+
+    def undo(self) -> None:
+        self.seg.start_port = self.old_start
+        self.seg.end_port = self.old_end
+        self.seg.points = list(self.old_points)
+
+
 class CreateJunctionCommand(GUICommand):
     """Join two arrows at a junction (crosspoint) on a shaft.
 
@@ -2120,6 +2228,76 @@ class EditorCanvas(QWidget):
 
     # -- interaction ---------------------------------------------------------
 
+    def _build_context_menu(self, p: Point) -> tuple[Any, dict[str, Any]]:
+        """Build the right-click menu for point p (separated for testing).
+
+        Returns (menu, actions) where actions maps a stable key to its
+        QAction, so callers can dispatch without relying on labels.
+        """
+        from PySide6.QtWidgets import QMenu
+
+        diag = self._win.active_diagram()
+        seg = self._segment_at(p)
+        if seg is not None:
+            self._win.select(seg.id)
+        else:
+            sel = self._win.selected_id()
+            seg = diag.find_segment(sel) if sel else None
+
+        menu = QMenu(self)
+        acts: dict[str, Any] = {}
+        if seg is not None:
+            start_attached = (
+                seg.start_port.connection_type == ConnectionType.FUNCTION
+            )
+            end_attached = (
+                seg.end_port.connection_type == ConnectionType.FUNCTION
+            )
+            acts["detach_start"] = menu.addAction("Detach Start from Block")
+            acts["detach_start"].setEnabled(start_attached)
+            acts["detach_end"] = menu.addAction("Detach End from Block")
+            acts["detach_end"].setEnabled(end_attached)
+            acts["detach_both"] = menu.addAction("Detach Both Ends")
+            acts["detach_both"].setEnabled(start_attached or end_attached)
+            menu.addSeparator()
+            acts["delete"] = menu.addAction("Delete Arrow")
+            return menu, acts
+
+        box = self._activity_at(p)
+        if box is not None:
+            self._win.select(box.id)
+            acts["edit"] = menu.addAction("Edit Block…")
+            menu.addSeparator()
+            acts["delete"] = menu.addAction("Delete Block")
+            return menu, acts
+
+        acts["add"] = menu.addAction("Add Block Here")
+        return menu, acts
+
+    def _show_context_menu(self, event: Any) -> None:
+        """Right-click menu: detach an arrow's ends, or delete it.
+
+        This is the discoverable way to detach an arrow from a block (the
+        drag-the-tip-handle gesture exists but is easy to miss).
+        """
+        p = self._to_logical(event.position())
+        menu, acts = self._build_context_menu(p)
+        chosen = menu.exec(event.globalPosition().toPoint())
+        if chosen is None:
+            return
+        if chosen is acts.get("detach_start"):
+            self._win.detach_endpoint("start")
+        elif chosen is acts.get("detach_end"):
+            self._win.detach_endpoint("end")
+        elif chosen is acts.get("detach_both"):
+            self._win.detach_endpoint("both")
+        elif chosen is acts.get("delete"):
+            self._win.delete_selected()
+        elif chosen is acts.get("edit"):
+            self._win.edit_selected()
+        elif chosen is acts.get("add"):
+            self._win.add_box_at(p.x, p.y)
+
     def _cancel_interactions(self) -> None:
         """Abort any in-progress drag or arrow-mode source."""
         self._state = "idle"
@@ -2183,6 +2361,7 @@ class EditorCanvas(QWidget):
             return
         if event.button() == Qt.MouseButton.RightButton:
             self._cancel_interactions()
+            self._show_context_menu(event)
             return
         if event.button() != Qt.MouseButton.LeftButton:
             return
@@ -3326,6 +3505,42 @@ class EditorWindow(QMainWindow):
         self._show_selection()
         self.canvas.update()
 
+    def detach_endpoint(self, which: str) -> None:
+        """Detach an arrow end from its activity box.
+
+        The end becomes a boundary (BORDER) port on the nearest diagram edge,
+        which is the only way an IDEF0 arrow can exist without a box: the
+        metamodel has no unattached ports. `which` is "start", "end", or
+        "both". Undoable.
+        """
+        diag = self.active_diagram()
+        sel = self._selected_id
+        if sel is None:
+            return
+        seg = diag.find_segment(sel)
+        if seg is None:
+            return
+        targets = (
+            ("start", "end") if which == "both" else (which,)
+        )
+        attached = [
+            w
+            for w in targets
+            if (
+                seg.start_port if w == "start" else seg.end_port
+            ).connection_type
+            == ConnectionType.FUNCTION
+        ]
+        if not attached:
+            self.statusBar().showMessage(
+                "Detach: that end is not attached to a block"
+            )
+            return
+        self.push_command(DetachEndpointCommand(diag, seg, which))
+        self.statusBar().showMessage(
+            f"Detached {', '.join(attached)} end(s) of '{seg.text or seg.stream_name}'"
+        )
+
     def delete_selected(self) -> None:
         """Delete the selected activity (with connected arrows) or arrow."""
         diag = self.active_diagram()
@@ -3817,6 +4032,25 @@ class EditorWindow(QMainWindow):
         self._action(edit_menu, "Add &Box", "Ctrl+N", self.add_box_staircase)
         self._action(edit_menu, "&Edit Selected…", "F2", self.edit_selected)
         self._action(edit_menu, "&Delete Selected", "Del", self.delete_selected)
+        edit_menu.addSeparator()
+        self._action(
+            edit_menu,
+            "Detach &Start from Block",
+            "Ctrl+Shift+[",
+            lambda: self.detach_endpoint("start"),
+        )
+        self._action(
+            edit_menu,
+            "Detach &End from Block",
+            "Ctrl+Shift+]",
+            lambda: self.detach_endpoint("end"),
+        )
+        self._action(
+            edit_menu,
+            "&Detach Both Ends",
+            "Ctrl+Shift+D",
+            lambda: self.detach_endpoint("both"),
+        )
         edit_menu.addSeparator()
         self._snap_action = QAction("&Snap to Grid", self)
         self._snap_action.setCheckable(True)

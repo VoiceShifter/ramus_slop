@@ -2516,3 +2516,132 @@ def test_editor_canvas_panning(qapp) -> None:
     win.zoom_fit()
     assert win._pan_x == 0.0 and win._pan_y == 0.0
 
+def _two_box_arrow_window(qapp) -> tuple[EditorWindow, Diagram, ArrowSegment]:
+    """Editor with box1.RIGHT -> box2.LEFT and that arrow selected."""
+    from slop_ramus.core.enums import ConnectionType, PortSide
+    from slop_ramus.core.geometry import FRectangle, Point
+    from slop_ramus.core.metamodel import ActivityBox, ArrowSegment, Port
+
+    win = EditorWindow()
+    win.resize(1180, 760)
+    win.show()
+    qapp.processEvents()
+    diag = win.active_diagram()
+    diag.add_activity(ActivityBox("b1", "A1", "Box1", FRectangle(100, 100, 160, 80)))
+    diag.add_activity(ActivityBox("b2", "A2", "Box2", FRectangle(500, 300, 160, 80)))
+    seg = ArrowSegment(
+        "s1", "st1", "Flow",
+        Port(PortSide.RIGHT, ConnectionType.FUNCTION, activity_id="b1"),
+        Port(PortSide.LEFT, ConnectionType.FUNCTION, activity_id="b2"),
+        points=[Point(260, 140), Point(500, 340)],
+    )
+    diag.add_segment(seg)
+    win.select(seg.id)
+    return win, diag, seg
+
+
+def test_detach_start_endpoint_from_block(qapp) -> None:
+    """Detaching the start makes it a boundary arrow from the LEFT edge (the
+    direction the arrow flows), and undo restores the box attachment."""
+    from slop_ramus.core.enums import ConnectionType, PortSide
+
+    win, _diag, seg = _two_box_arrow_window(qapp)
+    assert seg.start_port.connection_type == ConnectionType.FUNCTION
+
+    win.detach_endpoint("start")
+
+    assert seg.start_port.connection_type == ConnectionType.BORDER
+    assert seg.start_port.side == PortSide.LEFT
+    assert seg.start_port.activity_id is None
+    assert seg.end_port.connection_type == ConnectionType.FUNCTION
+    assert seg.is_manhattan()
+
+    win.undo()
+    assert seg.start_port.connection_type == ConnectionType.FUNCTION
+    assert seg.start_port.activity_id == "b1"
+
+
+def test_detach_end_endpoint_from_block(qapp) -> None:
+    """Detaching the end makes it a boundary arrow to the RIGHT edge."""
+    from slop_ramus.core.enums import ConnectionType, PortSide
+
+    win, _diag, seg = _two_box_arrow_window(qapp)
+    win.detach_endpoint("end")
+
+    assert seg.end_port.connection_type == ConnectionType.BORDER
+    assert seg.end_port.side == PortSide.RIGHT
+    assert seg.start_port.connection_type == ConnectionType.FUNCTION
+
+
+def test_detach_both_ends(qapp) -> None:
+    """Detaching both ends leaves a clean border-to-border arrow."""
+    from slop_ramus.core.enums import ConnectionType, PortSide
+
+    win, _diag, seg = _two_box_arrow_window(qapp)
+    win.detach_endpoint("both")
+
+    assert seg.start_port.connection_type == ConnectionType.BORDER
+    assert seg.start_port.side == PortSide.LEFT
+    assert seg.end_port.connection_type == ConnectionType.BORDER
+    assert seg.end_port.side == PortSide.RIGHT
+    assert seg.is_manhattan()
+    # Both ends sit on the sheet edges
+    assert seg.points[0].x == pytest.approx(7.0)
+    assert seg.points[-1].x == pytest.approx(win.active_diagram().width - 7.0)
+
+    win.undo()
+    assert seg.start_port.activity_id == "b1"
+    assert seg.end_port.activity_id == "b2"
+
+
+def test_detach_already_detached_is_noop(qapp) -> None:
+    """Detaching an end that is not on a block changes nothing."""
+    win, _diag, seg = _two_box_arrow_window(qapp)
+    win.detach_endpoint("start")
+    before_port = seg.start_port
+    before_points = [p.to_list() for p in seg.points]
+
+    win.detach_endpoint("start")
+
+    assert seg.start_port == before_port
+    assert [p.to_list() for p in seg.points] == before_points
+
+def test_context_menu_offers_detach_for_attached_arrow(qapp) -> None:
+    """Right-clicking an attached arrow offers the detach actions; an arrow
+    with both ends on blocks enables all three."""
+    win, _diag, seg = _two_box_arrow_window(qapp)
+    canvas = win.canvas
+
+    menu, acts = canvas._build_context_menu(Point(380.0, 240.0))
+    try:
+        assert set(acts) == {"detach_start", "detach_end", "detach_both", "delete"}
+        assert acts["detach_start"].isEnabled() is True
+        assert acts["detach_end"].isEnabled() is True
+        assert acts["detach_both"].isEnabled() is True
+    finally:
+        menu.deleteLater()
+
+    # After detaching the start, that action is disabled but the end one is not
+    win.detach_endpoint("start")
+    menu2, acts2 = canvas._build_context_menu(Point(380.0, 240.0))
+    try:
+        assert acts2["detach_start"].isEnabled() is False
+        assert acts2["detach_end"].isEnabled() is True
+        assert acts2["detach_both"].isEnabled() is True
+    finally:
+        menu2.deleteLater()
+
+
+def test_context_menu_on_empty_canvas_offers_add_block(qapp) -> None:
+    """Right-clicking empty canvas offers Add Block Here."""
+    win, _diag, _seg = _two_box_arrow_window(qapp)
+    canvas = win.canvas
+    # The menu falls back to the selected element, so clear the selection
+    # first - otherwise the still-selected arrow's actions are offered.
+    win.select(None)
+    menu, acts = canvas._build_context_menu(Point(900.0, 600.0))
+    try:
+        assert set(acts) == {"add"}
+    finally:
+        menu.deleteLater()
+
