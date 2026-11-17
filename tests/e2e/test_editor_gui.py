@@ -1649,6 +1649,76 @@ def test_top_edge_attachment_survives_autoscale_and_move(
     assert seg.points[0].to_list() == [140.0, 100.0]
 
 
+def test_shaft_slide_moves_endpoint_along_geometric_face(
+    qapp, tmp_e2e_dir, monkeypatch
+) -> None:
+    """Regression: sliding the last segment moves the arrowhead along the
+       ACTUAL face it sits on, not the face the port metadata claims.
+
+       Original files can end an arrow on the TOP edge with a LEFT port
+       side (segment 234 in to_be.rsf). The slide's face_slide_range used
+       the port metadata, saw LEFT, decided the face was vertical, and
+       since the slide axis was horizontal it PINNED the endpoint —
+       keeping the old face-centre position and inserting an elbow back
+       to it. The geometric face detection (via _face_at_point) fixes
+       this: the endpoint glides along the top face and clamps at its
+       edges.
+    """
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    win._snap = False  # exact positions for the assertions
+    canvas = win.canvas
+    diag = win.active_diagram()
+    box = diag.activities[0]  # First: (100, 100, 160, 80)
+    seg = diag.segments[0]  # Flow
+
+    # Rebuild the arrow: endpoint on the TOP face at x=140, LEFT port
+    # metadata, vertical approach from above — the exact geometry from
+    # to_be.rsf segment 234 that triggered the bug.
+    seg.start_port = Port(
+        side=PortSide.LEFT,
+        connection_type=ConnectionType.FUNCTION,
+        activity_id=box.id,
+    )
+    seg.end_port = Port(
+        side=PortSide.RIGHT,
+        connection_type=ConnectionType.BORDER,
+    )
+    # Top face of box: y=100. Endpoint at (140, 100) — on the top face,
+    # 40px from the left corner, NOT at the centre (180).
+    seg.points = [Point(140.0, 100.0), Point(140.0, 40.0), Point(60.0, 40.0)]
+    n_before = len(seg.points)
+
+    # Grab the vertical segment (140,40)→(140,100) at its middle and
+    # slide it right by 30px.
+    _mouse(canvas, QEvent.Type.MouseButtonPress, 140.0, 70.0)
+    _mouse(canvas, QEvent.Type.MouseMove, 170.0, 70.0)
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, 170.0, 70.0)
+
+    # The endpoint must have MOVED to x=170 — no extra point, no elbow
+    # back to the centre. The point count stays the same.
+    assert len(seg.points) == n_before, (
+        f"an elbow was inserted: {len(seg.points)} points (was {n_before})"
+    )
+    assert seg.points[0].x == pytest.approx(170.0), (
+        f"endpoint pinned: x={seg.points[0].x}, expected 170"
+    )
+    assert seg.points[0].y == pytest.approx(100.0)  # still on the top face
+    assert seg.is_manhattan()
+
+    # Slide past the face edge (box right = 260): clamps at 260.
+    _mouse(canvas, QEvent.Type.MouseButtonPress, 170.0, 70.0)
+    _mouse(canvas, QEvent.Type.MouseMove, 300.0, 70.0)
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, 300.0, 70.0)
+    assert seg.points[0].x == pytest.approx(260.0), (
+        f"endpoint not clamped: x={seg.points[0].x}, expected 260 (box right)"
+    )
+
+    # Undo restores the original position.
+    win.undo()
+    win.undo()
+    assert seg.points[0].to_list() == [140.0, 100.0]
+
+
 def test_resize_can_shrink_back_after_growing(qapp, tmp_e2e_dir, monkeypatch) -> None:
     """Regression: after growing a box by dragging, it can be shrunk back.
 

@@ -1329,7 +1329,15 @@ class EditorCanvas(QWidget):
         client_h = sheet_metrics(diag.width, diag.height).client_h
 
         def face_slide_range(pt_idx: int) -> tuple[float, float] | None:
-            """Clamp range when the attachment can glide; None = pinned."""
+            """Clamp range when the attachment can glide; None = pinned.
+
+            The face is detected GEOMETRICALLY from the endpoint's position
+            on the box (via _face_at_point), not from the port metadata —
+            original files can end an arrow on a different edge than the
+            border metadata claims (e.g. endpoint on the TOP face with a
+            LEFT port side), and trusting the metadata pinned the endpoint
+            and inserted an elbow back to the face centre.
+            """
             if pt_idx == 0:
                 port = seg.start_port
             elif pt_idx == len(orig) - 1:
@@ -1345,7 +1353,13 @@ class EditorCanvas(QWidget):
                 if box is None:
                     return None
                 fb = box.bounds
-                if port.side in (PortSide.LEFT, PortSide.RIGHT):
+                leg = orig[pt_idx + 1] if pt_idx + 1 < len(orig) else (
+                    orig[pt_idx - 1] if pt_idx > 0 else None
+                )
+                face = _face_at_point(orig[pt_idx], fb, leg)
+                if face is None:
+                    face = port.side  # detached: fall back to metadata
+                if face in (PortSide.LEFT, PortSide.RIGHT):
                     return (fb.top, fb.bottom) if axis == "y" else None
                 return (fb.left, fb.right) if axis == "x" else None
             if port.connection_type == ConnectionType.BORDER:
