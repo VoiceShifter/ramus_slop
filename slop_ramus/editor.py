@@ -526,6 +526,23 @@ def compute_port_hotspots(b: FRectangle) -> dict[PortSide, Point]:
     }
 
 
+def project_onto_face(p: Point, b: FRectangle, side: PortSide) -> Point:
+    """Project a point onto the given face of a box, clamped to the face.
+
+    In the original Ramus, the arrow's attachment point is wherever you
+    drop it along the face — not the face centre. Every creation path here
+    used compute_port_hotspots (the centre), so arrows were always glued to
+    the middle of the box and couldn't be positioned to avoid obstacles.
+    """
+    if side == PortSide.TOP:
+        return Point(min(max(p.x, b.left), b.right), b.top)
+    if side == PortSide.BOTTOM:
+        return Point(min(max(p.x, b.left), b.right), b.bottom)
+    if side == PortSide.LEFT:
+        return Point(b.left, min(max(p.y, b.top), b.bottom))
+    return Point(b.right, min(max(p.y, b.top), b.bottom))
+
+
 def find_nearest_port_hotspot(
     pt: Point, b: FRectangle, max_radius: float = HOTSPOT_RADIUS
 ) -> tuple[PortSide, Point] | None:
@@ -1430,8 +1447,11 @@ class EditorCanvas(QWidget):
         if box is not None:
             found = find_nearest_port_hotspot(p, box.bounds, float("inf"))
             if found is not None:
-                side, hpt = found
-                return box, side, hpt
+                side, _ = found
+                # Attach where the user actually dropped, not the face centre
+                # (the original Ramus lets you position the arrow entry point
+                # anywhere along the face).
+                return box, side, project_onto_face(p, box.bounds, side)
         strip = self._border_strip_at(p)
         if strip is not None:
             diag = self._win.active_diagram()
@@ -2279,7 +2299,10 @@ class EditorCanvas(QWidget):
 
         if tgt_box is not None:
             assert tgt_side is not None
-            tgt_pt = compute_port_hotspots(tgt_box.bounds)[tgt_side]
+            # Attach where the user released, not the face centre — the
+            # original Ramus positions the arrow entry anywhere along the
+            # face, so arrows can be routed to avoid other boxes.
+            tgt_pt = project_onto_face(release, tgt_box.bounds, tgt_side)
             if src_side == PortSide.RIGHT:
                 # Output: source -> target (arrowhead lands on the target).
                 start_port = Port(
@@ -2432,7 +2455,7 @@ class EditorCanvas(QWidget):
             if found is None:
                 return
             tgt_side = found[0]
-        tgt_pt = compute_port_hotspots(tgt_box.bounds)[tgt_side]
+        tgt_pt = project_onto_face(p, tgt_box.bounds, tgt_side)
         if side == PortSide.RIGHT:
             self._spawn_segment(
                 diag,

@@ -35,6 +35,7 @@ from slop_ramus.editor import (
     diagram_to_doc,
     doc_to_diagram,
     fit_box_to_text,
+    project_onto_face,
     snap_to_grid,
     text_height_at,
     text_min_width,
@@ -288,6 +289,80 @@ def test_editor_delete_activity_cascades_arrows_undo(qapp, tmp_e2e_dir, monkeypa
 # ---------------------------------------------------------------------------
 # Arrow authoring (features 37-38)
 # ---------------------------------------------------------------------------
+
+
+def test_project_onto_face(qapp) -> None:
+    """project_onto_face attaches where the user drops, not the centre.
+
+    Regression: every arrow-creation path used compute_port_hotspots (the
+    face CENTRE), so arrows were always glued to the middle of the box and
+    couldn't be routed to avoid other boxes. The original Ramus positions
+    the entry point wherever you release along the face.
+    """
+    b = FRectangle(100.0, 200.0, 160.0, 80.0)
+
+    # TOP face: x from the drop, y at the face
+    p = project_onto_face(Point(150.0, 205.0), b, PortSide.TOP)
+    assert p.x == 150.0 and p.y == 200.0
+
+    # BOTTOM face
+    p = project_onto_face(Point(150.0, 275.0), b, PortSide.BOTTOM)
+    assert p.x == 150.0 and p.y == 280.0
+
+    # LEFT face: y from the drop, x at the face
+    p = project_onto_face(Point(105.0, 240.0), b, PortSide.LEFT)
+    assert p.x == 100.0 and p.y == 240.0
+
+    # RIGHT face
+    p = project_onto_face(Point(255.0, 240.0), b, PortSide.RIGHT)
+    assert p.x == 260.0 and p.y == 240.0
+
+    # Clamping: drop past the face edge clamps to the edge
+    p = project_onto_face(Point(50.0, 205.0), b, PortSide.TOP)
+    assert p.x == 100.0  # clamped to left edge
+    p = project_onto_face(Point(300.0, 205.0), b, PortSide.TOP)
+    assert p.x == 260.0  # clamped to right edge
+    p = project_onto_face(Point(105.0, 150.0), b, PortSide.LEFT)
+    assert p.y == 200.0  # clamped to top edge
+
+    # Centre IS returned when the drop IS at the centre
+    p = project_onto_face(Point(180.0, 205.0), b, PortSide.TOP)
+    assert p.x == 180.0  # centre x = 100 + 160/2 = 180
+
+
+def test_arrow_attaches_at_drop_position_not_centre(
+    qapp, tmp_e2e_dir, monkeypatch
+) -> None:
+    """Drawing an arrow onto a box body attaches at the drop position.
+
+    The _drop_target_at path (tip re-attach) and _create_arrow both used
+    compute_port_hotspots (face centre) — releasing at x=150 on a box whose
+    centre is x=180 produced an arrow glued to x=180. Now the endpoint
+    lands at x=150, matching the original Ramus behaviour.
+    """
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    canvas = win.canvas
+    diag = win.active_diagram()
+    box = diag.activities[1]  # Second: (400, 260, 160, 80)
+    b = box.bounds
+    centre_x = b.x + b.width / 2  # 480
+
+    # Drop on Second's TOP face at x=460 (NOT the centre 480).
+    # x=460 is near the top centre (480,260) so TOP wins the nearest-face
+    # check, but it is 20px left of the centre.
+    drop_x = 460.0
+    tgt = canvas._drop_target_at(Point(drop_x, b.y + 5))
+    assert tgt is not None
+    tgt_box, tgt_side, tgt_pt = tgt
+    assert tgt_box is box
+    assert tgt_side == PortSide.TOP
+    assert tgt_pt.x == pytest.approx(drop_x), (
+        f"endpoint glued to centre: x={tgt_pt.x}, expected {drop_x}"
+    )
+    assert tgt_pt.x != pytest.approx(centre_x), (
+        "endpoint should NOT be at the face centre"
+    )
+    assert tgt_pt.y == pytest.approx(b.y)  # on the top face
 
 
 def test_editor_draw_arrow_between_boxes(qapp, tmp_e2e_dir, monkeypatch) -> None:
