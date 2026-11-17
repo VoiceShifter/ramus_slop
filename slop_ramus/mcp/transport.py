@@ -125,6 +125,35 @@ def build_app(
         return await call("render_svg", node=node, width=width, height=height)
 
     @server.tool(annotations=read)
+    async def export_diagram(
+        node: str = "",
+        format: Literal["svg", "png"] = "svg",
+        width: Annotated[int, Field(strict=True, ge=100, le=8000)] = 1100,
+        height: Annotated[int, Field(strict=True, ge=100, le=800)] = 800,
+        path: str = "",
+    ) -> Result:
+        """Export one level as SVG text or base64 PNG.
+
+        The bytes come back inline. An optional ``path`` also writes the file
+        there; without it nothing is written, so a plain read never touches the
+        file system.
+        """
+        return await call(
+            "export_diagram", node=node, format=format,
+            width=width, height=height, path=path,
+        )
+
+    @server.tool(annotations=read)
+    async def export_model(format: Literal["rsf", "idef0", "doc"] = "rsf", path: str = "") -> Result:
+        """Write the whole model (all levels) to ``path``.
+
+        ``rsf`` = legacy Ramus archive, ``idef0`` = native .idef0.json,
+        ``doc`` = the flat MCP document format. Requires an explicit path;
+        returns the byte size and level count.
+        """
+        return await call("export_model", format=format, path=path)
+
+    @server.tool(annotations=read)
     async def wait_for_change(since_revision: Revision, timeout_ms: Annotated[int, Field(strict=True, ge=0, le=25000)] = 20000) -> Result:
         """Long-poll until the model revision changes (or the timeout).
 
@@ -266,6 +295,42 @@ def build_app(
                 stroke_style=stroke_style, text_x=text_x, text_y=text_y,
                 text_width=text_width, text_height=text_height,
                 font_name=font_name, font_size=font_size, font_style=font_style,
+            )
+
+        @server.tool(annotations=write)
+        async def move_arrow(
+            expected_revision: Revision,
+            arrow_id: str,
+            dx: float = 0.0,
+            dy: float = 0.0,
+            node: str = "",
+            segment: Annotated[int, Field(strict=True, ge=-1, le=1000)] = -1,
+        ) -> Result:
+            """Move an arrow by (dx, dy).
+
+            segment = -1 translates the whole polyline. A segment index slides
+            just that segment perpendicular to its own run (a horizontal
+            segment moves vertically and vice versa), so the route stays
+            orthogonal - the same rule as dragging it in the desktop.
+            """
+            return await call(
+                "move_arrow", expected_revision=expected_revision,
+                arrow_id=arrow_id, dx=dx, dy=dy, node=node, segment=segment,
+            )
+
+        @server.tool(annotations=write)
+        async def move_arrow_label(
+            expected_revision: Revision,
+            arrow_id: str,
+            dx: float = 0.0,
+            dy: float = 0.0,
+            node: str = "",
+        ) -> Result:
+            """Move an arrow's text label by (dx, dy), creating default bounds
+            first when the label has none yet."""
+            return await call(
+                "move_arrow_label", expected_revision=expected_revision,
+                arrow_id=arrow_id, dx=dx, dy=dy, node=node,
             )
 
         @server.tool(annotations=write)

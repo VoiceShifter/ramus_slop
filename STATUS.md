@@ -143,12 +143,14 @@ button or *File → MCP Server…*); each enable mints a fresh bearer token.
 | Thread safety | ✅ | Every document access is queued onto the Qt thread; HTTP thread never touches a `Diagram` |
 | Revocation | ✅ | `generation` counter invalidates in-flight work on stop/restart |
 | Busy guard | ✅ | Mutations refused while a modal dialog is open or the mouse is held |
-| Read tools | ✅ | `get_model`, `get_diagram`, `get_selection`, `find`, `validate`, `render_svg`, `wait_for_change` |
-| Write tools | ✅ | `add_activity`, `set_activity`, `delete_activity`, `add_arrow`, `set_arrow`, `delete_arrow`, `detach_arrow_end`, `decompose_activity`, `set_view`, `undo`, `redo` |
+| Read tools | ✅ | `get_model`, `get_diagram`, `get_selection`, `find`, `validate`, `render_svg`, `export_diagram`, `export_model`, `wait_for_change` |
+| Write tools | ✅ | `add_activity`, `set_activity`, `delete_activity`, `add_arrow`, `set_arrow`, `move_arrow`, `move_arrow_label`, `delete_arrow`, `detach_arrow_end`, `decompose_activity`, `set_view`, `undo`, `redo` |
+| Export | ✅ | `export_diagram` returns SVG text or base64 PNG inline and writes only when a `path` is given; `export_model` writes the whole hierarchy as `rsf`, `idef0` or `doc` to an explicit path |
+| Moving | ✅ | `move_arrow` translates the polyline; with `segment=N` it slides just that segment perpendicular to its run (stays orthogonal, same rule as the desktop drag); `move_arrow_label` translates the text bounds, creating defaults when absent |
 | Resources | ✅ | `ramus://model` (JSON), `ramus://model/svg` (live SVG) |
 | Prompt | ✅ | `model-review` (FIPS 183 / ICOM review workflow) |
 | No file access | ✅ | SVG is returned inline; no paths are exposed or accepted |
-| Tests | ✅ | `tests/e2e/test_mcp_live.py` — 21 tests: every tool, revision protocol, read-only gating, auth/Host/Origin hardening, and a full SDK-client round-trip proving a live edit reaches the GUI |
+| Tests | ✅ | `tests/e2e/test_mcp_live.py` — 28 tests: every tool, revision protocol, read-only gating, auth/Host/Origin hardening, and a full SDK-client round-trip proving a live edit reaches the GUI |
 
 ---
 

@@ -28,6 +28,7 @@ import socket
 import threading
 import weakref
 from concurrent.futures import Future
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
@@ -67,6 +68,32 @@ ARROW_FIELDS = (
     "font_size",
     "font_style",
 )
+
+
+def _slide_points(
+    points: list[Point], index: int, dx: float, dy: float
+) -> list[Point]:
+    """Shift segment `index` perpendicular to its own run.
+
+    Mirrors the desktop's shaft slide: a horizontal segment moves only
+    vertically and a vertical one only horizontally, so the polyline stays
+    orthogonal. An out-of-range index returns the points untouched.
+    """
+    from slop_ramus.core.router import prune_collinear_points
+
+    if not 0 <= index <= len(points) - 2:
+        return list(points)
+    a, b = points[index], points[index + 1]
+    moved = [Point(p.x, p.y) for p in points]
+    if abs(a.y - b.y) <= 1e-6:  # horizontal run: move vertically
+        moved[index] = Point(a.x, a.y + dy)
+        moved[index + 1] = Point(b.x, b.y + dy)
+    elif abs(a.x - b.x) <= 1e-6:  # vertical run: move horizontally
+        moved[index] = Point(a.x + dx, a.y)
+        moved[index + 1] = Point(b.x + dx, b.y)
+    else:
+        return list(points)
+    return prune_collinear_points(moved)
 
 
 def _pretty(command_name: str) -> str:
@@ -301,6 +328,8 @@ class LiveMcpServer(QObject):
                 "find",
                 "validate",
                 "render_svg",
+                "export_diagram",
+                "export_model",
             }:
                 future.set_result(self._read(editor, operation, arguments))
                 return
@@ -519,6 +548,83 @@ class LiveMcpServer(QObject):
             )
             return {"node": diag.node_index, "svg": svg}
 
+        if operation == "export_diagram":
+            from slop_ramus.editor import diagram_to_doc
+
+            fmt = str(args.get("format", "svg")).lower()
+            if fmt not in ("svg", "png"):
+                raise ValueError("export_diagram format must be 'svg' or 'png'.")
+            diag = self._resolve(editor, str(args.get("node", "")))
+            width = float(args.get("width", 1100))
+            height = float(args.get("height", 800))
+            doc = diagram_to_doc(diag)
+            result: dict[str, Any] = {
+                "node": diag.node_index,
+                "format": fmt,
+                "width": int(width),
+                "height": int(height),
+            }
+            if fmt == "svg":
+                result["svg"] = self._render_svg(
+                    doc, diag.width, diag.height, width, height
+                )
+            else:
+                import base64
+
+                data = self._render_png(
+                    doc, diag.width, diag.height, width, height
+                )
+                result["png_base64"] = base64.b64encode(data).decode("ascii")
+                result["bytes"] = len(data)
+            path = str(args.get("path", "") or "")
+            if path:
+                # A caller-supplied destination is written only inside the
+                # caller's directory; the tool never invents a path.
+                target = Path(path).expanduser()
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if fmt == "svg":
+                    target.write_text(result["svg"], encoding="utf-8")
+                else:
+                    target.write_bytes(
+                        __import__("base64").b64decode(result["png_base64"])
+                    )
+                result["path"] = str(target)
+            return result
+
+        if operation == "export_model":
+            from slop_ramus.editor import diagram_to_doc
+            from slop_ramus.persistence import save_json, save_rsf
+
+            fmt = str(args.get("format", "rsf")).lower()
+            path = str(args.get("path", "") or "")
+            if not path:
+                raise ValueError(
+                    "export_model needs an explicit 'path' to write to."
+                )
+            target = Path(path).expanduser()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if fmt in ("rsf", "ramus"):
+                save_rsf(
+                    editor._root, target, original_archive=editor._rsf_archive
+                )
+            elif fmt in ("idef0", "idef0_json", "json"):
+                save_json(editor._root, target)
+            elif fmt in ("doc", "doc_json"):
+                doc = diagram_to_doc(editor.active_diagram())
+                target.write_text(
+                    json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8"
+                )
+            else:
+                raise ValueError(
+                    "export_model format must be rsf, idef0 or doc."
+                )
+            return {
+                "format": fmt,
+                "path": str(target),
+                "bytes": target.stat().st_size,
+                "diagrams": len(editor._root.all_diagrams()),
+            }
+
         raise ValueError(f"Unknown MCP read operation {operation!r}.")
 
     @staticmethod
@@ -555,6 +661,34 @@ class LiveMcpServer(QObject):
         finally:
             with contextlib.suppress(OSError):
                 os.unlink(path)
+
+    @staticmethod
+    def _render_png(doc: dict, w: float, h: float, out_w: float, out_h: float) -> bytes:
+        """Render a sheet to PNG bytes via offscreen Qt."""
+        import os
+
+        from PySide6.QtCore import QBuffer, QIODevice
+        from PySide6.QtGui import QGuiApplication, QImage, QPainter
+
+        from slop_ramus.render import paint_sheet
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        if QGuiApplication.instance() is None:
+            QGuiApplication([])
+        image = QImage(int(out_w), int(out_h), QImage.Format.Format_ARGB32)
+        image.fill(0xFFFFFFFF)
+        painter = QPainter(image)
+        try:
+            painter.scale(out_w / w, out_h / h)
+            paint_sheet(painter, doc, w, h)
+        finally:
+            painter.end()
+        buffer = QBuffer()
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        # PySide6 stubs declare `format: bytes`, but this runtime build
+        # rejects bytes and accepts str (same quirk as the sheet exporter).
+        image.save(buffer, "PNG")  # type: ignore[arg-type]
+        return bytes(buffer.data().data())
 
     # -- mutations ------------------------------------------------------
 
@@ -634,6 +768,7 @@ class LiveMcpServer(QObject):
             DeleteActivityCommand,
             DeleteArrowCommand,
             DetachEndpointCommand,
+            LabelBoundsCommand,
             MoveBoxCommand,
             ResizeBoxCommand,
         )
@@ -833,6 +968,41 @@ class LiveMcpServer(QObject):
                 commands[0] if len(commands) == 1 else _composite(commands)
             )
             result["arrow_id"] = seg.id
+
+        elif operation == "move_arrow":
+            seg = diag.find_segment(str(args["arrow_id"]))
+            if seg is None:
+                raise ValueError(f"Unknown arrow {args['arrow_id']!r}.")
+            dx = float(args.get("dx", 0.0))
+            dy = float(args.get("dy", 0.0))
+            seg_index = int(args.get("segment", -1))
+            if seg_index >= 0:
+                # Move one segment perpendicular to its run (the desktop's
+                # shaft slide): both of its vertices shift on the same axis.
+                moved = _slide_points(seg.points, seg_index, dx, dy)
+            else:
+                moved = [
+                    Point(p.x + dx, p.y + dy) for p in seg.points
+                ]
+            if moved == list(seg.points):
+                return {"revision": self._revision, "changed": False}
+            editor.push_command(ArrowPointsCommand(seg, moved))
+            result["arrow_id"] = seg.id
+            result["points"] = [[p.x, p.y] for p in seg.points]
+
+        elif operation == "move_arrow_label":
+            seg = diag.find_segment(str(args["arrow_id"]))
+            if seg is None:
+                raise ValueError(f"Unknown arrow {args['arrow_id']!r}.")
+            dx = float(args.get("dx", 0.0))
+            dy = float(args.get("dy", 0.0))
+            base = seg.text_bounds or FRectangle(0.0, 0.0, 80.0, 16.0)
+            moved_bounds = FRectangle(
+                base.x + dx, base.y + dy, base.width, base.height
+            )
+            editor.push_command(LabelBoundsCommand(seg, moved_bounds))
+            result["arrow_id"] = seg.id
+            result["text_bounds"] = self._bounds(seg.text_bounds)
 
         elif operation == "delete_arrow":
             seg = diag.find_segment(str(args["arrow_id"]))

@@ -377,7 +377,8 @@ def test_read_only_transport_advertises_only_read_tools(model_window, qapp) -> N
         names = {t["name"] for t in listing.json()["result"]["tools"]}
         assert names == {
             "get_model", "get_diagram", "get_selection", "find",
-            "validate", "render_svg", "wait_for_change",
+            "validate", "render_svg", "export_diagram", "export_model",
+            "wait_for_change",
         }
     finally:
         server.stop()
@@ -456,3 +457,118 @@ def test_sdk_client_round_trip_and_realtime(model_window, qapp) -> None:
     assert any(
         a.name == "From SDK" for a in model_window.active_diagram().activities
     )
+
+# ---------------------------------------------------------------------------
+# Export through MCP
+# ---------------------------------------------------------------------------
+
+
+def test_export_diagram_svg_inline(model_window) -> None:
+    result = call(model_window.mcp, "export_diagram", format="svg", width=600, height=400)
+    assert result["node"] == "A0"
+    assert result["format"] == "svg"
+    assert result["svg"].startswith("<?xml")
+    assert "<svg" in result["svg"] and "</svg>" in result["svg"]
+    assert "path" not in result, "no path may be written without an explicit one"
+
+
+def test_export_diagram_png_inline_and_to_path(model_window, tmp_path) -> None:
+    import base64
+
+    inline = call(model_window.mcp, "export_diagram", format="png", width=400, height=300)
+    data = base64.b64decode(inline["png_base64"])
+    assert data.startswith(b"\x89PNG\r\n\x1a\n")
+    assert inline["bytes"] == len(data)
+
+    target = tmp_path / "sheet.png"
+    written = call(
+        model_window.mcp,
+        "export_diagram",
+        format="png",
+        width=400,
+        height=300,
+        path=str(target),
+    )
+    assert target.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert written["path"] == str(target)
+
+
+def test_export_model_all_formats(model_window, tmp_path) -> None:
+    for fmt, name in (("rsf", "m.rsf"), ("idef0", "m.idef0.json"), ("doc", "m.doc.json")):
+        target = tmp_path / name
+        result = call(model_window.mcp, "export_model", format=fmt, path=str(target))
+        assert result["path"] == str(target)
+        assert target.is_file() and target.stat().st_size > 100
+        assert result["bytes"] == target.stat().st_size
+
+    # The RSF archive must reload as a real model
+    from slop_ramus.persistence import load_rsf
+
+    reloaded = load_rsf(str(tmp_path / "m.rsf"))
+    assert len(reloaded.activities) == 2
+
+
+def test_export_model_requires_path(model_window) -> None:
+    message = call_error(model_window.mcp, "export_model", format="rsf")
+    assert "path" in message.lower()
+
+
+# ---------------------------------------------------------------------------
+# Moving arrows and their labels
+# ---------------------------------------------------------------------------
+
+
+def test_move_arrow_translates_whole_polyline(model_window) -> None:
+    seg = model_window.active_diagram().find_segment("s1")
+    before = [(p.x, p.y) for p in seg.points]
+
+    call(model_window.mcp, "move_arrow", arrow_id="s1", dx=30.0, dy=20.0)
+
+    after = [(p.x, p.y) for p in seg.points]
+    assert after == [(x + 30.0, y + 20.0) for x, y in before]
+    assert seg.is_manhattan()
+
+    model_window.undo()
+    assert [(p.x, p.y) for p in seg.points] == before
+
+
+def test_move_arrow_one_segment_slides_perpendicular(model_window) -> None:
+    """Moving one segment keeps the route orthogonal: a horizontal run moves
+    only vertically, whatever dx the caller passes."""
+    seg = model_window.active_diagram().find_segment("s1")
+    before = [(p.x, p.y) for p in seg.points]
+    assert before[0][1] == before[1][1], "premise: segment 0 is horizontal"
+
+    call(
+        model_window.mcp,
+        "move_arrow",
+        arrow_id="s1",
+        dx=99.0,
+        dy=25.0,
+        segment=0,
+    )
+
+    after = [(p.x, p.y) for p in seg.points]
+    assert after[0] == (before[0][0], before[0][1] + 25.0)
+    assert after[1] == (before[1][0], before[1][1] + 25.0)
+    # Later vertices are untouched and the polyline stays orthogonal
+    assert after[2:] == before[2:]
+    assert seg.is_manhattan()
+
+
+def test_move_arrow_label_creates_and_moves_bounds(model_window) -> None:
+    seg = model_window.active_diagram().find_segment("s1")
+    assert seg.text_bounds is None, "premise: no stored label bounds"
+
+    call(model_window.mcp, "move_arrow_label", arrow_id="s1", dx=15.0, dy=-8.0)
+    assert seg.text_bounds is not None
+    first = (seg.text_bounds.x, seg.text_bounds.y)
+
+    call(model_window.mcp, "move_arrow_label", arrow_id="s1", dx=10.0, dy=5.0)
+    assert (seg.text_bounds.x, seg.text_bounds.y) == (first[0] + 10.0, first[1] + 5.0)
+    assert seg.text_bounds.width > 0 and seg.text_bounds.height > 0
+
+    model_window.undo()
+    model_window.undo()
+    assert seg.text_bounds is None
+
