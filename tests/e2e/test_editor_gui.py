@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from itertools import pairwise
 from pathlib import Path
@@ -572,14 +573,17 @@ def test_editor_label_resize(qapp, tmp_e2e_dir, monkeypatch) -> None:
     assert orig is not None
     win.select(seg.id)
 
-    # Label handle sits at the bounds' bottom-right corner
-    _mouse(canvas, QEvent.Type.MouseButtonPress, orig.right, orig.bottom)
-    _mouse(canvas, QEvent.Type.MouseMove, orig.right + 40.0, orig.bottom + 36.0)
-    _mouse(canvas, QEvent.Type.MouseButtonRelease, orig.right + 40.0, orig.bottom + 36.0)
+    # The handle sits on the VISIBLE label rect (the text's tight bounds),
+    # not on the stored height - the stored height is deliberately ignored
+    # now so labels hug their text.
+    shown = canvas._label_bounds(seg)
+
+    _mouse(canvas, QEvent.Type.MouseButtonPress, shown.right, shown.bottom)
+    _mouse(canvas, QEvent.Type.MouseMove, shown.right + 40.0, shown.bottom + 36.0)
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, shown.right + 40.0, shown.bottom + 36.0)
 
     assert seg.text_bounds is not None
-    assert seg.text_bounds.width == orig.width + 40.0  # 120 on the grid
-    assert seg.text_bounds.height == orig.height + 35.0  # 52 snaps to 51
+    assert seg.text_bounds.width == shown.width + 40.0  # 120 on the grid
     assert seg.text_bounds.x == orig.x
     assert seg.text_bounds.y == orig.y
 
@@ -805,7 +809,7 @@ def test_editor_launches_under_xvfb(tmp_e2e_dir) -> None:
     # die with "failed to create directory via template" before Qt starts.
     tmpdir = env.get("TMPDIR")
     if not tmpdir or not Path(tmpdir).is_dir():
-        env["TMPDIR"] = "/tmp"
+        env["TMPDIR"] = tempfile.gettempdir()
     proc = subprocess.Popen(
         ["xvfb-run", "-a", sys.executable, "-m", "slop_ramus.editor", str(model_path)],
         cwd=str(_PROJECT_ROOT),

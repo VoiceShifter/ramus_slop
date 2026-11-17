@@ -169,15 +169,23 @@ def effective_label_bounds(
 ) -> tuple[float, float, float, float]:
     """The bounds a label actually renders at (client-area coordinates).
 
-    Stored bounds (``tw > 0``) set the wrap width and the anchor; the height
-    is the stored height grown to fit the wrapped text. Unstored bounds
-    (``tw <= 0``) render as a single unclipped line at baseline ``ty + 10``:
-    the measured extent of that line is returned. The editor draws its label
-    sizing marks from these bounds so they always enclose the rendered text.
+    Stored bounds (``tw > 0``) set the wrap width and the anchor; the HEIGHT
+    is always what the wrapped text needs, never the stored height. Real model
+    files carry generous label heights (the original lets you size the box
+    freely; to_be.rsf's labels are 25-30px tall for 9-18px of text), so
+    honouring the stored height leaves a band of empty space above and below
+    every caption. Text that outgrows its old box still grows the rect, so
+    nothing is ever clipped.
+
+    Unstored bounds (``tw <= 0``) render as a single unclipped line at
+    baseline ``ty + 10``: the measured extent of that line is returned.
+
+    The editor draws its label sizing marks from these bounds, so the marks
+    hug the text exactly like the ink does.
     """
     if tw > 0.0:
         needed = _wrapped_text_height(fm, text, tw, flags)
-        return (tx, ty, tw, max(th, float(needed)))
+        return (tx, ty, tw, float(needed))
     advance = float(fm.horizontalAdvance(text))
     ascent = float(fm.ascent())
     descent = float(fm.descent())

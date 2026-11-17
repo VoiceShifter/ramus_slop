@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -285,7 +286,7 @@ def test_viewer_launches_under_xvfb(tmp_e2e_dir) -> None:
     # die with "failed to create directory via template" before Qt starts.
     tmpdir = env.get("TMPDIR")
     if not tmpdir or not Path(tmpdir).is_dir():
-        env["TMPDIR"] = "/tmp"
+        env["TMPDIR"] = tempfile.gettempdir()
     proc = subprocess.Popen(
         ["xvfb-run", "-a", sys.executable, "-m", "slop_ramus.viewer", str(model_path)],
         cwd=str(_PROJECT_ROOT),

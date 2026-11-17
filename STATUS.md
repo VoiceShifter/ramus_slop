@@ -86,7 +86,7 @@ upstream spelling *is* the compatibility guarantee.
 | Arrows (single cosmetic-pen polyline) | ✅ | Uniform 1px at every zoom, no 45° segments |
 | Rounded arrow bends | ✅ | Every interior corner is drawn as a circular fillet (`ARROW_ROTATE_WIDTH = 5 pt`), matching `ArrowPainter`'s corner arcs, instead of a hard miter. The core already exposed the geometry (`compute_corner_arc`); `render._stroke_shaft` now builds a `QPainterPath` of tangent-in -> sampled arc -> tangent-out per bend. The radius self-clamps to half the shorter leg, so tight elbows cannot overlap. Verified by pixel probes (vertex cut, arc inked, legs intact) and a zoomed visual check |
 | Arrowheads (6×8pt, only at function entries) | ✅ | |
-| Arrow labels (per-arrow font, effective bounds) | ✅ | Default 8pt (legacy DEFAULT_ARROW_FONT) |
+| Arrow labels (per-arrow font, effective bounds) | ✅ | Default 8pt (legacy DEFAULT_ARROW_FONT). The drawn height is the WRAPPED TEXT height, not the stored `text_height`: real files carry generous label boxes (to_be.rsf stores 25-26px for 9-18px of text, median slack 14px in the original), which left an empty band above and below every caption. Measured now: rect 9/18px vs ink 7.2-16.5px, i.e. 1.5-3.2px of font-metric slack. Text that outgrows its old box still grows the rect, so nothing clips. The editor's label selection rect and resize handle use the same tight bounds |
 | Merged-arrow labels (SHOW_TEXT=0 hides branches) | ✅ | |
 | PNG export (offscreen Qt) | ✅ | Via MCP server / editor / viewer |
 | SVG export (offscreen Qt) | ✅ | |
