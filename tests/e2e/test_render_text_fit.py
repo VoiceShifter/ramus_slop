@@ -341,6 +341,50 @@ def test_project_name_fits_its_cell(qapp) -> None:
     )
 
 
+def test_arrow_stroke_width_is_configurable(qapp) -> None:
+    """paint_sheet honours the arrow stroke width from the argument or the
+    document, so the editor's thickness setting reaches renders and exports."""
+
+    def stroke_thickness(doc_extra: dict, arg: float | None = None) -> int:
+        doc = {
+            "model_name": "W",
+            "activities": [],
+            "arrows": [
+                {
+                    "name": "",
+                    "points": [[100.0, 200.0], [700.0, 200.0]],
+                    "show_text": False,
+                    "end_type": "border",
+                    "color": "#000000",
+                }
+            ],
+            **doc_extra,
+        }
+        img = QImage(800, 555, QImage.Format.Format_ARGB32)
+        img.fill(QColor("#FFFFEB"))
+        painter = QPainter(img)
+        paint_sheet(painter, doc, 800.0, 555.0, line_width=arg)
+        painter.end()
+        # Vertical thickness of the horizontal shaft at x=400. Arrow y is in
+        # client coordinates, so the painted row is y + header height.
+        shaft_y = 200.0 + sheet_metrics(800.0, 555.0).client_y
+        return sum(
+            1
+            for y in range(int(shaft_y) - 12, int(shaft_y) + 13)
+            if img.pixelColor(400, y).red() < 120
+        )
+
+    thin = stroke_thickness({}, 1.0)
+    thick = stroke_thickness({}, 4.0)
+    assert thick > thin, (
+        f"thicker width did not thicken the stroke: {thin} vs {thick}"
+    )
+    # The document's own setting is used when no argument is passed.
+    assert stroke_thickness({"line_width": 4.0}) == thick
+    # Default stays the original's 1px hairline.
+    assert stroke_thickness({}) == thin
+
+
 def test_arrow_label_default_font_is_8pt(qapp) -> None:
     """Without font fields the label renders at the legacy default (8pt,
     the original's DEFAULT_ARROW_FONT), not the old hardcoded 10pt."""

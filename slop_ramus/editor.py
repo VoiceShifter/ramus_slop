@@ -61,6 +61,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QDialog,
+    QDoubleSpinBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -174,8 +175,8 @@ def doc_to_diagram(doc: dict[str, Any], diagram_id: str = "d_root") -> Diagram:
         id=diagram_id,
         title=str(doc.get("model_name", "Model")),
         node_index="A0",
-        width=float(doc.get("width", 1100.0)),
-        height=float(doc.get("height", 800.0)),
+        width=_sf(doc.get("width"), 1100.0),
+        height=_sf(doc.get("height"), 800.0),
     )
     for i, a in enumerate(doc.get("activities", [])):
         diag.add_activity(
@@ -186,13 +187,13 @@ def doc_to_diagram(doc: dict[str, Any], diagram_id: str = "d_root") -> Diagram:
                 bounds=FRectangle(
                     x=_sf(a.get("x"), 100.0),
                     y=_sf(a.get("y"), 100.0),
-                    width=float(a.get("width", DEFAULT_BOX_W)),
-                    height=float(a.get("height", DEFAULT_BOX_H)),
+                    width=_sf(a.get("width"), DEFAULT_BOX_W),
+                    height=_sf(a.get("height"), DEFAULT_BOX_H),
                 ),
                 background_color=str(a.get("background_color", "#FFFFFF")),
                 foreground_color=str(a.get("foreground_color", "#000000")),
                 font_name=str(a.get("font_name", "Arial")),
-                font_size=int(a.get("font_size", 12)),
+                font_size=_si(a.get("font_size"), 12),
                 font_style=str(a.get("font_style", "plain")),
             )
         )
@@ -204,10 +205,10 @@ def doc_to_diagram(doc: dict[str, Any], diagram_id: str = "d_root") -> Diagram:
         start_port = _doc_endpoint_to_port(arr.get("source"), diag)
         end_port = _doc_endpoint_to_port(arr.get("target"), diag)
         text_bounds = None
-        if "text_x" in arr and float(arr.get("text_width", 0.0) or 0.0) > 0.0:
+        if "text_x" in arr and _sf(arr.get("text_width"), 0.0) > 0.0:
             text_bounds = FRectangle(
-                x=float(arr.get("text_x", 150.0)),
-                y=float(arr.get("text_y", 90.0)),
+                x=_sf(arr.get("text_x"), 150.0),
+                y=_sf(arr.get("text_y"), 90.0),
                 width=_sf(arr.get("text_width"), 80.0),
                 height=_sf(arr.get("text_height"), 16.0),
             )
@@ -226,7 +227,7 @@ def doc_to_diagram(doc: dict[str, Any], diagram_id: str = "d_root") -> Diagram:
                 tilda_pos=_sf(arr.get("tilda_pos"), 0.5),
                 color=str(arr.get("color", "#000000")),
                 font_name=str(arr.get("font_name", "Arial")),
-                font_size=int(arr.get("font_size", 8)),
+                font_size=_si(arr.get("font_size"), 8),
                 font_style=str(arr.get("font_style", "plain")),
             )
         )
@@ -275,8 +276,14 @@ def _port_to_doc_endpoint(port: Port, diag: Diagram) -> dict[str, Any]:
     return {"type": "border", "side": _side_name(port.side)}
 
 
-def diagram_to_doc(diag: Diagram, expected: Any = None) -> dict[str, Any]:
-    """Map a core Diagram to the MCP document JSON format (single level)."""
+def diagram_to_doc(
+    diag: Diagram, expected: Any = None, line_width: float | None = None
+) -> dict[str, Any]:
+    """Map a core Diagram to the MCP document JSON format (single level).
+
+    ``line_width`` is carried in the document so the renderer (and any
+    export) draws arrows at the thickness the user chose.
+    """
     activities = []
     for a in diag.activities:
         b = a.bounds
@@ -330,12 +337,15 @@ def diagram_to_doc(diag: Diagram, expected: Any = None) -> dict[str, Any]:
                 ),
             }
         )
-    return {
+    doc: dict[str, Any] = {
         "model_name": diag.title or diag.node_index or "Model",
         "activities": activities,
         "arrows": arrows,
         "expected_boundary_streams": expected,
     }
+    if line_width is not None:
+        doc["line_width"] = float(line_width)
+    return doc
 
 
 # ---------------------------------------------------------------------------
@@ -1899,7 +1909,12 @@ class EditorCanvas(QWidget):
         scale, ox, oy = self._fit()
         painter.translate(ox, oy)
         painter.scale(scale, scale)
-        _paint_scene(painter, diagram_to_doc(diag), diag.width, diag.height)
+        _paint_scene(
+            painter,
+            diagram_to_doc(diag, line_width=self._win.line_width),
+            diag.width,
+            diag.height,
+        )
         dy = client_offset(diag.width, diag.height)
 
         # Selection highlight
@@ -2629,13 +2644,40 @@ class EditorCanvas(QWidget):
                 # name, colour, stroke and font (the original's
                 # SectorRefactor.createNewSector copies the stream and the
                 # visual attributes from the sector it connects to).
+                # The polyline must run from the junction to the box when the
+                # box is the destination (moving_end="start"), and from the
+                # box to the junction when it is the source. Building it the
+                # wrong way round left the box port as the FIRST point, which
+                # the junction command then overwrote with the junction point
+                # — producing a degenerate there-and-back zigzag.
+                #
+                # Route it with the Manhattan router rather than a naive L:
+                # the junction can sit below the target face, and a plain L
+                # then approaches a TOP face from underneath (arrowhead
+                # pointing up out of the box). The router goes around and
+                # approaches from the correct side.
+                start_pt = at if moving_end == "start" else src_pt
+                end_pt = src_pt if moving_end == "start" else at
+                try:
+                    ordered = route_arrow(
+                        start_port=start_port,
+                        end_port=end_port,
+                        start_box=src_box if moving_end == "end" else None,
+                        end_box=src_box if moving_end == "start" else None,
+                        start_point=start_pt,
+                        end_point=end_pt,
+                        diagram_width=diag.width,
+                        diagram_height=diag.height,
+                    )
+                except Exception:
+                    ordered = ensure_manhattan([start_pt, end_pt])
                 new_seg = ArrowSegment(
                     id=f"s{self._win.next_id()}",
                     stream_id=target_seg.stream_id,
                     stream_name=target_seg.stream_name,
                     start_port=start_port,
                     end_port=end_port,
-                    points=ensure_manhattan([src_pt, at]),
+                    points=ordered,
                     text=target_seg.text,
                     show_text=False,  # the joined arrow keeps the label
                     show_tilda=target_seg.show_tilda,
@@ -2879,6 +2921,7 @@ class EditorWindow(QMainWindow):
         self._expected: Any = None
         self._dirty = False
         self._rsf_archive = None
+        self._line_width = 1.0
         self._autoscale_blocks = False
         self._settings_open = False
         self._settings_drawer: QFrame | None = None
@@ -3518,6 +3561,32 @@ class EditorWindow(QMainWindow):
         hint.setWordWrap(True)
         hint.setStyleSheet("color: palette(dark);")
         layout.addWidget(hint)
+
+        # Arrow stroke width: thicker lines are easier to grab while editing,
+        # thinner ones look right in an export.
+        layout.addSpacing(8)
+        width_row = QWidget(drawer)
+        width_layout = QHBoxLayout(width_row)
+        width_layout.setContentsMargins(0, 0, 0, 0)
+        width_layout.addWidget(QLabel("Arrow thickness:", width_row))
+        self._line_width_spin = QDoubleSpinBox(width_row)
+        self._line_width_spin.setRange(0.5, 6.0)
+        self._line_width_spin.setSingleStep(0.5)
+        self._line_width_spin.setDecimals(1)
+        self._line_width_spin.setValue(self._line_width)
+        self._line_width_spin.valueChanged.connect(self.set_line_width)
+        width_layout.addWidget(self._line_width_spin)
+        width_layout.addStretch(1)
+        layout.addWidget(width_row)
+
+        width_hint = QLabel(
+            "Stroke width for every arrow. Raise it to make shafts easier to "
+            "grab, lower it before exporting.",
+            drawer,
+        )
+        width_hint.setWordWrap(True)
+        width_hint.setStyleSheet("color: palette(dark);")
+        layout.addWidget(width_hint)
         layout.addStretch(1)
 
         drawer.hide()
@@ -3558,6 +3627,16 @@ class EditorWindow(QMainWindow):
     def resizeEvent(self, event: Any) -> None:
         super().resizeEvent(event)
         self._place_settings_drawer(open_=self._settings_open)
+
+    @property
+    def line_width(self) -> float:
+        """Arrow stroke width used when painting and exporting."""
+        return self._line_width
+
+    def set_line_width(self, width: float) -> None:
+        """Set the arrow stroke width and repaint."""
+        self._line_width = max(0.5, min(6.0, float(width)))
+        self.canvas.update()
 
     @property
     def autoscale_blocks(self) -> bool:

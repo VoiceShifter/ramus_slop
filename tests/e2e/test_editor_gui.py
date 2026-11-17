@@ -2128,6 +2128,79 @@ def test_new_arrow_onto_shaft_keeps_icom_direction(
     assert cp2.type == CrosspointType.ONE_OUT
 
 
+def test_line_width_setting(qapp, tmp_e2e_dir, monkeypatch) -> None:
+    """The settings-drawer arrow thickness is clamped and carried into the
+    document the renderer/export uses."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    assert win.line_width == 1.0
+
+    win.set_line_width(3.0)
+    assert win.line_width == 3.0
+    win.set_line_width(99.0)
+    assert win.line_width == 6.0  # clamped high
+    win.set_line_width(0.1)
+    assert win.line_width == 0.5  # clamped low
+
+    doc = diagram_to_doc(win.active_diagram(), line_width=win.line_width)
+    assert doc["line_width"] == 0.5
+    # Omitted -> no key, so the renderer keeps its 1px default.
+    assert "line_width" not in diagram_to_doc(win.active_diagram())
+
+
+def test_junction_onto_top_face_approaches_from_above(
+    qapp, tmp_e2e_dir, monkeypatch
+) -> None:
+    """Regression: joining a shaft that sits BELOW a box's top face must
+    route around and approach the face from above.
+
+    A naive L-route went from the junction up to the face from inside the
+    box, so the arrowhead pointed up out of the box. The Manhattan router
+    goes around instead.
+    """
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    win._snap = False
+    canvas = win.canvas
+    diag = win.active_diagram()
+    box = diag.activities[0]  # First: (100,100,160,80)
+    b = box.bounds
+
+    # A shaft below the box's top face (y=140 > top=100).
+    shaft = ArrowSegment(
+        id="sh1",
+        stream_id="st_sh1",
+        stream_name="Shaft",
+        start_port=Port(
+            side=PortSide.LEFT, connection_type=ConnectionType.BORDER
+        ),
+        end_port=Port(
+            side=PortSide.RIGHT, connection_type=ConnectionType.BORDER
+        ),
+        points=[Point(60.0, 300.0), Point(400.0, 300.0)],
+        show_text=False,
+    )
+    diag.add_segment(shaft)
+
+    # Draw from the box's TOP port onto that shaft.
+    before = {s.id for s in diag.segments}
+    _mouse(canvas, QEvent.Type.MouseButtonPress, b.x + b.width / 2.0, b.y)
+    _mouse(canvas, QEvent.Type.MouseMove, 250.0, 300.0)
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, 250.0, 300.0)
+
+    new = [s for s in diag.segments if s.id not in before]
+    assert len(new) == 2
+    moving = new[-1]
+    assert moving.end_port.connection_type == ConnectionType.FUNCTION
+    assert moving.end_port.side == PortSide.TOP
+    # The final leg must come DOWN onto the top face, not up into it.
+    prev, end = moving.points[-2], moving.points[-1]
+    assert end.y == pytest.approx(b.y), "arrow does not end on the top face"
+    assert prev.y < end.y, (
+        f"arrow approaches the top face from below: {prev.to_list()} -> "
+        f"{end.to_list()}"
+    )
+    assert moving.is_manhattan()
+
+
 def test_resize_can_shrink_back_after_growing(qapp, tmp_e2e_dir, monkeypatch) -> None:
     """Regression: after growing a box by dragging, it can be shrunk back.
 

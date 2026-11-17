@@ -594,7 +594,9 @@ def _paint_activity(
         )
 
 
-def _paint_arrow(painter: Any, arr: dict[str, Any], dy: float) -> None:
+def _paint_arrow(
+    painter: Any, arr: dict[str, Any], dy: float, line_width: float = 1.0
+) -> None:
     """Draw one arrow: black Manhattan polyline + filled arrowhead."""
     from PySide6.QtCore import QPointF, Qt
     from PySide6.QtGui import QColor, QPen, QPolygonF
@@ -614,10 +616,10 @@ def _paint_arrow(painter: Any, arr: dict[str, Any], dy: float) -> None:
     # own drawLine rasterised every segment independently, so at fractional
     # zoom factors a vertical run could come out twice as thick as a
     # horizontal one and corners showed notches.
-    pen = QPen(color, 1.0)
-    # Cosmetic: the width stays 1 device pixel at every zoom. A transformed
-    # 1px pen snapped axis-aligned runs to the pixel grid, so at fractional
-    # zoom a vertical run rendered twice as thick as a horizontal one.
+    pen = QPen(color, max(0.1, float(line_width)))
+    # Cosmetic: the width is in DEVICE pixels at every zoom, so all runs stay
+    # the same weight (a transformed 1px pen snapped axis-aligned runs to the
+    # pixel grid, making a vertical run twice as thick as a horizontal one).
     pen.setCosmetic(True)
     pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
     pen.setCapStyle(Qt.PenCapStyle.SquareCap)
@@ -694,14 +696,27 @@ def paint_sheet(
     *,
     node_index: str | None = None,
     number: str = "1",
+    line_width: float | None = None,
 ) -> SheetMetrics:
-    """Paint a complete IDEF0 sheet (background, frame, boxes, arrows)."""
+    """Paint a complete IDEF0 sheet (background, frame, boxes, arrows).
+
+    ``line_width`` overrides the arrow stroke width; when omitted the
+    document's own ``line_width`` key is used (falling back to 1.0), so a
+    saved model keeps the thickness it was drawn with.
+    """
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QColor
 
     w = _num(width if width is not None else doc.get("width"), SHEET_W)
     h = _num(height if height is not None else doc.get("height"), SHEET_H)
     m = sheet_metrics(w, h)
+    # Arrow stroke width: explicit argument first, then the document's own
+    # setting, then the original's 1px hairline.
+    arrow_width = (
+        float(line_width)
+        if line_width is not None
+        else _num(doc.get("line_width"), 1.0)
+    )
 
     # 1. Sheet background: the original's pale cream (the canvas must never
     # show the desktop theme)
@@ -714,7 +729,7 @@ def paint_sheet(
     for act in doc.get("activities", []):
         _paint_activity(painter, act, m.client_y)
     for arr in doc.get("arrows", []):
-        _paint_arrow(painter, arr, m.client_y)
+        _paint_arrow(painter, arr, m.client_y, arrow_width)
 
     # 3. Title blocks
     today = date.today().isoformat()
