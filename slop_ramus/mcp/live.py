@@ -500,7 +500,14 @@ class LiveMcpServer(QObject):
         from slop_ramus.core.balance import validate_icom_balance
 
         if operation == "get_model":
+            from slop_ramus.mcp.guide import GUIDE
+
             return {
+                # A pointer, not the text: keeps the snapshot small while
+                # telling an agent that just called the obvious tool that
+                # conventions exist.
+                "guide": "call get_guide for IDEF0 conventions and tool recipes",
+                "guide_chars": len(GUIDE),
                 "revision": self._revision,
                 "dirty": editor._dirty,
                 "allow_writes": self.allow_writes,

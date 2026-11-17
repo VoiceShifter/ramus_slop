@@ -27,8 +27,9 @@ import sys
 import threading
 import time
 import zipfile
+from collections.abc import Callable, Generator
 from pathlib import Path
-from typing import Any, Callable, Dict, Generator, List, Optional
+from typing import Any
 
 import pytest
 
@@ -886,7 +887,18 @@ def sample_idef0_model_dict() -> dict[str, Any]:
 # 5. Reference ICOM Balance Validator
 # ===========================================================================
 
-def reference_icom_validator(ctx_input: Any, decomp_input: Optional[Any] = None) -> dict[str, Any]:
+def _attr_value(obj: Any, name: str) -> Any:
+    """Attribute value when present, else None (duck-typed accessor)."""
+    return getattr(obj, name) if hasattr(obj, name) else None
+
+
+def _call_method(obj: Any, name: str) -> Any:
+    """Call obj.<name>() when it exists and is callable, else None."""
+    method = getattr(obj, name, None)
+    return method() if callable(method) else None
+
+
+def reference_icom_validator(ctx_input: Any, decomp_input: Any | None = None) -> dict[str, Any]:
     """Reference ICOM balance validator matching RamusBridge.java computeIcomBalance.
 
     Enforces arrow conservation across decomposition levels in compliance with
@@ -963,7 +975,7 @@ def reference_icom_validator(ctx_input: Any, decomp_input: Optional[Any] = None)
             return "top"
         return s
 
-    def _extract_connection_type(port: Any) -> Optional[int]:
+    def _extract_connection_type(port: Any) -> int | None:
         if port is None:
             return None
         val = getattr(port, "connection_type", None)
@@ -1017,8 +1029,9 @@ def reference_icom_validator(ctx_input: Any, decomp_input: Optional[Any] = None)
 
         if tun is None:
             return False
-        if hasattr(tun, "is_tunneled"):
-            return bool(tun.is_tunneled)
+        tunneled = _attr_value(tun, "is_tunneled")
+        if tunneled is not None:
+            return bool(tunneled)
         if isinstance(tun, int):
             # In TunnelType: 0=HARD, 1=SOFT, 3=SIMPLE_SOFT are tunneled; 2=NONE is NOT tunneled!
             return tun in (0, 1, 3)
@@ -1054,9 +1067,9 @@ def reference_icom_validator(ctx_input: Any, decomp_input: Optional[Any] = None)
         if isinstance(arr, dict):
             return (arr.get("name") or arr.get("stream_name") or arr.get("stream_ref") or "").strip()
         if hasattr(arr, "stream_name"):
-            return (getattr(arr, "stream_name") or "").strip()
+            return (arr.stream_name or "").strip()
         if hasattr(arr, "name"):
-            return (getattr(arr, "name") or "").strip()
+            return (arr.name or "").strip()
         if hasattr(arr, "getStream"):
             st = arr.getStream()
             if st and hasattr(st, "getName"):
@@ -1187,24 +1200,28 @@ def reference_icom_validator(ctx_input: Any, decomp_input: Optional[Any] = None)
             sType = _extract_connection_type(start)
             eType = _extract_connection_type(end)
 
-            sCp = getattr(start, "crosspoint", None) or (start.getCrosspoint() if hasattr(start, "getCrosspoint") else None)
+            sCp = getattr(start, "crosspoint", None)
+            if sCp is None:
+                sCp = _call_method(start, "getCrosspoint")
             if sCp is None:
                 sCp = getattr(start, "crosspoint_id", None)
-            eCp = getattr(end, "crosspoint", None) or (end.getCrosspoint() if hasattr(end, "getCrosspoint") else None)
+            eCp = getattr(end, "crosspoint", None)
+            if eCp is None:
+                eCp = _call_method(end, "getCrosspoint")
             if eCp is None:
                 eCp = getattr(end, "crosspoint_id", None)
 
             sFunc = getattr(start, "activity_id", None)
             if sFunc is None:
                 sFunc = getattr(start, "activity", None)
-            if sFunc is None and hasattr(start, "getFunction") and callable(start.getFunction):
-                sFunc = start.getFunction()
+            if sFunc is None:
+                sFunc = _call_method(start, "getFunction")
 
             eFunc = getattr(end, "activity_id", None)
             if eFunc is None:
                 eFunc = getattr(end, "activity", None)
-            if eFunc is None and hasattr(end, "getFunction") and callable(end.getFunction):
-                eFunc = end.getFunction()
+            if eFunc is None:
+                eFunc = _call_method(end, "getFunction")
 
             is_dangling = False
             # Check for dangling activities when connection_type is FUNCTION (1)
@@ -1216,9 +1233,7 @@ def reference_icom_validator(ctx_input: Any, decomp_input: Optional[Any] = None)
                     is_dangling = True
 
             # Check for dangling crosspoints when connection_type is SPOT (2)
-            if eType == 2 and sFunc is None and (eCp is None or (hasattr(eCp, "outs") and (not eCp.outs or len(eCp.outs) == 0))):
-                is_dangling = True
-            elif sType == 2 and eFunc is None and (sCp is None or (hasattr(sCp, "ins") and (not sCp.ins or len(sCp.ins) == 0))):
+            if eType == 2 and sFunc is None and (eCp is None or (hasattr(eCp, "outs") and (not eCp.outs or len(eCp.outs) == 0))) or sType == 2 and eFunc is None and (sCp is None or (hasattr(sCp, "ins") and (not sCp.ins or len(sCp.ins) == 0))):
                 is_dangling = True
 
             if is_dangling:
@@ -1286,6 +1301,22 @@ def _fixture_reference_icom_validator_alias() -> Callable[..., dict[str, Any]]:
 # ===========================================================================
 # 6. Headless Environment Fixture
 # ===========================================================================
+
+@pytest.fixture(autouse=True)
+def isolated_mcp_settings(tmp_path, monkeypatch) -> Generator[Path, None, None]:
+    """Point MCP settings at a per-test directory.
+
+    Without this a developer's real ~/.config/slop_ramus/mcp.json (a saved
+    token, or autostart=true) would leak into every test that builds an
+    EditorWindow - autostart would bind a port and explicit starts would then
+    fail with "Stop the running MCP server first".
+    """
+    target = Path(tmp_path) / "mcp-settings"
+    monkeypatch.setenv("RAMUS_MCP_CONFIG_DIR", str(target))
+    for name in ("RAMUS_MCP_TOKEN", "RAMUS_MCP_PORT"):
+        monkeypatch.delenv(name, raising=False)
+    yield target
+
 
 @pytest.fixture
 def headless_env() -> Generator[str, None, None]:
@@ -1383,7 +1414,7 @@ class E2ETempDir:
         sub.mkdir(parents=True, exist_ok=True)
         return sub
 
-    def list_files(self, pattern: str = "*", recursive: bool = False) -> List[Path]:
+    def list_files(self, pattern: str = "*", recursive: bool = False) -> list[Path]:
         """List files matching pattern inside the temporary directory."""
         if recursive:
             return sorted(self.path.rglob(pattern))
@@ -1489,9 +1520,9 @@ class MCPStdioRunner:
 
     def __init__(
         self,
-        command: Optional[List[str]] = None,
-        env: Optional[Dict[str, str]] = None,
-        cwd: Optional[Path | str] = None,
+        command: list[str] | None = None,
+        env: dict[str, str] | None = None,
+        cwd: Path | str | None = None,
         default_timeout: float = 10.0,
         use_mock: bool = False,
     ) -> None:
@@ -1510,18 +1541,18 @@ class MCPStdioRunner:
         if env:
             self.env.update(env)
 
-        self.proc: Optional[subprocess.Popen] = None
+        self.proc: subprocess.Popen | None = None
         self._stdout_queue: queue.Queue[str] = queue.Queue()
-        self._stderr_lines: List[str] = []
+        self._stderr_lines: list[str] = []
         self._lock = threading.Lock()
         self._write_lock = threading.Lock()
         self._req_id = 0
-        self._pending_requests: Dict[int, queue.Queue[Dict[str, Any]]] = {}
-        self._stdout_thread: Optional[threading.Thread] = None
-        self._stderr_thread: Optional[threading.Thread] = None
+        self._pending_requests: dict[int, queue.Queue[dict[str, Any]]] = {}
+        self._stdout_thread: threading.Thread | None = None
+        self._stderr_thread: threading.Thread | None = None
 
     @classmethod
-    def create_mock(cls, **kwargs: Any) -> "MCPStdioRunner":
+    def create_mock(cls, **kwargs: Any) -> MCPStdioRunner:
         """Factory method returning runner preconfigured with reference mock server."""
         return cls(use_mock=True, **kwargs)
 
@@ -1544,7 +1575,7 @@ class MCPStdioRunner:
                 return target_path.is_file()
         return True
 
-    def start(self) -> "MCPStdioRunner":
+    def start(self) -> MCPStdioRunner:
         """Launch the subprocess and background reader threads."""
         if self.proc is not None:
             return self
@@ -1622,22 +1653,22 @@ class MCPStdioRunner:
     def send_request(
         self,
         method: str,
-        params: Optional[Dict[str, Any]] = None,
-        timeout: Optional[float] = None,
-    ) -> Dict[str, Any]:
+        params: dict[str, Any] | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
         """Send JSON-RPC 2.0 request and wait synchronously for response with matching id."""
         if not self.is_alive():
             raise RuntimeError(f"Server process is not running. Stderr: {self.get_stderr()}")
 
         timeout = timeout or self.default_timeout
-        resp_q: queue.Queue[Dict[str, Any]] = queue.Queue(maxsize=1)
+        resp_q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=1)
 
         with self._lock:
             self._req_id += 1
             cid = self._req_id
             self._pending_requests[cid] = resp_q
 
-        msg: Dict[str, Any] = {"jsonrpc": "2.0", "id": cid, "method": method}
+        msg: dict[str, Any] = {"jsonrpc": "2.0", "id": cid, "method": method}
         if params is not None:
             msg["params"] = params
 
@@ -1671,11 +1702,11 @@ class MCPStdioRunner:
             with self._lock:
                 self._pending_requests.pop(cid, None)
 
-    def send_notification(self, method: str, params: Optional[Dict[str, Any]] = None) -> None:
+    def send_notification(self, method: str, params: dict[str, Any] | None = None) -> None:
         """Send JSON-RPC 2.0 notification (no 'id' field, no response expected)."""
         if not self.is_alive():
             raise RuntimeError(f"Server process is not running. Stderr: {self.get_stderr()}")
-        msg: Dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+        msg: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
         if params is not None:
             msg["params"] = params
         with self._write_lock:
@@ -1686,10 +1717,10 @@ class MCPStdioRunner:
     def initialize(
         self,
         protocol_version: str = "2024-11-05",
-        capabilities: Optional[Dict[str, Any]] = None,
-        client_info: Optional[Dict[str, Any]] = None,
-        timeout: Optional[float] = None,
-    ) -> Dict[str, Any]:
+        capabilities: dict[str, Any] | None = None,
+        client_info: dict[str, Any] | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
         """Perform MCP initialize request and notifications/initialized handshake."""
         params = {
             "protocolVersion": protocol_version,
@@ -1700,11 +1731,11 @@ class MCPStdioRunner:
         self.send_notification("notifications/initialized")
         return resp
 
-    def ping(self, timeout: Optional[float] = None) -> Dict[str, Any]:
+    def ping(self, timeout: float | None = None) -> dict[str, Any]:
         """Send JSON-RPC ping request."""
         return self.send_request("ping", timeout=timeout)
 
-    def list_tools(self, timeout: Optional[float] = None) -> List[Dict[str, Any]]:
+    def list_tools(self, timeout: float | None = None) -> list[dict[str, Any]]:
         """Request registered MCP tools via tools/list."""
         resp = self.send_request("tools/list", timeout=timeout)
         if "error" in resp:
@@ -1714,9 +1745,9 @@ class MCPStdioRunner:
     def call_tool(
         self,
         name: str,
-        arguments: Optional[Dict[str, Any]] = None,
-        timeout: Optional[float] = None,
-    ) -> Dict[str, Any]:
+        arguments: dict[str, Any] | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
         """Execute MCP tool via tools/call."""
         params = {"name": name, "arguments": arguments or {}}
         return self.send_request("tools/call", params, timeout=timeout)
@@ -1756,7 +1787,7 @@ class MCPStdioRunner:
 
         self.proc = None
 
-    def __enter__(self) -> "MCPStdioRunner":
+    def __enter__(self) -> MCPStdioRunner:
         self.start()
         return self
 
@@ -1767,7 +1798,7 @@ class MCPStdioRunner:
 @pytest.fixture
 def mcp_stdio_runner() -> Generator[Callable[..., MCPStdioRunner], None, None]:
     """Pytest fixture providing MCPStdioRunner factory with automatic teardown."""
-    runners: List[MCPStdioRunner] = []
+    runners: list[MCPStdioRunner] = []
 
     def _factory(**kwargs: Any) -> MCPStdioRunner:
         runner = MCPStdioRunner(**kwargs)

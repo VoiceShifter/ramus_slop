@@ -152,10 +152,11 @@ button or *File → MCP Server…*); each enable mints a fresh bearer token.
 | Moving | ✅ | `move_arrow` translates the polyline; with `segment=N` it slides just that segment perpendicular to its run (stays orthogonal, same rule as the desktop drag); `move_arrow_label` translates the text bounds, creating defaults when absent |
 | Resources | ✅ | `ramus://model` (JSON), `ramus://model/svg` (live SVG) |
 | Prompt | ✅ | `model-review` (FIPS 183 / ICOM review workflow) |
+| In-server docs | ✅ | `mcp/guide.py` ships the IDEF0 guide (3.3 KB, 8 sections) so no project instructions are needed in an agent's global config. Delivered three ways because hosts differ: the `initialize` instructions carry a 460-char brief whose first line doubles as the server summary; `get_guide(section="")` returns the full text or one section; `ramus://guide` mirrors it as a resource. `get_model` adds a one-line pointer so the obvious first call discovers it. Example: `get_guide {"section": "icom"}` |
 | Settings tests | ✅ | `tests/unit/test_mcp_settings.py` — 19 tests: location resolution, round-trip, 0600/0700 permissions, token creation then reuse, rotation, env overrides, read-only directory behaviour, port defaults/validation, autostart |
 | Overlaps | ✅ | `find_overlaps(node="")` returns the same detector's output as text: each colliding pair with both objects' kind/id/name/bounds plus the overlapping rectangle; `clean` and `problem_levels` summarise it. The GUI toggle and this tool share `core/overlaps.py`, so they never disagree |
 | No file access | ✅ | SVG is returned inline; no paths are exposed or accepted |
-| Tests | ✅ | `tests/e2e/test_mcp_live.py` — 34 tests: every tool, revision protocol, read-only gating, auth/Host/Origin hardening, and a full SDK-client round-trip proving a live edit reaches the GUI |
+| Tests | ✅ | `tests/e2e/test_mcp_live.py` — 38 tests: every tool, revision protocol, read-only gating, auth/Host/Origin hardening, and a full SDK-client round-trip proving a live edit reaches the GUI |
 
 ---
 

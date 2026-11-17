@@ -378,7 +378,7 @@ def test_read_only_transport_advertises_only_read_tools(model_window, qapp) -> N
         assert names == {
             "get_model", "get_diagram", "get_selection", "find",
             "validate", "render_svg", "export_diagram", "export_model",
-            "find_overlaps", "wait_for_change",
+            "find_overlaps", "get_guide", "wait_for_change",
         }
     finally:
         server.stop()
@@ -707,4 +707,86 @@ def test_env_token_keeps_the_configuration_stable(tmp_path, monkeypatch, qapp) -
     assert mcp_settings.resolve_token() == "fixed-by-environment"
     assert mcp_settings.token_is_persistent() is True
     assert not mcp_settings.settings_path().exists()
+
+# ---------------------------------------------------------------------------
+# In-server documentation
+# ---------------------------------------------------------------------------
+
+
+def test_guide_module_is_compact_and_sectioned() -> None:
+    """The guide must stay short enough to read in one go, and split up so an
+    agent can pull one part."""
+    from slop_ramus.mcp import guide
+
+    assert len(guide.GUIDE) < 6000, "the guide should stay compact"
+    names = guide.sections()
+    assert names == [
+        "rules", "coordinates", "icom", "read", "edit", "work", "export", "limits"
+    ]
+    for name in names:
+        text = guide.section_text(name)
+        assert text.startswith("## "), name
+        assert len(text) > 80, f"section {name} is too thin to be useful"
+    # The essentials an agent cannot infer
+    for needle in ("expected_revision", "left = Input", "FIPS 183", "A-0"):
+        assert needle in guide.GUIDE, f"guide lost {needle!r}"
+
+
+def test_guide_rejects_unknown_section() -> None:
+    from slop_ramus.mcp import guide
+
+    with pytest.raises(ValueError, match="Unknown guide section"):
+        guide.section_text("nonsense")
+
+
+def test_get_model_points_at_the_guide(model_window) -> None:
+    snapshot = call(model_window.mcp, "get_model")
+    assert "get_guide" in snapshot["guide"]
+
+
+def test_transport_advertises_guide_and_carries_instructions(model_window, qapp) -> None:
+    """An agent must get the doc without editing its global config: the
+    initialize handshake carries a brief, and get_guide carries the rest."""
+    from slop_ramus.mcp import guide
+
+    server = _serve(model_window, qapp, allow_writes=False)
+    try:
+        init = _http(
+            qapp, server,
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+             "params": {"protocolVersion": "2024-11-05", "capabilities": {},
+                        "clientInfo": {"name": "t", "version": "0"}}},
+        ).json()["result"]
+        instructions = init.get("instructions") or ""
+        assert instructions.startswith(guide.BRIEF.splitlines()[0])
+        assert "get_guide" in instructions, "the brief must point at the guide"
+
+        tools = _http(
+            qapp, server, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
+        ).json()["result"]["tools"]
+        entry = next(t for t in tools if t["name"] == "get_guide")
+        assert "conventions" in entry["description"].lower()
+
+        full = _http(
+            qapp, server,
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+             "params": {"name": "get_guide", "arguments": {}}},
+        ).json()["result"]
+        payload = json.loads(full["content"][0]["text"])
+        assert payload["guide"] == guide.GUIDE
+        assert payload["sections"] == guide.sections()
+
+        part = _http(
+            qapp, server,
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+             "params": {"name": "get_guide", "arguments": {"section": "icom"}}},
+        ).json()["result"]
+        assert json.loads(part["content"][0]["text"])["guide"].startswith("## ICOM")
+
+        listed = _http(
+            qapp, server, {"jsonrpc": "2.0", "id": 5, "method": "resources/list", "params": {}}
+        ).json()["result"]["resources"]
+        assert any(r["uri"] == "ramus://guide" for r in listed)
+    finally:
+        server.stop()
 

@@ -179,8 +179,9 @@ IDEF0_JSON_SCHEMA: dict[str, Any] = {
             "properties": {
                 "x": {"type": "number"},
                 "y": {"type": "number"},
-                "width": {"type": "number"},
-                "height": {"type": "number"},
+                # Negative extents are corrupt geometry, not a valid rectangle.
+                "width": {"type": "number", "minimum": 0},
+                "height": {"type": "number", "minimum": 0},
             },
         },
         "Port": {
