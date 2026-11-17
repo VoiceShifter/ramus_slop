@@ -1810,7 +1810,7 @@ def test_editor_canvas_panning(qapp) -> None:
     assert canvas._panning is True
     QTest.mouseMove(canvas, QPoint(450, 350))
     qapp.processEvents()
-    assert win._pan_x == 50.0 and win._pan_y == 50.0
+    assert win._pan_x == -50.0 and win._pan_y == -50.0
     QTest.mouseRelease(canvas, Qt.MouseButton.MiddleButton, pos=QPoint(450, 350))
     qapp.processEvents()
     assert canvas._panning is False
@@ -1826,7 +1826,7 @@ def test_editor_canvas_panning(qapp) -> None:
     assert canvas._panning is True, "space+click must start a pan"
     QTest.mouseMove(canvas, QPoint(380, 320))
     qapp.processEvents()
-    assert win._pan_x == -20.0 and win._pan_y == 20.0
+    assert win._pan_x == 20.0 and win._pan_y == -20.0
     QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=QPoint(380, 320))
     qapp.processEvents()
     QTest.keyRelease(canvas, Qt.Key.Key_Space)

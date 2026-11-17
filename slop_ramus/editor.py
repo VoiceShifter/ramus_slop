@@ -1246,8 +1246,16 @@ class EditorCanvas(QWidget):
         """Start manipulating an arrow shaft at point p.
 
         Priority is the user's: an interior waypoint drags; Ctrl+drag inserts
-        a break; a plain drag slides the grabbed segment.
+        a break; a plain drag slides the grabbed segment. Near the polyline's
+        endpoints (within HOTSPOT_RADIUS), the port hotspot / endpoint drag
+        takes over instead - so you can still draw a new arrow from a port
+        that already has one attached.
         """
+        if seg.points:
+            if p.distance_to(seg.points[0]) < HOTSPOT_RADIUS:
+                return
+            if p.distance_to(seg.points[-1]) < HOTSPOT_RADIUS:
+                return
         self._win.select(seg.id)
         wp = self._waypoint_at(p, seg)
         if wp is not None:
@@ -1866,6 +1874,31 @@ class EditorCanvas(QWidget):
                     self.update()
                     return
 
+        # 3b. Arrow shaft -> select and grab it. This runs BEFORE the label
+        #     test: labels usually sit on top of their own line, and the user
+        #     aiming at the line must get the line, not the label. Near the
+        #     polyline's endpoints (within HOTSPOT_RADIUS), the port hotspot /
+        #     endpoint drag takes over instead - so you can still draw a new
+        #     arrow from a port that already has one attached.
+        seg = self._segment_at(p)
+        if seg is not None and seg.points:
+            near_start = p.distance_to(seg.points[0]) < HOTSPOT_RADIUS
+            near_end = p.distance_to(seg.points[-1]) < HOTSPOT_RADIUS
+            if not near_start and not near_end:
+                self._grab_shaft(seg, p, event)
+                return
+
+
+        # 1. Port hotspot on any box -> start arrow drawing
+        hotspot = self._hotspot_at(p)
+        if hotspot is not None:
+            box, side, hpt = hotspot
+            self._state = "arrow"
+            self._arrow_src = (box.id, side, hpt)
+            self._arrow_cur = p
+            self.update()
+            return
+
         # 1. Port hotspot on any box -> start arrow drawing
         hotspot = self._hotspot_at(p)
         if hotspot is not None:
@@ -1903,14 +1936,6 @@ class EditorCanvas(QWidget):
             self._win.select(box.id)
             self._state = "move"
             self._move = (box.id, box.bounds.x, box.bounds.y, p.x, p.y)
-            return
-
-        # 3b. Arrow shaft -> select and grab it. This runs BEFORE the label
-        #     test: labels usually sit on top of their own line, and the user
-        #     aiming at the line must get the line, not the label.
-        seg = self._segment_at(p)
-        if seg is not None:
-            self._grab_shaft(seg, p, event)
             return
 
         # 3c. Arrow label -> select the arrow and prepare a label drag
@@ -2410,12 +2435,6 @@ class EditorCanvas(QWidget):
             return Point(ref.x, PART_SPACE)
         return Point(ref.x, client_h - PART_SPACE)
 
-    def keyReleaseEvent(self, event: Any) -> None:
-        if event.key() == Qt.Key.Key_Space:
-            self._space_held = False
-            return
-        super().keyReleaseEvent(event)
-
     def wheelEvent(self, event: Any) -> None:
         if event.angleDelta().y() > 0:
             self._win.zoom_in()
@@ -2423,9 +2442,6 @@ class EditorCanvas(QWidget):
             self._win.zoom_out()
 
     def keyPressEvent(self, event: Any) -> None:
-        if event.key() == Qt.Key.Key_Space:
-            self._space_held = True
-            return
         if event.key() == Qt.Key.Key_Delete:
             self._win.delete_selected()
         elif event.key() == Qt.Key.Key_Escape:
@@ -2505,6 +2521,14 @@ class EditorWindow(QMainWindow):
         layout.addWidget(panel)
         self.setCentralWidget(central)
         self._build_settings_drawer(central)
+
+        # Space key tracking for pan: use an application-level event
+        # filter so space works regardless of which child has focus.
+        from PySide6.QtCore import QEvent
+
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
 
         self._build_toolbar()
         self._build_menus()
@@ -2895,9 +2919,13 @@ class EditorWindow(QMainWindow):
     _pan_y: float = 0.0
 
     def pan_by(self, dx: float, dy: float) -> None:
-        """Pan the canvas by (dx, dy) device pixels."""
-        self._pan_x += dx
-        self._pan_y += dy
+        """Pan the canvas by (dx, dy) device pixels.
+
+        Dragging right moves the content right (grab-and-drag semantics):
+        the pan offset is subtracted from the letterbox origin in _fit().
+        """
+        self._pan_x -= dx
+        self._pan_y -= dy
         self.canvas.update()
 
     def zoom_fit(self) -> None:
@@ -3197,6 +3225,20 @@ class EditorWindow(QMainWindow):
         if self._autoscale_blocks:
             self.apply_autoscale()
         self.select(box.id)
+
+    def eventFilter(self, obj: Any, event: Any) -> bool:
+        """Track the space key globally for pan-with-space."""
+        from PySide6.QtCore import QEvent
+
+        if event.type() == QEvent.Type.KeyPress:
+            if event.key() == Qt.Key.Key_Space:
+                self.canvas._space_held = True
+                return True
+        elif event.type() == QEvent.Type.KeyRelease:
+            if event.key() == Qt.Key.Key_Space:
+                self.canvas._space_held = False
+                return True
+        return super().eventFilter(obj, event)
 
     def _build_menus(self) -> None:
         file_menu = self.menuBar().addMenu("&File")
