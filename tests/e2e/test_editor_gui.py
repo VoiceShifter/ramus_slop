@@ -23,11 +23,12 @@ from PySide6.QtCore import QEvent, QRectF, Qt
 from PySide6.QtGui import QFontMetrics, QMouseEvent
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
-from slop_ramus.core.enums import ConnectionType, PortSide
+from slop_ramus.core.enums import ConnectionType, CrosspointType, PortSide
 from slop_ramus.core.geometry import FRectangle, Point
 from slop_ramus.core.metamodel import ActivityBox, ArrowSegment, Diagram, Port
 from slop_ramus.dialogs import ActivityPropertiesDialog, ArrowPropertiesDialog
 from slop_ramus.editor import (
+    CreateJunctionCommand,
     DiagnosticEngine,
     EditorCanvas,
     EditorWindow,
@@ -37,6 +38,7 @@ from slop_ramus.editor import (
     fit_box_to_text,
     project_onto_face,
     snap_to_grid,
+    split_polyline_at,
     text_height_at,
     text_min_width,
 )
@@ -1840,6 +1842,192 @@ def test_shift_drag_grabs_shaft_not_endpoint(
     # Clean up without committing any change.
     canvas._cancel_interactions()
     assert [p.to_list() for p in seg.points] == original
+
+
+# ---------------------------------------------------------------------------
+# Arrow junctions (crosspoints)
+# ---------------------------------------------------------------------------
+
+
+def test_split_polyline_at(qapp) -> None:
+    """split_polyline_at cuts a polyline at a point on one of its segments."""
+    pts = [Point(0.0, 0.0), Point(100.0, 0.0), Point(100.0, 50.0)]
+    split = split_polyline_at(pts, Point(40.0, 0.0))
+    assert split is not None
+    first, second = split
+    assert [p.to_list() for p in first] == [[0.0, 0.0], [40.0, 0.0]]
+    assert [p.to_list() for p in second] == [[40.0, 0.0], [100.0, 0.0], [100.0, 50.0]]
+
+    # A point off the polyline yields None.
+    assert split_polyline_at(pts, Point(40.0, 40.0)) is None
+
+
+def test_create_junction_command(qapp, tmp_e2e_dir, monkeypatch) -> None:
+    """CreateJunctionCommand splits a shaft, creates a crosspoint, rewires
+    both arrows to it, and undo restores everything."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    diag = win.active_diagram()
+    # Flow: [260,140] -> [330,140] -> [330,300] -> [400,300]
+    target = diag.segments[0]
+    original_points = [p.to_list() for p in target.points]
+    original_end = target.end_port
+    split_at = Point(295.0, 140.0)  # on the first horizontal run
+
+    moving = ArrowSegment(
+        id="jm",
+        stream_id="st_jm",
+        stream_name="Joiner",
+        start_port=Port(
+            side=PortSide.LEFT, connection_type=ConnectionType.BORDER
+        ),
+        end_port=Port(
+            side=PortSide.LEFT, connection_type=ConnectionType.SPOT
+        ),
+        points=[Point(295.0, 60.0), Point(295.0, 140.0)],
+        show_text=False,
+    )
+
+    n_seg, n_cp = len(diag.segments), len(diag.crosspoints)
+    win.push_command(
+        CreateJunctionCommand(
+            diag,
+            moving,
+            "end",
+            target,
+            split_at,
+            new_seg_id="jsecond",
+            cp_id="jcp",
+            add_moving=True,
+        )
+    )
+
+    # One new segment (the shaft's second half) and one crosspoint.
+    assert len(diag.segments) == n_seg + 2  # second half + the moving arrow
+    assert len(diag.crosspoints) == n_cp + 1
+    cp = diag.find_crosspoint("jcp")
+    assert cp is not None
+    # Two arrows arrive, one leaves -> a join.
+    assert cp.type == CrosspointType.ONE_OUT
+    assert set(cp.in_segment_ids) == {target.id, "jm"}
+    assert cp.out_segment_ids == ["jsecond"]
+
+    # The target now ends at the junction; its second half starts there.
+    assert target.end_port.connection_type == ConnectionType.SPOT
+    assert target.end_port.crosspoint_id == "jcp"
+    assert target.points[-1].to_list() == [295.0, 140.0]
+    second = diag.find_segment("jsecond")
+    assert second is not None
+    assert second.start_port.connection_type == ConnectionType.SPOT
+    assert second.start_port.crosspoint_id == "jcp"
+    assert second.points[0].to_list() == [295.0, 140.0]
+    # The second half keeps the original far end.
+    assert second.points[-1].to_list() == [400.0, 300.0]
+
+    # The moving arrow's end is rewired to the junction.
+    assert moving.end_port.connection_type == ConnectionType.SPOT
+    assert moving.end_port.crosspoint_id == "jcp"
+    assert moving.points[-1].to_list() == [295.0, 140.0]
+
+    # Everything stays strictly orthogonal.
+    for seg in (target, second, moving):
+        assert seg.is_manhattan()
+
+    win.undo()
+    assert diag.find_crosspoint("jcp") is None
+    assert diag.find_segment("jsecond") is None
+    assert diag.find_segment("jm") is None
+    assert [p.to_list() for p in target.points] == original_points
+    assert target.end_port == original_end
+
+
+def test_junction_is_a_fork_when_arrow_leaves(
+    qapp, tmp_e2e_dir, monkeypatch
+) -> None:
+    """Attaching an arrow's START to a shaft makes a fork (ONE_IN)."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    diag = win.active_diagram()
+    target = diag.segments[0]
+    split_at = Point(295.0, 140.0)
+
+    moving = ArrowSegment(
+        id="fm",
+        stream_id="st_fm",
+        stream_name="Forker",
+        start_port=Port(
+            side=PortSide.LEFT, connection_type=ConnectionType.SPOT
+        ),
+        end_port=Port(
+            side=PortSide.RIGHT, connection_type=ConnectionType.BORDER
+        ),
+        points=[Point(295.0, 140.0), Point(295.0, 60.0)],
+        show_text=False,
+    )
+    win.push_command(
+        CreateJunctionCommand(
+            diag,
+            moving,
+            "start",
+            target,
+            split_at,
+            new_seg_id="fsecond",
+            cp_id="fcp",
+            add_moving=True,
+        )
+    )
+    cp = diag.find_crosspoint("fcp")
+    assert cp is not None
+    # One arrow arrives, two leave -> a fork.
+    assert cp.type == CrosspointType.ONE_IN
+    assert cp.in_segment_ids == [target.id]
+    assert set(cp.out_segment_ids) == {"fsecond", "fm"}
+    assert moving.start_port.connection_type == ConnectionType.SPOT
+    assert moving.start_port.crosspoint_id == "fcp"
+
+
+def test_drag_endpoint_onto_shaft_creates_junction(
+    qapp, tmp_e2e_dir, monkeypatch
+) -> None:
+    """Interactive: dragging an arrow's tip onto another arrow's shaft
+    creates a junction (the original's 'point on another sector')."""
+    win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
+    win._snap = False
+    canvas = win.canvas
+    diag = win.active_diagram()
+
+    target = diag.segments[0]  # Flow, first run is horizontal at y=140
+    victim = ArrowSegment(
+        id="v1",
+        stream_id="st_v1",
+        stream_name="Victim",
+        start_port=Port(
+            side=PortSide.LEFT, connection_type=ConnectionType.BORDER
+        ),
+        end_port=Port(
+            side=PortSide.RIGHT, connection_type=ConnectionType.BORDER
+        ),
+        points=[Point(100.0, 300.0), Point(200.0, 300.0)],
+        show_text=False,
+    )
+    diag.add_segment(victim)
+
+    n_cp = len(diag.crosspoints)
+    win.select(victim.id)
+    # Drag the victim's tip (200,300) onto Flow's first run at (295,140)
+    _mouse(canvas, QEvent.Type.MouseButtonPress, 200.0, 300.0)
+    _mouse(canvas, QEvent.Type.MouseMove, 295.0, 140.0)
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, 295.0, 140.0)
+
+    assert len(diag.crosspoints) == n_cp + 1, "no junction was created"
+    cp = next(
+        c for c in diag.crosspoints if victim.id in c.in_segment_ids
+    )
+    assert target.id in cp.in_segment_ids
+    assert cp.type == CrosspointType.ONE_OUT
+    assert victim.end_port.connection_type == ConnectionType.SPOT
+    assert victim.end_port.crosspoint_id == cp.id
+    assert victim.points[-1].to_list() == [295.0, 140.0]
+    assert victim.is_manhattan()
+    assert target.is_manhattan()
 
 
 def test_resize_can_shrink_back_after_growing(qapp, tmp_e2e_dir, monkeypatch) -> None:

@@ -75,7 +75,12 @@ from PySide6.QtWidgets import (
 
 from slop_ramus.core.balance import validate_icom_balance
 from slop_ramus.core.decomposition import PART_SPACE, decompose_activity
-from slop_ramus.core.enums import ConnectionType, PortSide, TunnelType
+from slop_ramus.core.enums import (
+    ConnectionType,
+    CrosspointType,
+    PortSide,
+    TunnelType,
+)
 from slop_ramus.core.geometry import FRectangle, Point
 from slop_ramus.core.metamodel import (
     ActivityBox,
@@ -926,6 +931,183 @@ class AutoscaleBlocksCommand(GUICommand):
             seg.points = [Point(p.x, p.y) for p in old]
 
 
+def _project_onto_segment(p: Point, a: Point, b: Point) -> Point:
+    """Closest point to p on the segment a-b."""
+    dx, dy = b.x - a.x, b.y - a.y
+    length_sq = dx * dx + dy * dy
+    if length_sq <= 1e-12:
+        return Point(a.x, a.y)
+    t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / length_sq
+    t = max(0.0, min(1.0, t))
+    return Point(a.x + t * dx, a.y + t * dy)
+
+
+def split_polyline_at(
+    points: list[Point], at: Point, tol: float = HIT_TOLERANCE
+) -> tuple[list[Point], list[Point]] | None:
+    """Split a polyline at a point lying on one of its segments.
+
+    Returns (first_half, second_half) where both share the split point, or
+    None when `at` is not on the polyline (legacy PaintSector.splitSector).
+    """
+    for i in range(len(points) - 1):
+        a, b = points[i], points[i + 1]
+        if _dist_to_segment(at.x, at.y, a.x, a.y, b.x, b.y) > tol:
+            continue
+        split = _project_onto_segment(at, a, b)
+        first = [Point(p.x, p.y) for p in points[: i + 1]] + [split]
+        second = [Point(split.x, split.y)] + [
+            Point(p.x, p.y) for p in points[i + 1 :]
+        ]
+        return first, second
+    return None
+
+
+def _travel_side(points: list[Point], at_end: bool) -> PortSide:
+    """Side implied by the direction of travel at one end of a polyline."""
+    if len(points) < 2:
+        return PortSide.LEFT if at_end else PortSide.RIGHT
+    a, b = (points[-2], points[-1]) if at_end else (points[0], points[1])
+    if abs(b.x - a.x) >= abs(b.y - a.y):
+        return PortSide.RIGHT if b.x >= a.x else PortSide.LEFT
+    return PortSide.BOTTOM if b.y >= a.y else PortSide.TOP
+
+
+class CreateJunctionCommand(GUICommand):
+    """Join two arrows at a junction (crosspoint) on a shaft.
+
+    Mirrors the original's SectorRefactor.createMiss "point on another
+    sector" path: the target shaft is split at the drop point, a crosspoint
+    is created there, the second half becomes a new segment, and the moving
+    arrow's endpoint is rewired to the junction. A crosspoint with two
+    incoming segments is a join (ONE_OUT); two outgoing is a fork (ONE_IN).
+    """
+
+    def __init__(
+        self,
+        diag: Diagram,
+        moving_seg: ArrowSegment,
+        moving_end: str,
+        target_seg: ArrowSegment,
+        at: Point,
+        new_seg_id: str,
+        cp_id: str,
+        add_moving: bool = False,
+    ) -> None:
+        self.diag = diag
+        self.moving_seg = moving_seg
+        self.moving_end = moving_end
+        self.target_seg = target_seg
+        self.at = Point(at.x, at.y)
+        self.new_seg_id = new_seg_id
+        self.cp_id = cp_id
+        self.add_moving = add_moving
+
+        self.old_moving_points = [Point(p.x, p.y) for p in moving_seg.points]
+        self.old_moving_start = moving_seg.start_port
+        self.old_moving_end = moving_seg.end_port
+        self.old_target_points = [Point(p.x, p.y) for p in target_seg.points]
+        self.old_target_end = target_seg.end_port
+        self.split = split_polyline_at(target_seg.points, self.at)
+        self.second_half: ArrowSegment | None = None
+        self.crosspoint: Crosspoint | None = None
+
+    def execute(self) -> None:
+        if self.split is None:
+            return
+        first, second = self.split
+        cp = Crosspoint(id=self.cp_id, type=CrosspointType.ONE_IN)
+        self.crosspoint = cp
+
+        # The target's first half now ends at the junction (flows IN).
+        self.target_seg.points = first
+        self.target_seg.end_port = Port(
+            side=_travel_side(first, at_end=True),
+            connection_type=ConnectionType.SPOT,
+            crosspoint_id=cp.id,
+        )
+
+        # The second half leaves the junction (flows OUT). It keeps the
+        # target's stream and styling but carries no label of its own.
+        second_seg = ArrowSegment(
+            id=self.new_seg_id,
+            stream_id=self.target_seg.stream_id,
+            stream_name=self.target_seg.stream_name,
+            start_port=Port(
+                side=_travel_side(second, at_end=False),
+                connection_type=ConnectionType.SPOT,
+                crosspoint_id=cp.id,
+            ),
+            end_port=self.old_target_end,
+            points=second,
+            show_text=False,
+            text=self.target_seg.text,
+            text_bounds=None,
+            show_tilda=self.target_seg.show_tilda,
+            tilda_pos=self.target_seg.tilda_pos,
+            stroke_style=self.target_seg.stroke_style,
+            color=self.target_seg.color,
+            font_name=self.target_seg.font_name,
+            font_size=self.target_seg.font_size,
+            font_style=self.target_seg.font_style,
+        )
+        self.second_half = second_seg
+        self.diag.add_segment(second_seg)
+        cp.in_segment_ids.append(self.target_seg.id)
+        cp.out_segment_ids.append(second_seg.id)
+
+        # Rewire the moving arrow's end onto the junction.
+        pts = [Point(p.x, p.y) for p in self.moving_seg.points]
+        if self.moving_end == "end":
+            if pts:
+                pts[-1] = Point(self.at.x, self.at.y)
+            pts = ensure_manhattan(pts)
+            self.moving_seg.end_port = Port(
+                side=_travel_side(pts, at_end=True),
+                connection_type=ConnectionType.SPOT,
+                crosspoint_id=cp.id,
+            )
+            cp.in_segment_ids.append(self.moving_seg.id)
+        else:
+            if pts:
+                pts[0] = Point(self.at.x, self.at.y)
+            pts = ensure_manhattan(pts)
+            self.moving_seg.start_port = Port(
+                side=_travel_side(pts, at_end=False),
+                connection_type=ConnectionType.SPOT,
+                crosspoint_id=cp.id,
+            )
+            cp.out_segment_ids.append(self.moving_seg.id)
+        self.moving_seg.points = prune_collinear_points(pts)
+
+        if self.add_moving:
+            self.diag.add_segment(self.moving_seg)
+
+        cp.type = (
+            CrosspointType.ONE_OUT
+            if len(cp.in_segment_ids) > 1
+            else CrosspointType.ONE_IN
+        )
+        self.diag.add_crosspoint(cp)
+
+    def undo(self) -> None:
+        if self.crosspoint is not None:
+            self.diag.remove_crosspoint(self.crosspoint.id)
+        if self.add_moving and self.diag.find_segment(self.moving_seg.id):
+            self.diag.remove_segment(self.moving_seg.id)
+        if self.second_half is not None:
+            self.diag.remove_segment(self.second_half.id)
+        self.target_seg.points = [
+            Point(p.x, p.y) for p in self.old_target_points
+        ]
+        self.target_seg.end_port = self.old_target_end
+        self.moving_seg.points = [
+            Point(p.x, p.y) for p in self.old_moving_points
+        ]
+        self.moving_seg.start_port = self.old_moving_start
+        self.moving_seg.end_port = self.old_moving_end
+
+
 class DecomposeCommand(GUICommand):
     def __init__(self, parent: Diagram, child: Diagram, box: ActivityBox) -> None:
         self.parent = parent
@@ -1529,6 +1711,28 @@ class EditorCanvas(QWidget):
             return None
         return diag.find_activity(port.activity_id)
 
+    def _junction_target_at(
+        self, p: Point, exclude_segment_ids: tuple[str, ...] = ()
+    ) -> tuple[ArrowSegment, Point] | None:
+        """The arrow shaft under p and the point on it, if any.
+
+        Dropping an arrow end onto another arrow's shaft creates a junction
+        (crosspoint) there, like the original's "point on another sector".
+        """
+        diag = self._win.active_diagram()
+        best: tuple[ArrowSegment, Point] | None = None
+        best_dist = HIT_TOLERANCE
+        for seg in diag.segments:
+            if seg.id in exclude_segment_ids or len(seg.points) < 2:
+                continue
+            for i in range(len(seg.points) - 1):
+                a, b = seg.points[i], seg.points[i + 1]
+                d = _dist_to_segment(p.x, p.y, a.x, a.y, b.x, b.y)
+                if d <= best_dist:
+                    best_dist = d
+                    best = (seg, _project_onto_segment(p, a, b))
+        return best
+
     def _endpoint_ghost(self, p: Point) -> list[Point] | None:
         """Live preview polyline while dragging an arrow endpoint."""
         if self._endpoint is None:
@@ -1600,7 +1804,23 @@ class EditorCanvas(QWidget):
 
         tgt = self._drop_target_at(p)
         if tgt is None:
-            return  # released on empty space: snap back
+            # Released on another arrow's shaft? Join the two at a junction
+            # (the original's "point on another sector" path).
+            junction = self._junction_target_at(p, (seg.id,))
+            if junction is not None:
+                target_seg, at = junction
+                self._win.push_command(
+                    CreateJunctionCommand(
+                        diag,
+                        seg,
+                        which,
+                        target_seg,
+                        at,
+                        new_seg_id=f"s{self._win.next_id()}",
+                        cp_id=f"cp{self._win.next_id()}",
+                    )
+                )
+            return  # otherwise: released on empty space, snap back
         tgt_box, tgt_side, tgt_pt = tgt
 
         old_port = seg.start_port if which == "start" else seg.end_port
@@ -2371,6 +2591,43 @@ class EditorCanvas(QWidget):
                 end_box = src_box
                 start_pt, end_pt = tgt_pt, src_pt
         else:
+            # Released on another arrow's shaft? Join the new arrow to it at
+            # a junction instead of running to the border.
+            junction = self._junction_target_at(release)
+            if junction is not None:
+                target_seg, at = junction
+                points = ensure_manhattan([src_pt, at])
+                new_seg = ArrowSegment(
+                    id=f"s{self._win.next_id()}",
+                    stream_id=f"st{self._win.next_id()}",
+                    stream_name=f"Arrow {self._win.next_id()}",
+                    start_port=Port(
+                        side=src_side,
+                        connection_type=ConnectionType.FUNCTION,
+                        activity_id=src_box.id,
+                    ),
+                    end_port=Port(
+                        side=PortSide.LEFT,
+                        connection_type=ConnectionType.SPOT,
+                    ),
+                    points=points,
+                    text="",
+                    show_text=False,
+                )
+                self._win.push_command(
+                    CreateJunctionCommand(
+                        diag,
+                        new_seg,
+                        "end",
+                        target_seg,
+                        at,
+                        new_seg_id=f"s{self._win.next_id()}",
+                        cp_id=f"cp{self._win.next_id()}",
+                        add_moving=True,
+                    )
+                )
+                return
+
             # Border end on the semantically matching side, aligned with the
             # box port (strict IDEF0 placement: inputs from the left border,
             # outputs to the right, controls from the top, mechanisms from

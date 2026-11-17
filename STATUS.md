@@ -3,7 +3,7 @@
 Comprehensive inventory of what's implemented, what's missing for feature
 parity with the original Ramus (Java), and test coverage.
 
-Last updated: after commit `74ecac8`.
+Last updated: after commit `8e71ddb` (text sizes) + arrow junctions.
 
 Changes since the first revision (`34a6f0d` → `74ecac8`): typed sector
 visual fields (the modern format `to_be.rsf` uses), canvas panning,
@@ -131,8 +131,8 @@ grab-priority fix, safe numeric conversion helpers.
 | Feature | Priority | Notes |
 |---------|----------|-------|
 | Tunnel arrow editing (set/clear HARD [] or SOFT () brackets) | High | Data model supports it; no GUI dialog or keyboard shortcut. Original has ArrowTunnelDialog. |
-| Junction creation (connect arrow to arrow, creating crosspoints) | High | Data model has Crosspoint; editor can't create forks/joins. Original connects sectors to sectors. |
-| Junction rendering (crosspoint visual indicator) | Medium | Merged arrows render as connected lines but no explicit junction dot/marker. The original draws no dot either — arrows simply join — so this may already match. Needs a visual A/B against the running app to confirm. |
+| ~~Junction creation~~ | ✅ | **Implemented.** Dragging an arrow end onto another arrow's shaft splits the shaft and creates a crosspoint there (the original's `splitSector` / "point on another sector" path). Two arrows arriving = join (ONE_OUT); two leaving = fork (ONE_IN). Undoable. |
+| Junction rendering | ✅ | Verified against a render: arrows join as a clean T with **no arrowhead at the junction** and an arrowhead only where the line enters a box — matching the original. |
 | Alternative text (per-sector label override) | Medium | RSF stores ALTERNATIVE_TEXT; our loader reads it but editor doesn't expose it. |
 | Arrow text alignment (left/centre/right per sector) | Low | RSF stores TEXT_ALIGMENT; not exposed. |
 | Transparent label background | Low | RSF stores TRANSPARENT; not exposed. |
@@ -215,7 +215,7 @@ grab-priority fix, safe numeric conversion helpers.
 |-----|------|-------|
 | Visual comparison with original GUI | Medium | No side-by-side screenshot diff against the running original app. Pixel-level differences may exist in header layout, box proportions, label positions. |
 | Tunnel arrow data round-trip | Medium | TunnelType is in the metamodel and persisted, but no test creates/loads a tunneled arrow end-to-end. |
-| Crosspoint creation via GUI | Medium | Junctions load from RSF files but can't be created in the editor; no test for creation because the feature doesn't exist yet. |
+| ~~Crosspoint creation via GUI~~ | ✅ | Now covered by 4 tests: `split_polyline_at`, `CreateJunctionCommand` (join + undo), fork case, and the interactive drag-onto-shaft path. |
 | DFD diagram loading | Low | as_is.rsf is IDEF0-only. No DFD test file available. |
 | Unicode in RSF table values | Low | Russian text works, but CJK/emoji/RTL untested. |
 | Very large models (100+ activities) | Low | Stress test covers ~20 activities; original handles hundreds. |
