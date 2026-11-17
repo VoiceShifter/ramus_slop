@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QEvent, QRectF, Qt
-from PySide6.QtGui import QFont, QFontMetrics, QMouseEvent
+from PySide6.QtGui import QFontMetrics, QMouseEvent
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from slop_ramus.core.enums import ConnectionType, PortSide
@@ -41,7 +41,7 @@ from slop_ramus.editor import (
     text_min_width,
 )
 from slop_ramus.persistence import load_json, load_rsf
-from slop_ramus.render import BOX_TEXT_MARGIN, effective_label_bounds
+from slop_ramus.render import BOX_TEXT_MARGIN, effective_label_bounds, qfont
 
 # conftest.py already inserts the project root into sys.path.
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -1215,7 +1215,7 @@ def test_arrow_dialog_collects_values(qapp) -> None:
     assert values["font_style"] == "bold"
     # Prefill is the effective (measured) extent of the unclipped label at
     # the segment's own font (default Arial 8); X was edited to 24
-    fm = QFontMetrics(QFont(seg.font_name, int(seg.font_size)))
+    fm = QFontMetrics(qfont(seg.font_name, int(seg.font_size)))
     flags = int(
         Qt.AlignmentFlag.AlignLeft
         | Qt.AlignmentFlag.AlignTop
@@ -1239,7 +1239,7 @@ def test_arrow_dialog_stores_edited_bounds(qapp) -> None:
     seg = _make_segment(text_bounds=None)
     dlg = ArrowPropertiesDialog(None, seg)
     dlg._bounds_spins["Width"].setValue(120.0)
-    fm = QFontMetrics(QFont(seg.font_name, int(seg.font_size)))
+    fm = QFontMetrics(qfont(seg.font_name, int(seg.font_size)))
     flags = int(
         Qt.AlignmentFlag.AlignLeft
         | Qt.AlignmentFlag.AlignTop
@@ -1400,18 +1400,21 @@ def test_editor_label_marks_match_rendered_text(qapp, tmp_e2e_dir, monkeypatch) 
     win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
     canvas = win.canvas
     diag = win.active_diagram()
-    seg = diag.segments[0]  # Flow, label text "Flow"
-    # Stored bounds far too small for the wrapped label
+    seg = diag.segments[0]
+    # A long label in far-too-small stored bounds (40x10): at 40px wide the
+    # text wraps to two lines (18px), so the drawn rect must grow.
+    seg.text = "Критерии приемки"
+    seg.stream_name = "Критерии приемки"
     seg.text_bounds = FRectangle(280.0, 120.0, 40.0, 10.0)
 
-    fm = QFontMetrics(QFont(seg.font_name, int(seg.font_size)))
+    fm = QFontMetrics(qfont(seg.font_name, int(seg.font_size)))
     flags = int(
         Qt.AlignmentFlag.AlignLeft
         | Qt.AlignmentFlag.AlignTop
         | Qt.TextFlag.TextWordWrap
     )
     ex, ey, ew, eh = effective_label_bounds(
-        fm, "Flow", 280.0, 120.0, 40.0, 10.0, flags
+        fm, "Критерии приемки", 280.0, 120.0, 40.0, 10.0, flags
     )
     assert eh > 10.0  # premise: the stored height is too small
     assert canvas._label_bounds(seg) == FRectangle(ex, ey, ew, eh)
@@ -1485,7 +1488,7 @@ def test_autoscale_grows_box_to_fit_text(qapp, tmp_e2e_dir, monkeypatch) -> None
 
     # The name now fits at the requested size (renderer will not shrink it),
     # and the box is tight: the interior holds the text with ~1px slack.
-    fm = QFontMetrics(QFont(box.font_name, int(box.font_size)))
+    fm = QFontMetrics(qfont(box.font_name, int(box.font_size)))
     flags = int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap)
     needed = fm.boundingRect(
         QRectF(
@@ -1533,15 +1536,17 @@ def test_fit_box_to_text_is_tight(qapp) -> None:
     Regression: the fitter reserved the node-code strip (+~16px) on top of
     the text height, so every grown box was ~16px taller than needed.
     """
+    # 110x45 is too short for the name at 12px, so the fitter must grow it.
     box = ActivityBox(
         id="a1",
         node_number="5",
         name="Принимать результаты и закрывать проект",
-        bounds=FRectangle(10.0, 20.0, 110.0, 55.0),
+        bounds=FRectangle(10.0, 20.0, 110.0, 45.0),
         font_size=12,
     )
     fitted = fit_box_to_text(box)
-    fm = QFontMetrics(QFont(box.font_name, int(box.font_size)))
+    assert fitted.height > 45.0  # premise: the box had to grow
+    fm = QFontMetrics(qfont(box.font_name, int(box.font_size)))
     flags = int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap)
     text_h = fm.boundingRect(
         QRectF(

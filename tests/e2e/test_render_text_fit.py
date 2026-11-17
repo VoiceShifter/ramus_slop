@@ -32,6 +32,7 @@ from slop_ramus.render import (
     _wrapped_text_height,
     fit_font_to_rects,
     paint_sheet,
+    qfont,
     sheet_metrics,
 )
 
@@ -62,7 +63,7 @@ def qapp(headless_env: str):
 
 def _box_rects(w: float, h: float) -> tuple[QRectF, QRectF]:
     """The reserved (node-code aware) and full interior rects used by the painter."""
-    probe = QFont(BOX_FONT_FAMILY, BOX_FONT_SIZE)
+    probe = qfont(BOX_FONT_FAMILY, BOX_FONT_SIZE)
     code_h = QFontMetrics(probe).height() * 0.7
     m = BOX_TEXT_MARGIN
     reserved = QRectF(m, m, w - 2 * m, h - 2 * m - (code_h + 4.0))
@@ -79,7 +80,7 @@ def _tall_measure(fm: QFontMetrics, text: str, width: float, flags: int) -> QRec
 def test_fit_never_returns_text_that_does_not_fit(qapp) -> None:
     """Every returned font/rect pair must actually contain the wrapped text."""
     reserved, full = _box_rects(REAL_BOX_W, REAL_BOX_H)
-    base = QFont(BOX_FONT_FAMILY, BOX_FONT_SIZE)
+    base = qfont(BOX_FONT_FAMILY, BOX_FONT_SIZE)
     for name in REAL_BOX_NAMES:
         font, rect, fits = fit_font_to_rects(
             base, name, [reserved, full], WRAP_FLAGS, BOX_FONT_SIZE
@@ -97,22 +98,22 @@ def test_fit_tries_the_minimum_size(qapp) -> None:
     This box is sized so that only the minimum size fits; the fitter must
     return the minimum (and report a fit), not the size above it.
     """
-    reserved, _full = _box_rects(80.0, 60.0)
-    # This name wraps to 36px at 6pt but 56px at 7pt against the 38px
+    reserved, _full = _box_rects(70.0, 50.0)
+    # This name wraps to 28px at 6px but 40px at 7px against the 33px
     # reserved rect, so only the minimum size fits (robust premise).
-    name = "Контролировать изменения и управлять рисками в проекте"
-    base = QFont(BOX_FONT_FAMILY, BOX_FONT_SIZE)
+    name = "Контролировать изменения и управлять рисками предприятия целиком"
+    base = qfont(BOX_FONT_FAMILY, BOX_FONT_SIZE)
 
     # Confirm the premise inside the reserved rect: the minimum size fits,
     # the next size up does not. Measured against a tall rect - a bounded
     # rect caps the reported height at its own height.
     min_font = QFont(base)
-    min_font.setPointSize(TEXT_FIT_MIN_SIZE)
+    min_font.setPixelSize(TEXT_FIT_MIN_SIZE)
     min_h = _tall_measure(
         QFontMetrics(min_font), name, reserved.width(), WRAP_FLAGS
     ).height()
     bigger = QFont(base)
-    bigger.setPointSize(TEXT_FIT_MIN_SIZE + 1)
+    bigger.setPixelSize(TEXT_FIT_MIN_SIZE + 1)
     bigger_h = _tall_measure(
         QFontMetrics(bigger), name, reserved.width(), WRAP_FLAGS
     ).height()
@@ -122,23 +123,23 @@ def test_fit_tries_the_minimum_size(qapp) -> None:
         base, name, [reserved], WRAP_FLAGS, BOX_FONT_SIZE
     )
     assert fits
-    assert font.pointSize() == TEXT_FIT_MIN_SIZE
+    assert font.pixelSize() == TEXT_FIT_MIN_SIZE
 
 
 def test_fit_prefers_the_largest_size(qapp) -> None:
     """A short box must not settle for a small font in the reserved rect when
     a larger font fits the full interior."""
     reserved, full = _box_rects(REAL_BOX_W, REAL_BOX_H)
-    base = QFont(BOX_FONT_FAMILY, BOX_FONT_SIZE)
+    base = qfont(BOX_FONT_FAMILY, BOX_FONT_SIZE)
     name = "Принимать результаты и закрывать проект"
     font, rect, fits = fit_font_to_rects(
         base, name, [reserved, full], WRAP_FLAGS, BOX_FONT_SIZE
     )
     assert fits
     # The chosen size must be the largest that fits either rect.
-    for bigger_size in range(font.pointSize() + 1, BOX_FONT_SIZE + 1):
+    for bigger_size in range(font.pixelSize() + 1, BOX_FONT_SIZE + 1):
         probe = QFont(base)
-        probe.setPointSize(bigger_size)
+        probe.setPixelSize(bigger_size)
         fm = QFontMetrics(probe)
         for candidate in (reserved, full):
             br = _tall_measure(fm, name, candidate.width(), WRAP_FLAGS)
@@ -197,8 +198,10 @@ def test_label_height_grows_to_fit_wrapped_text(qapp) -> None:
     an explicit 10pt font here so the wrap maths match the pinned metrics.
     """
     name = "Базовые и актуализированные планы проектов"
-    stored_w, stored_h = 235.0, 18.0
-    fm = QFontMetrics(QFont(BOX_FONT_FAMILY, FRAME_FONT_SIZE))
+    # A narrow stored width forces the label to wrap to 3 lines (27px),
+    # which is taller than the 25px stored height.
+    stored_w, stored_h = 100.0, 25.0
+    fm = QFontMetrics(qfont(BOX_FONT_FAMILY, FRAME_FONT_SIZE))
     needed = _wrapped_text_height(fm, name, stored_w, LABEL_FLAGS)
     assert needed > stored_h, "premise: the stored bounds are too short"
 
@@ -231,8 +234,13 @@ def test_label_height_grows_to_fit_wrapped_text(qapp) -> None:
     # rect grew - and must stop before the grown bottom.
     ink_rows = [y for y in range(35, 40 + int(needed) + 10) if any(dark(x, y) for x in range(20, 260))]
     assert ink_rows, "no label text was painted"
-    assert max(ink_rows) > 40 + stored_h - 1, "label was clipped to stored bounds"
-    assert max(ink_rows) < 40 + needed, "label ink exceeds the fitted height"
+    # The ink must reach down to the GROWN height (not stop at the stored
+    # bottom), proving the rect was not clipped to the stored bounds.
+    assert max(ink_rows) >= 40 + needed - 4, (
+        f"label was clipped to stored bounds (ink ends at {max(ink_rows)}, "
+        f"grown bottom is {40 + needed})"
+    )
+    assert max(ink_rows) < 40 + needed + 2, "label ink exceeds the fitted height"
 
 
 def test_arrow_stroke_is_uniform_at_fractional_zoom(qapp) -> None:
@@ -376,9 +384,10 @@ def test_arrow_label_default_font_is_8pt(qapp) -> None:
 def test_short_box_uses_full_interior(qapp) -> None:
     """A box too short for the node-code strip gives the name the full
     interior instead of a sliver of it."""
-    reserved, full = _box_rects(REAL_BOX_W, REAL_BOX_H)
+    # 100x45: the reserved rect forces 8px while the full interior allows 9px.
+    reserved, full = _box_rects(100.0, 45.0)
     assert reserved.height() < full.height()
-    base = QFont(BOX_FONT_FAMILY, BOX_FONT_SIZE)
+    base = qfont(BOX_FONT_FAMILY, BOX_FONT_SIZE)
     name = "Принимать результаты и закрывать проект"
     font, rect, fits = fit_font_to_rects(
         base, name, [reserved, full], WRAP_FLAGS, BOX_FONT_SIZE
@@ -390,7 +399,7 @@ def test_short_box_uses_full_interior(qapp) -> None:
         base, name, [reserved], WRAP_FLAGS, BOX_FONT_SIZE
     )
     assert reserved_only_fits
-    assert font.pointSize() > reserved_only_font.pointSize()
+    assert font.pixelSize() > reserved_only_font.pixelSize()
     assert rect.height() == pytest.approx(full.height())
 
 

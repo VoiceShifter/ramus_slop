@@ -18,7 +18,7 @@ from __future__ import annotations
 from typing import Any
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics
+from PySide6.QtGui import QColor, QFontDatabase, QFontMetrics
 from PySide6.QtWidgets import (
     QCheckBox,
     QColorDialog,
@@ -264,9 +264,14 @@ class ArrowPropertiesDialog(QDialog):
             tw, th = 0.0, DEFAULT_LABEL_H
         else:
             tx, ty, tw, th = 4.0, -16.0, 0.0, DEFAULT_LABEL_H
-        seg_font = QFont(segment.font_name, int(segment.font_size))
-        seg_font.setBold("bold" in seg_style_str)
-        seg_font.setItalic("italic" in seg_style_str)
+        from slop_ramus.render import qfont
+
+        seg_font = qfont(
+            segment.font_name,
+            int(segment.font_size),
+            bold="bold" in seg_style_str,
+            italic="italic" in seg_style_str,
+        )
         fm = QFontMetrics(seg_font)
         flags = int(
             Qt.AlignmentFlag.AlignLeft

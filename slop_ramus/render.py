@@ -178,6 +178,25 @@ def effective_label_bounds(
     return (tx, ty + 10.0 - ascent, advance, ascent + descent)
 
 
+def qfont(family: str, size_units: int, bold: bool = False, italic: bool = False) -> Any:
+    """QFont with the size in LOGICAL UNITS, matching Java's Font(name, style, size).
+
+    Java's Font size is in the coordinate system's units. Qt's QFont point
+    size is converted to pixels via screen DPI (96/72 = 1.33x), making text
+    33% larger than the original. setPixelSize matches Java's interpretation:
+    the number IS the size in the 800x555 logical coordinate system.
+    """
+    from PySide6.QtGui import QFont
+
+    f = QFont(family)
+    f.setPixelSize(int(size_units))
+    if bold:
+        f.setBold(True)
+    if italic:
+        f.setItalic(True)
+    return f
+
+
 def fit_font_to_rects(
     base_font: Any,
     text: str,
@@ -201,12 +220,12 @@ def fit_font_to_rects(
     from PySide6.QtGui import QFont, QFontMetrics
 
     last_font = QFont(base_font)
-    last_font.setPointSize(int(min_size))
+    last_font.setPixelSize(int(min_size))
     last_rect = rects[-1]
     size = max(int(start_size), int(min_size))
     while size >= min_size:
         font = QFont(base_font)
-        font.setPointSize(size)
+        font.setPixelSize(size)
         fm = QFontMetrics(font)
         for rect in rects:
             # Measure against a very TALL rect at the rect's width:
@@ -244,11 +263,11 @@ def _paint_header(
 ) -> None:
     """Draw the IDEF0 title-block header (ArrowPainter.paintTop)."""
     from PySide6.QtCore import QPointF, QRectF, Qt
-    from PySide6.QtGui import QColor, QFont, QPen
+    from PySide6.QtGui import QColor, QPen
 
     w = m.width
     h = m.header_h
-    font = QFont(BOX_FONT_FAMILY, FRAME_FONT_SIZE)
+    font = qfont(BOX_FONT_FAMILY, FRAME_FONT_SIZE)
     painter.setFont(font)
     fm = painter.fontMetrics()
 
@@ -438,12 +457,12 @@ def _paint_footer(
 ) -> None:
     """Draw the IDEF0 footer (ArrowPainter.paintBottom)."""
     from PySide6.QtCore import QPointF, QRectF, Qt
-    from PySide6.QtGui import QColor, QFont, QPen
+    from PySide6.QtGui import QColor, QPen
 
     w = m.width
     h = m.footer_h
     y0 = m.height - h
-    font = QFont(BOX_FONT_FAMILY, FRAME_FONT_SIZE)
+    font = qfont(BOX_FONT_FAMILY, FRAME_FONT_SIZE)
     painter.setFont(font)
     fm = painter.fontMetrics()
 
@@ -504,16 +523,18 @@ def _paint_activity(
     painter.setPen(border_pen)
     painter.drawRect(rect)
 
-    font = QFont(str(act.get("font_name", BOX_FONT_FAMILY)), BOX_FONT_SIZE)
-    style = str(act.get("font_style", "plain")).lower()
-    font.setBold("bold" in style)
-    font.setItalic("italic" in style)
+    font = qfont(
+        str(act.get("font_name", BOX_FONT_FAMILY)),
+        BOX_FONT_SIZE,
+        bold="bold" in str(act.get("font_style", "plain")).lower(),
+        italic="italic" in str(act.get("font_style", "plain")).lower(),
+    )
 
     # Reserve the bottom-right strip for the node code (IDEF0Object.paint
     # draws the code there; the name must not collide with it).
     node = str(act.get("node_number", "") or "")
     probe = QFont(font)
-    probe.setPointSize(BOX_FONT_SIZE)
+    probe.setPixelSize(BOX_FONT_SIZE)
     from PySide6.QtGui import QFontMetrics
 
     code_h = QFontMetrics(probe).height() * 0.7 if node else 0.0
@@ -555,7 +576,7 @@ def _paint_activity(
     # Node code, right-aligned in the bottom-right corner,
     # smaller than the title (like the original)
     if node:
-        painter.setFont(QFont(str(act.get("font_name", BOX_FONT_FAMILY)), NODE_FONT_SIZE))
+        painter.setFont(qfont(str(act.get("font_name", BOX_FONT_FAMILY)), NODE_FONT_SIZE))
         fm = painter.fontMetrics()
         code_h = fm.height() * 0.7
         painter.drawText(
@@ -576,7 +597,7 @@ def _paint_activity(
 def _paint_arrow(painter: Any, arr: dict[str, Any], dy: float) -> None:
     """Draw one arrow: black Manhattan polyline + filled arrowhead."""
     from PySide6.QtCore import QPointF, Qt
-    from PySide6.QtGui import QColor, QFont, QPen, QPolygonF
+    from PySide6.QtGui import QColor, QPen, QPolygonF
 
     raw = arr.get("points") or []
     pts: list[Point] = []
@@ -628,13 +649,12 @@ def _paint_arrow(painter: Any, arr: dict[str, Any], dy: float) -> None:
         from PySide6.QtCore import QRectF
 
         painter.setPen(QPen(color))
-        font = QFont(
+        font = qfont(
             str(arr.get("font_name", BOX_FONT_FAMILY)),
             int(_num(arr.get("font_size"), ARROW_FONT_SIZE)),
+            bold="bold" in str(arr.get("font_style", "plain")).lower(),
+            italic="italic" in str(arr.get("font_style", "plain")).lower(),
         )
-        font_style = str(arr.get("font_style", "plain")).lower()
-        font.setBold("bold" in font_style)
-        font.setItalic("italic" in font_style)
         painter.setFont(font)
         # The label lives inside its text bounds rect (clipped), exactly
         # like the original's paintText - free-floating labels would overlap

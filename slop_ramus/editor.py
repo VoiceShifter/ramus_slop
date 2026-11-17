@@ -107,6 +107,7 @@ from slop_ramus.render import (
     SHEET_BG,
     client_offset,
     effective_label_bounds,
+    qfont,
     sheet_metrics,
 )
 from slop_ramus.viewer import _default_view, _dist_to_segment
@@ -343,12 +344,13 @@ def snap_to_grid(value: float, grid: float = GRID) -> float:
 
 
 def _box_text_font(box: ActivityBox) -> QFont:
-    """The font the box's name is set in."""
-    font = QFont(str(box.font_name), int(box.font_size))
-    style = str(box.font_style).lower()
-    font.setBold("bold" in style)
-    font.setItalic("italic" in style)
-    return font
+    """The font the box's name is set in (pixel size = logical units)."""
+    return qfont(
+        str(box.font_name),
+        int(box.font_size),
+        bold="bold" in str(box.font_style).lower(),
+        italic="italic" in str(box.font_style).lower(),
+    )
 
 
 def text_min_width(box: ActivityBox) -> float:
@@ -1219,10 +1221,12 @@ class EditorCanvas(QWidget):
             th = seg.text_bounds.height
         else:
             tx, ty, tw, th = first.x + 4.0, first.y - 16.0, 0.0, 16.0
-        seg_font = QFont(seg.font_name, int(seg.font_size))
-        seg_style = str(seg.font_style).lower()
-        seg_font.setBold("bold" in seg_style)
-        seg_font.setItalic("italic" in seg_style)
+        seg_font = qfont(
+            seg.font_name,
+            int(seg.font_size),
+            bold="bold" in str(seg.font_style).lower(),
+            italic="italic" in str(seg.font_style).lower(),
+        )
         fm = QFontMetrics(seg_font)
         flags = int(
             Qt.AlignmentFlag.AlignLeft
@@ -2440,10 +2444,11 @@ class EditorCanvas(QWidget):
         # Size the label bounds to its text so the label is not clipped,
         # and place them where they do not overlap any box; the user can
         # move/resize them afterwards via the label handles.
-        from PySide6.QtGui import QFont, QFontMetrics
+        from PySide6.QtGui import QFontMetrics
+
         from slop_ramus.render import default_label_rect
 
-        fm = QFontMetrics(QFont(BOX_FONT_FAMILY, ARROW_FONT_SIZE))
+        fm = QFontMetrics(qfont(BOX_FONT_FAMILY, ARROW_FONT_SIZE))
         label_w = float(fm.horizontalAdvance(name)) + 8.0
         label_h = float(fm.height()) + 4.0
         lb = default_label_rect(
