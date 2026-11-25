@@ -217,9 +217,8 @@ class LiveMcpServer(QObject):
             raise ValueError("Port must be an integer 0..65535.")
         import uvicorn
 
-        from slop_ramus.mcp.transport import build_app
-
         from slop_ramus.mcp import settings as mcp_settings
+        from slop_ramus.mcp.transport import build_app
 
         try:
             sock = socket.create_server(("127.0.0.1", port), backlog=16)

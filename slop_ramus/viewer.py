@@ -14,6 +14,7 @@ Click an activity box or arrow to inspect its properties in the side panel.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import sys
 from collections.abc import Callable
@@ -44,6 +45,8 @@ from slop_ramus.mcp.server import (
 )
 from slop_ramus.persistence import load_json, load_rsf
 from slop_ramus.render import SHEET_BG, client_offset
+
+log = logging.getLogger(__name__)
 
 HIGHLIGHT_COLOR = "#0066CC"
 HIT_TOLERANCE = 6.0  # logical units for arrow shaft hit-testing
@@ -365,6 +368,7 @@ class ViewerWindow(QMainWindow):
         try:
             doc = load_document(path)
         except Exception as e:
+            log.exception("failed to open %s", path)
             QMessageBox.critical(self, "Open error", f"Failed to open {path}:\n{e}")
             return False
         self._doc = doc
@@ -441,6 +445,9 @@ class ViewerWindow(QMainWindow):
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point for ``python -m slop_ramus.viewer [model_path]``."""
+    from slop_ramus.logs import configure as configure_logging
+
+    configure_logging()
     argv = sys.argv[1:] if argv is None else argv
     app = QApplication.instance()
     if app is None:

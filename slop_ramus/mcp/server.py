@@ -533,32 +533,6 @@ def _fallback_route(p1: Point, p2: Point) -> list[list[float]]:
     return [[p1.x, p1.y], [p2.x, p1.y], [p2.x, p2.y]]
 
 
-def _point_along(points: list[list[float]], t: float) -> Point:
-    """Point at parametric position t (0..1) along a polyline."""
-    if not points:
-        return Point(0.0, 0.0)
-    if len(points) == 1:
-        return Point(points[0][0], points[0][1])
-    total = 0.0
-    segs: list[tuple[float, int]] = []
-    for i in range(len(points) - 1):
-        x1, y1 = points[i][0], points[i][1]
-        x2, y2 = points[i + 1][0], points[i + 1][1]
-        seg_len = math.hypot(x2 - x1, y2 - y1)
-        segs.append((seg_len, i))
-        total += seg_len
-    if total <= 1e-9:
-        return Point(points[0][0], points[0][1])
-    target = min(max(t, 0.0), 1.0) * total
-    accum = 0.0
-    for seg_len, i in segs:
-        if accum + seg_len >= target:
-            frac = (target - accum) / seg_len if seg_len > 0 else 0.0
-            x1, y1 = points[i][0], points[i][1]
-            x2, y2 = points[i + 1][0], points[i + 1][1]
-            return Point(x1 + frac * (x2 - x1), y1 + frac * (y2 - y1))
-        accum += seg_len
-    return Point(points[-1][0], points[-1][1])
 
 
 def _parse_points(raw: Any) -> list[list[float]]:
@@ -1037,6 +1011,9 @@ def _handle_request(req: dict[str, Any]) -> dict[str, Any] | None:
 
 def main() -> None:
     """Entry point: read JSON-RPC lines from stdin, write responses to stdout."""
+    from slop_ramus.logs import configure as configure_logging
+
+    configure_logging()
     for line in sys.stdin:
         stripped = line.strip()
         if not stripped:

@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import math
 import re
 import sys
@@ -46,8 +47,8 @@ from PySide6.QtCore import (
     QPropertyAnimation,
     QRectF,
     QSize,
-    QTimer,
     Qt,
+    QTimer,
     Signal,
 )
 from PySide6.QtGui import (
@@ -107,6 +108,7 @@ from slop_ramus.dialogs import (
     ActivityPropertiesDialog,
     ArrowPropertiesDialog,
 )
+from slop_ramus.logs import configure as configure_logging
 from slop_ramus.mcp.server import _paint_scene
 from slop_ramus.persistence import (
     load_json,
@@ -125,6 +127,8 @@ from slop_ramus.render import (
     sheet_metrics,
 )
 from slop_ramus.viewer import _default_view, _dist_to_segment
+
+log = logging.getLogger(__name__)
 
 
 def _sf(val: Any, default: float = 0.0) -> float:
@@ -3339,6 +3343,7 @@ class EditorWindow(QMainWindow):
                 else:
                     raise ValueError("unrecognized model format")
         except Exception as e:
+            log.exception("failed to open %s", path)
             QMessageBox.critical(self, "Open error", f"Failed to open {path}:\n{e}")
             return False
 
@@ -3413,9 +3418,11 @@ class EditorWindow(QMainWindow):
                         ensure_ascii=False,
                     )
         except OSError as e:
+            log.exception("failed to save %s", path)
             QMessageBox.critical(self, "Save error", f"Failed to save {path}:\n{e}")
             return False
         except Exception as e:
+            log.exception("failed to save %s", path)
             QMessageBox.critical(self, "Save error", f"Failed to save {path}:\n{e}")
             return False
         self._path = path
@@ -4129,14 +4136,15 @@ class EditorWindow(QMainWindow):
         """Track the space key globally for pan-with-space."""
         from PySide6.QtCore import QEvent
 
-        if event.type() == QEvent.Type.KeyPress:
-            if event.key() == Qt.Key.Key_Space:
-                self.canvas._space_held = True
-                return True
-        elif event.type() == QEvent.Type.KeyRelease:
-            if event.key() == Qt.Key.Key_Space:
-                self.canvas._space_held = False
-                return True
+        if event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Space:
+            self.canvas._space_held = True
+            return True
+        if (
+            event.type() == QEvent.Type.KeyRelease
+            and event.key() == Qt.Key.Key_Space
+        ):
+            self.canvas._space_held = False
+            return True
         return super().eventFilter(obj, event)
 
     def _build_menus(self) -> None:
@@ -4301,6 +4309,7 @@ class EditorWindow(QMainWindow):
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point for ``python -m slop_ramus.editor [model_path]``."""
+    configure_logging()
     argv = sys.argv[1:] if argv is None else argv
     app = QApplication.instance()
     if app is None:

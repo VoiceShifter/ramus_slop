@@ -229,7 +229,7 @@ button or *File → MCP Server…*); each enable mints a fresh bearer token.
 
 ## 3. Test coverage
 
-### Test inventory (858 test functions; 422 unit + 99 GUI/render verified passing)
+### Test inventory (1445 test functions; 482 unit + 117 GUI/render collected)
 
 | File | Tests | What it covers |
 |------|-------|----------------|
@@ -237,19 +237,21 @@ button or *File → MCP Server…*); each enable mints a fresh bearer token.
 | `tests/e2e/test_tier2_boundaries.py` | 224 | Empty inputs, malformed XML, truncated data, boundary values, error recovery |
 | `tests/e2e/test_tier3_combinations.py` | 60 | Cross-feature combinations (load+edit+save, multi-level hierarchy, stream+sector+border) |
 | `tests/e2e/test_tier4_applications.py` | 25 | Real-world scenarios (full model round-trips, complex hierarchies) |
-| `tests/e2e/test_editor_gui.py` | 81 | Box add/move/resize/delete/rename, arrow draw/reattach/shaft-move/break, undo/redo, dialogs, settings drawer, auto-fit, save formats, label marks, font round-trips, canvas panning, toolbar icon visibility in light+dark themes, shaft-grab-over-label priority, perpendicular slide keeping the port anchor, pin fractions preserved across move/resize |
-| `tests/e2e/test_adversarial_m0_challenger1.py` | 25 | Malformed RSF: bad ZIP, bad XML, missing tables, wrong types |
-| `tests/e2e/test_adversarial_m0_challenger2.py` | 28 | Edge cases: zero-size, negative coords, huge values, unicode |
-| `tests/e2e/test_adversarial_m1_challenger1.py` | 59 | Persistence attacks: corrupt blobs, circular refs, id collisions |
+| `tests/e2e/test_editor_gui.py` | 92 | Box add/move/resize/delete/rename, arrow draw/reattach/shaft-move/break, undo/redo, dialogs, settings drawer, auto-fit, save formats, label marks, font round-trips, canvas panning, toolbar icon visibility in light+dark themes, shaft-grab-over-label priority, perpendicular slide keeping the port anchor, pin fractions preserved across move/resize |
+| `tests/e2e/test_adversarial_m0_challenger1.py` | 110 | Malformed RSF: bad ZIP, bad XML, missing tables, wrong types |
+| `tests/e2e/test_adversarial_m0_challenger2.py` | 37 | Edge cases: zero-size, negative coords, huge values, unicode |
+| `tests/e2e/test_adversarial_m1_challenger1.py` | 96 | Persistence attacks: corrupt blobs, circular refs, id collisions |
 | `tests/e2e/test_adversarial_m1_challenger2.py` | 32 | More persistence edge cases |
 | `tests/e2e/test_render_text_fit.py` | 16 | Box text fitting (minimum size, tight fit, no slicing), arrow label growth, uniform strokes at all zooms, project name fits cell, tilda squiggle drawn on toggle |
 | `tests/e2e/test_viewer_gui.py` | 9 | Viewer opens all 3 formats, click-to-inspect, export |
 | `tests/e2e/test_smoke_infra.py` | 16 | Infrastructure sanity (imports, offscreen Qt, xvfb tooling) |
-| `tests/test_font_parity.py` | 12 | Per-activity font round-trips (metamodel, JSON, RSF, doc format, real file), per-arrow font (dict, JSON, RSF, blob codec) |
+| `tests/unit/test_persistence_hardening.py` | 15 | Audit hardening: RSF decompression-bomb guard, defusedxml parser, mapper `save_diagram`/`load_diagram` called directly, `port_from_json` equivalence |
+| `tests/unit/test_mcp_dialog.py` | 5 | MCP control dialog: starts disabled, enable/stop wiring, token rotation confirmation |
+| `tests/test_font_parity.py` | 14 | Per-activity font round-trips (metamodel, JSON, RSF, doc format, real file), per-arrow font (dict, JSON, RSF, blob codec) |
 | `tests/test_rsf_compat.py` | 5 | Original-Ramus compatibility: structure preservation, byte-identical round-trip, unmodelled elements survive, blank archive infrastructure, editor passes loaded archive |
-| `tests/test_adversarial_json_persistence.py` | 16 | JSON schema validation, malformed JSON, missing fields |
-| `tests/test_adversarial_persistence_m3_1.py` | 10 | RSF V1 fallback, attribute ID shifts, multi-diagram save |
-| `tests/test_adversarial_visual_geometry_m2_2.py` | 27 | 21 line styles, tilda geometry, tunnel brackets, arrowheads, corner arcs |
+| `tests/test_adversarial_json_persistence.py` | 93 | JSON schema validation, malformed JSON, missing fields |
+| `tests/test_adversarial_persistence_m3_1.py` | 19 | RSF V1 fallback, attribute ID shifts, multi-diagram save |
+| `tests/test_adversarial_visual_geometry_m2_2.py` | 125 | 21 line styles, tilda geometry, tunnel brackets, arrowheads, corner arcs |
 | `tests/test_adversarial_challenger_m1_4.py` | 7 | Router edge cases |
 | `tests/test_adversarial_challenger_m2_1.py` | 7 | ICOM balance edge cases |
 | `tests/test_adversarial_challenger_m2_2.py` | 5 | Visual geometry edge cases |
@@ -271,7 +273,7 @@ button or *File → MCP Server…*); each enable mints a fresh bearer token.
 ### What is NOT tested (known gaps)
 
 | Gap | Risk | Notes |
-|-----|------|-------|
+| --- | --- | --- |
 | Visual comparison with original GUI | Medium | No side-by-side screenshot diff against the running original app. Pixel-level differences may exist in header layout, box proportions, label positions. |
 | Tunnel arrow data round-trip | Medium | TunnelType is in the metamodel and persisted, but no test creates/loads a tunneled arrow end-to-end. |
 | ~~Crosspoint creation via GUI~~ | ✅ | Now covered by 4 tests: `split_polyline_at`, `CreateJunctionCommand` (join + undo), fork case, and the interactive drag-onto-shaft path. |
@@ -290,7 +292,7 @@ button or *File → MCP Server…*); each enable mints a fresh bearer token.
 
 ## 4. Architecture summary
 
-```
+```text
 slop_ramus/
 ├── __init__.py              # version
 ├── core/                    # pure-Python domain model (no GUI deps)
@@ -316,8 +318,8 @@ slop_ramus/
     └── server.py            # MCP stdio server (8 tools)
 ```
 
-**12,736 lines of Python** (excluding tests).
-**858 test functions** across 22 test files (422 unit + 436 e2e).
+**16,396 lines of Python** (excluding tests).
+**1445 test functions** across 35 test files (482 unit + 963 e2e).
 
 ### Verification commands
 
@@ -334,3 +336,27 @@ QT_QPA_PLATFORM=offscreen python3 -m pytest \
 java -cp /home/username/Projects/ramus/local-client/build/libs/ramus.jar \
   /tmp/ramus_open_test/OpenTest.java <file.rsf>
 ```
+
+## 5. Audit hardening
+
+Changes from a full-code audit, in the order they were addressed.
+
+| Area | What changed |
+| --- | --- |
+| Packaging | `pyproject.toml` with `requires-python = ">=3.12"`, declared deps (`PySide6`, `jsonschema`, `defusedxml`), an `mcp` extra for `mcp`/`pydantic`/`starlette` (only `slop_ramus.mcp.*` needs them), package data for the bundled SVG icons, and console scripts `slop-ramus`, `slop-ramus-viewer`, `slop-ramus-mcp` |
+| Logging | `slop_ramus/logs.py` + per-module `logging.getLogger(__name__)`; the three previously silent `except Exception: pass` blocks in `rsf_archive` now log; open/save failures in the editor and viewer log with a traceback before the dialog. `SLOP_RAMUS_LOG=DEBUG` raises verbosity; unset means `WARNING` (quiet GUI, nothing lost) |
+| Archive safety | `RSFArchive.from_bytes` caps declared uncompressed size (256 MiB) and each entry's read (64 MiB), so a crafted `.rsf` cannot exhaust memory. The header can understate `file_size`, so the per-entry read is bounded too |
+| XML safety | `.rsf` XML is parsed with `defusedxml.ElementTree` (blocks entity-expansion attacks), in both `rsf_xml` and `rsf_archive` |
+| Dead code | Removed `_point_along`, `health_response`, `RSFTable.get_column`, `RSFTable.parse_from_file`, `Diagram.to_json`, `Diagram.from_json` (all verified unreferenced) |
+| Duplication | `port_from_json` delegated to `Port.from_dict` (was a byte-identical 46-line copy); `_point_along` was a second implementation of `point_at_fraction` |
+| Lint | `ruff` clean for `I`, `F`, `UP` across `slop_ramus/`; unused imports removed |
+| Docs | Test counts in section 3 regenerated from `--collect-only` instead of hand-maintained |
+
+New tests: `tests/unit/test_persistence_hardening.py` (15) and
+`tests/unit/test_mcp_dialog.py` (5).
+
+Known remaining items, deliberately left: the 18 pre-existing `BLE001`
+blind-except sites are the deliberate graceful-degradation paths; and
+`rsf_archive.load_diagram` (cc 136) is still the single most complex
+function — it is covered end-to-end by the real-file round-trip tests, but
+splitting it safely would need more fixtures than exist today.

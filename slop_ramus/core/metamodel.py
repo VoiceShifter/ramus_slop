@@ -5,9 +5,9 @@ Zero GUI dependencies. Pure Python 3.12+ standard library.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import math
-from typing import Any, Optional
+from dataclasses import dataclass, field
+from typing import Any
 
 from slop_ramus.core.enums import (
     ConnectionType,
@@ -27,8 +27,8 @@ class Port:
 
     side: PortSide
     connection_type: ConnectionType
-    activity_id: Optional[str] = None
-    crosspoint_id: Optional[str] = None
+    activity_id: str | None = None
+    crosspoint_id: str | None = None
     tunnel_type: TunnelType = TunnelType.NONE
 
     def __post_init__(self) -> None:
@@ -126,7 +126,7 @@ class Stream:
     id: str
     name: str
     description: str = ""
-    legacy_id: Optional[int] = None
+    legacy_id: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -160,7 +160,7 @@ class ArrowSegment:
     points: list[Point] = field(default_factory=list)
     show_text: bool = True
     text: str = ""
-    text_bounds: Optional[FRectangle] = None
+    text_bounds: FRectangle | None = None
     show_tilda: bool = False
     tilda_pos: float = 0.5
     stroke_style: int = 0
@@ -170,11 +170,11 @@ class ArrowSegment:
     font_style: str = "plain"  # plain | bold | italic | bold_italic
 
     @property
-    def start_point(self) -> Optional[Point]:
+    def start_point(self) -> Point | None:
         return self.points[0] if self.points else None
 
     @property
-    def end_point(self) -> Optional[Point]:
+    def end_point(self) -> Point | None:
         return self.points[-1] if self.points else None
 
     def is_manhattan(self, tol: float = 1e-5) -> bool:
@@ -197,7 +197,7 @@ class ArrowSegment:
             total += self.points[i].distance_to(self.points[i + 1])
         return total
 
-    def tilda_point(self) -> Optional[Point]:
+    def tilda_point(self) -> Point | None:
         """Calculate the anchor point on the arrow shaft at parametric position tilda_pos (0.0..1.0)."""
         if len(self.points) < 2:
             return self.points[0] if self.points else None
@@ -324,7 +324,7 @@ class ActivityBox:
     node_number: str
     name: str
     bounds: FRectangle
-    decomposition_id: Optional[str] = None
+    decomposition_id: str | None = None
     status: str = "WORK"
     background_color: str = "#FFFFFF"
     foreground_color: str = "#000000"
@@ -375,7 +375,7 @@ class Diagram:
     id: str
     title: str = ""
     node_index: str = ""
-    parent_activity_id: Optional[str] = None
+    parent_activity_id: str | None = None
     width: float = 800.0
     height: float = 555.0
     activities: list[ActivityBox] = field(default_factory=list)
@@ -385,7 +385,7 @@ class Diagram:
     child_diagrams: list[Diagram] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
 
-    def find_diagram(self, diagram_id: str) -> Optional[Diagram]:
+    def find_diagram(self, diagram_id: str) -> Diagram | None:
         """Recursively search for a diagram by ID across this diagram and its decompositions."""
         if self.id == diagram_id:
             return self
@@ -395,7 +395,7 @@ class Diagram:
                 return found
         return None
 
-    def find_diagram_by_node(self, node_index: str) -> Optional[Diagram]:
+    def find_diagram_by_node(self, node_index: str) -> Diagram | None:
         """Recursively search for a diagram by node index (e.g. 'A0', 'A1')."""
         if self.node_index.strip().upper() == node_index.strip().upper():
             return self
@@ -418,36 +418,27 @@ class Diagram:
             raise ValueError(f"Diagram with id {child.id!r} already exists in hierarchy")
         self.child_diagrams.append(child)
 
-    def to_json(self) -> dict[str, Any]:
-        """Export diagram to .idef0.json dictionary format."""
-        from slop_ramus.persistence.json_persistence import diagram_to_json
-        return diagram_to_json(self)
 
-    @classmethod
-    def from_json(cls, data: dict[str, Any]) -> Diagram:
-        """Construct Diagram hierarchy from .idef0.json dictionary format."""
-        from slop_ramus.persistence.json_persistence import diagram_from_json
-        return diagram_from_json(data)
 
-    def find_activity(self, activity_id: str) -> Optional[ActivityBox]:
+    def find_activity(self, activity_id: str) -> ActivityBox | None:
         for act in self.activities:
             if act.id == activity_id:
                 return act
         return None
 
-    def find_segment(self, segment_id: str) -> Optional[ArrowSegment]:
+    def find_segment(self, segment_id: str) -> ArrowSegment | None:
         for seg in self.segments:
             if seg.id == segment_id:
                 return seg
         return None
 
-    def find_crosspoint(self, crosspoint_id: str) -> Optional[Crosspoint]:
+    def find_crosspoint(self, crosspoint_id: str) -> Crosspoint | None:
         for cp in self.crosspoints:
             if cp.id == crosspoint_id:
                 return cp
         return None
 
-    def find_stream(self, stream_id: str) -> Optional[Stream]:
+    def find_stream(self, stream_id: str) -> Stream | None:
         for st in self.streams:
             if st.id == stream_id:
                 return st
@@ -495,7 +486,7 @@ class Diagram:
             raise ValueError(f"Stream with id {stream.id!r} already exists in diagram")
         self.streams.append(stream)
 
-    def boundary_segments(self, side: Optional[PortSide] = None) -> list[ArrowSegment]:
+    def boundary_segments(self, side: PortSide | None = None) -> list[ArrowSegment]:
         """Return segments connected to the diagram boundary."""
         res: list[ArrowSegment] = []
         for seg in self.segments:
@@ -511,7 +502,7 @@ class Diagram:
         return res
 
     def activity_segments(
-        self, activity_id: str, side: Optional[PortSide] = None
+        self, activity_id: str, side: PortSide | None = None
     ) -> list[ArrowSegment]:
         """Return all segments connected to an activity box."""
         res: list[ArrowSegment] = []

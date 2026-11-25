@@ -9,13 +9,13 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Any, Optional, Union
+from typing import Any
 
-from slop_ramus.core.enums import ConnectionType, CrosspointType, PortSide, TunnelType
+from slop_ramus.core.enums import ConnectionType, PortSide, TunnelType
 from slop_ramus.core.metamodel import ActivityBox, Crosspoint, Diagram
 
 
-def port_side_to_str(side: Union[PortSide, int, str]) -> str:
+def port_side_to_str(side: PortSide | int | str) -> str:
     """Converts a PortSide or integer/string to a canonical lowercase string.
 
     0 -> 'right'  (Output)
@@ -84,7 +84,7 @@ class ICOMBalanceReport:
         }
 
 
-def count_dangling_sectors(diagram: Optional[Diagram]) -> int:
+def count_dangling_sectors(diagram: Diagram | None) -> int:
     """Counts orphaned or incomplete arrow sectors on a diagram.
 
     A sector is dangling if:
@@ -136,9 +136,7 @@ def count_dangling_sectors(diagram: Optional[Diagram]) -> int:
                     if total_conns < 1:
                         is_dangling = True
                 else:
-                    if total_conns < 2:
-                        is_dangling = True
-                    elif len(cp.in_segment_ids) == 0:
+                    if total_conns < 2 or len(cp.in_segment_ids) == 0:
                         is_dangling = True
 
         # Validate end port
@@ -161,9 +159,7 @@ def count_dangling_sectors(diagram: Optional[Diagram]) -> int:
                         if total_conns < 1:
                             is_dangling = True
                     else:
-                        if total_conns < 2:
-                            is_dangling = True
-                        elif len(cp.out_segment_ids) == 0:
+                        if total_conns < 2 or len(cp.out_segment_ids) == 0:
                             is_dangling = True
 
         if is_dangling:
@@ -173,9 +169,9 @@ def count_dangling_sectors(diagram: Optional[Diagram]) -> int:
 
 
 def validate_icom_balance(
-    parent_diagram: Optional[Diagram],
-    child_diagram: Optional[Diagram],
-    parent_activity_id: Optional[str] = None,
+    parent_diagram: Diagram | None,
+    child_diagram: Diagram | None,
+    parent_activity_id: str | None = None,
 ) -> ICOMBalanceReport:
     """Validates arrow conservation between a parent diagram activity and child decomposition.
 
@@ -190,7 +186,7 @@ def validate_icom_balance(
         return ICOMBalanceReport(is_balanced=False, details=details)
 
     # 1. Resolve parent activity box
-    target_box: Optional[ActivityBox] = None
+    target_box: ActivityBox | None = None
     if parent_activity_id:
         target_box = next(
             (b for b in parent_diagram.activities if b.id == parent_activity_id),

@@ -10,14 +10,20 @@ Implements the relational database XML format used inside Ramus .rsf archives:
 """
 from __future__ import annotations
 
+import io
+import re
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
-import io
 from pathlib import Path
-import re
-from typing import Any, Iterator, Mapping, Optional, Sequence
-import xml.etree.ElementTree as ET
+from typing import Any
 from xml.sax.saxutils import escape
+
+# An .rsf arrives from other people, so parse it with defusedxml: the stdlib
+# parser is open to entity-expansion ("billion laughs") attacks.
+import defusedxml.ElementTree as ET
+
+from slop_ramus.persistence.rsf_bytea import decode_bytea, encode_bytea
 
 # ---------------------------------------------------------------------------
 # XML Attribute Escaping
@@ -41,8 +47,6 @@ def escape_attr(val: Any) -> str:
     if val is None:
         return ""
     return escape(str(val), entities=_ATTR_ENTITIES)
-
-from slop_ramus.persistence.rsf_bytea import decode_bytea, encode_bytea
 
 # ---------------------------------------------------------------------------
 # Type Categories & Normalization
@@ -140,7 +144,7 @@ def parse_rsf_date(val: str | datetime) -> datetime:
     raise ValueError(f"Unable to parse date string: {val!r}")
 
 
-def parse_field_value(raw_text: Optional[str], type_name: str) -> Any:
+def parse_field_value(raw_text: str | None, type_name: str) -> Any:
     """Convert raw XML element string text to target Python type.
 
     Called only when an <f> element is physically present in the XML.
@@ -190,7 +194,7 @@ def parse_field_value(raw_text: Optional[str], type_name: str) -> Any:
     return raw_text
 
 
-def serialize_field_value(val: Any, type_name: str) -> Optional[str]:
+def serialize_field_value(val: Any, type_name: str) -> str | None:
     """Convert Python value to raw XML string. Returns None for omitted values."""
     if val is None:
         return None
@@ -233,10 +237,10 @@ class RSFTable:
     def __init__(
         self,
         name: str,
-        fields: Optional[Sequence[RSFField]] = None,
-        rows: Optional[Sequence[dict[str, Any] | Sequence[Any]]] = None,
+        fields: Sequence[RSFField] | None = None,
+        rows: Sequence[dict[str, Any] | Sequence[Any]] | None = None,
         prefix: str = "ramus_",
-        generate_time: Optional[str] = None,
+        generate_time: str | None = None,
     ) -> None:
         self.name = name
         self.prefix = prefix
@@ -250,7 +254,7 @@ class RSFTable:
             for r in rows:
                 self.add_row(r)
 
-    def add_field(self, name: str, type_: str, id_: Optional[int] = None) -> RSFField:
+    def add_field(self, name: str, type_: str, id_: int | None = None) -> RSFField:
         """Add column definition to table."""
         if id_ is None:
             id_ = len(self.fields)
@@ -276,13 +280,6 @@ class RSFTable:
             raise TypeError(f"Row data must be Mapping or Sequence, got {type(row_data).__name__}")
         self.rows.append(new_row)
 
-    def get_column(self, name: str) -> list[Any]:
-        """Return list of values for specified column name."""
-        key = name
-        f_def = self._fields_by_name.get(name.lower())
-        if f_def:
-            key = f_def.name
-        return [r.get(key) for r in self.rows]
 
     def __len__(self) -> int:
         return len(self.rows)
@@ -427,19 +424,18 @@ class XMLToTable:
                         f_def = RSFField(id=fid, name=fname, type=ftype)
                         fields.append(f_def)
                         fields_by_id[fid] = f_def
-                elif event == "end":
-                    if elem.tag == "row":
-                        row_data: dict[str, Any] = {f.name: None for f in fields}
-                        for f_elem in elem.findall("f"):
-                            fid_str = f_elem.attrib.get("id")
-                            if fid_str is not None:
-                                fid = int(fid_str)
-                                f_def = fields_by_id.get(fid)
-                                if f_def:
-                                    val = parse_field_value(f_elem.text, f_def.type)
-                                    row_data[f_def.name] = val
-                        rows.append(row_data)
-                        elem.clear()
+                elif event == "end" and elem.tag == "row":
+                    row_data: dict[str, Any] = {f.name: None for f in fields}
+                    for f_elem in elem.findall("f"):
+                        fid_str = f_elem.attrib.get("id")
+                        if fid_str is not None:
+                            fid = int(fid_str)
+                            f_def = fields_by_id.get(fid)
+                            if f_def:
+                                val = parse_field_value(f_elem.text, f_def.type)
+                                row_data[f_def.name] = val
+                    rows.append(row_data)
+                    elem.clear()
 
             return RSFTable(
                 name=table_name,
@@ -469,19 +465,18 @@ class XMLToTable:
                         f_def = RSFField(id=fid, name=fname, type=ftype)
                         fields.append(f_def)
                         fields_by_id[fid] = f_def
-                elif event == "end":
-                    if elem.tag == "row":
-                        row_data: dict[str, Any] = {f.name: None for f in fields}
-                        for f_elem in elem.findall("f"):
-                            fid_str = f_elem.attrib.get("id")
-                            if fid_str is not None:
-                                fid = int(fid_str)
-                                f_def = fields_by_id.get(fid)
-                                if f_def:
-                                    val = parse_field_value(f_elem.text, f_def.type)
-                                    row_data[f_def.name] = val
-                        yield row_data
-                        elem.clear()
+                elif event == "end" and elem.tag == "row":
+                    row_data: dict[str, Any] = {f.name: None for f in fields}
+                    for f_elem in elem.findall("f"):
+                        fid_str = f_elem.attrib.get("id")
+                        if fid_str is not None:
+                            fid = int(fid_str)
+                            f_def = fields_by_id.get(fid)
+                            if f_def:
+                                val = parse_field_value(f_elem.text, f_def.type)
+                                row_data[f_def.name] = val
+                    yield row_data
+                    elem.clear()
         finally:
             if needs_close:
                 stream.close()

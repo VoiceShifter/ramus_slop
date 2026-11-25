@@ -26,7 +26,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
-from starlette.responses import JSONResponse, PlainTextResponse
+from starlette.responses import PlainTextResponse
 
 from slop_ramus.mcp import guide
 
@@ -536,6 +536,3 @@ class LocalAccess:
         await self.app(scope, bounded_receive, send)
 
 
-def health_response() -> JSONResponse:
-    """Small unauthenticated endpoint used by the tests/UI to probe the port."""
-    return JSONResponse({"status": "ok"})

@@ -5,21 +5,17 @@ Zero GUI dependencies. Pure Python 3.12+ standard library + jsonschema validator
 """
 from __future__ import annotations
 
-from collections import OrderedDict
-from datetime import datetime, timezone
-import io
 import json
+from collections import OrderedDict
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Optional, TextIO, Union
+from typing import Any, TextIO
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
 from slop_ramus.core.enums import (
-    ConnectionType,
     CrosspointType,
-    PortSide,
-    TunnelType,
 )
 from slop_ramus.core.geometry import FRectangle, Point
 from slop_ramus.core.metamodel import (
@@ -477,8 +473,8 @@ def diagram_to_json_node(diag: Diagram) -> OrderedDict:
 
 def diagram_to_json(
     diagram: Diagram,
-    metadata: Optional[dict[str, Any]] = None,
-    decompositions: Optional[list[Diagram]] = None,
+    metadata: dict[str, Any] | None = None,
+    decompositions: list[Diagram] | None = None,
 ) -> OrderedDict:
     """Serializes a Diagram (and any child decompositions) into a complete .idef0.json dict."""
     if decompositions is not None:
@@ -489,7 +485,7 @@ def diagram_to_json(
         child_diags = getattr(diagram, "child_diagrams", [])
 
     meta = dict(metadata or getattr(diagram, "metadata", {}))
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_iso = datetime.now(UTC).isoformat()
     if hasattr(diagram, "metadata") and isinstance(diagram.metadata, dict):
         if "created_date" not in diagram.metadata:
             diagram.metadata["created_date"] = now_iso
@@ -555,51 +551,12 @@ def rect_from_json(data: dict[str, Any]) -> FRectangle:
 
 
 def port_from_json(data: dict[str, Any]) -> Port:
-    side_raw = data.get("side", PortSide.LEFT)
-    if isinstance(side_raw, str):
-        side = PortSide.from_str(side_raw)
-    elif isinstance(side_raw, (int, PortSide)):
-        side = PortSide(int(side_raw))
-    else:
-        side = PortSide.LEFT
+    """Build a Port from its JSON form (see :meth:`Port.from_dict`).
 
-    conn_raw = data.get("connection_type")
-    if conn_raw is None:
-        conn_raw = data.get("type")
-
-    if conn_raw is None:
-        if data.get("activity_id"):
-            conn = ConnectionType.FUNCTION
-        elif data.get("crosspoint_id"):
-            conn = ConnectionType.SPOT
-        else:
-            conn = ConnectionType.BORDER
-    elif isinstance(conn_raw, str):
-        conn = ConnectionType.from_str(conn_raw)
-    elif isinstance(conn_raw, (int, ConnectionType)):
-        conn = ConnectionType(int(conn_raw))
-    else:
-        conn = ConnectionType.BORDER
-
-    tunnel_raw = data.get("tunnel_type")
-    if tunnel_raw is None:
-        tunnel_raw = data.get("tunnel")
-    if tunnel_raw is None:
-        tunnel = TunnelType.NONE
-    elif isinstance(tunnel_raw, str):
-        tunnel = TunnelType.from_str(tunnel_raw)
-    elif isinstance(tunnel_raw, (int, TunnelType)):
-        tunnel = TunnelType(int(tunnel_raw))
-    else:
-        tunnel = TunnelType.NONE
-
-    return Port(
-        side=side,
-        connection_type=conn,
-        activity_id=data.get("activity_id"),
-        crosspoint_id=data.get("crosspoint_id"),
-        tunnel_type=tunnel,
-    )
+    Kept as the persistence layer's entry point; the parsing rules live
+    on the model so there is only one implementation of them.
+    """
+    return Port.from_dict(data)
 
 
 def crosspoint_from_json(data: dict[str, Any]) -> Crosspoint:
@@ -727,7 +684,7 @@ def diagram_from_json(data: dict[str, Any]) -> Diagram:
 # Validation and File I/O
 # ---------------------------------------------------------------------------
 
-_VALIDATOR: Optional[Draft202012Validator] = None
+_VALIDATOR: Draft202012Validator | None = None
 
 
 def get_validator() -> Draft202012Validator:
@@ -752,7 +709,7 @@ validate_json = validate_idef0_json
 
 def save_json(
     diagram: Diagram,
-    path_or_fp: Union[str, Path, TextIO],
+    path_or_fp: str | Path | TextIO,
     indent: int = 2,
     validate: bool = True,
 ) -> None:
@@ -775,7 +732,7 @@ def save_json(
 
 
 def load_json(
-    path_or_fp: Union[str, Path, TextIO],
+    path_or_fp: str | Path | TextIO,
     validate: bool = True,
 ) -> Diagram:
     """Loads a Diagram hierarchy from disk or stream in .idef0.json format."""

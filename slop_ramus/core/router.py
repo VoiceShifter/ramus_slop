@@ -9,7 +9,6 @@ and automatic collinear redundant point pruning.
 from __future__ import annotations
 
 import math
-from typing import Optional
 
 from slop_ramus.core.enums import ConnectionType, PortSide
 from slop_ramus.core.geometry import FRectangle, Point
@@ -133,11 +132,11 @@ class ManhattanRouter:
         self,
         start_port: Port,
         end_port: Port,
-        start_box: Optional[ActivityBox] = None,
-        end_box: Optional[ActivityBox] = None,
-        obstacles: Optional[list[FRectangle]] = None,
-        start_point: Optional[Point] = None,
-        end_point: Optional[Point] = None,
+        start_box: ActivityBox | None = None,
+        end_box: ActivityBox | None = None,
+        obstacles: list[FRectangle] | None = None,
+        start_point: Point | None = None,
+        end_point: Point | None = None,
     ) -> list[Point]:
         """Calculates Manhattan orthogonal waypoints between start and end ports."""
         p1 = (
@@ -203,7 +202,7 @@ class ManhattanRouter:
         return prune_collinear_points(manhattan, tol=self.tol)
 
     def _derive_port_point(
-        self, port: Port, box: Optional[ActivityBox], is_start: bool
+        self, port: Port, box: ActivityBox | None, is_start: bool
     ) -> Point:
         """Derives default port coordinate from activity box or diagram boundary."""
         if box is not None:
@@ -231,7 +230,7 @@ class ManhattanRouter:
 
     def _route_collinear(
         self, p1: Point, p2: Point, start_side: PortSide, end_side: PortSide
-    ) -> Optional[list[Point]]:
+    ) -> list[Point] | None:
         """Checks if points can form a single straight 2-point orthogonal segment."""
         # 1. Coordinate alignment check
         is_y_aligned = math.isclose(p1.y, p2.y, abs_tol=self.tol)
@@ -314,7 +313,7 @@ class ManhattanRouter:
         end_side: PortSide,
         box_a: ActivityBox,
         box_b: ActivityBox,
-        obstacles: Optional[list[FRectangle]],
+        obstacles: list[FRectangle] | None,
     ) -> list[Point]:
         """Function to Function routing matching PointBuilder.java lines 243-379."""
         b_a = box_a.bounds
@@ -421,8 +420,8 @@ class ManhattanRouter:
                     return [Point(p1.x, p1.y), Point(p2.x, p1.y), Point(p2.x, p2.y)]
 
         # General box-to-box standoff stubs (PointBuilder.java lines 279-378)
-        start_stub: Optional[Point] = None
-        end_stub: Optional[Point] = None
+        start_stub: Point | None = None
+        end_stub: Point | None = None
 
         if start_side == PortSide.TOP:
             if p1.y + 2.0 * L < p2.y:
@@ -482,7 +481,7 @@ class ManhattanRouter:
         start_side: PortSide,
         end_side: PortSide,
         box_a: ActivityBox,
-        obstacles: Optional[list[FRectangle]],
+        obstacles: list[FRectangle] | None,
     ) -> list[Point]:
         """Function to Crosspoint/Border routing matching PointBuilder.java lines 388-567."""
         b_a = box_a.bounds
@@ -568,7 +567,7 @@ class ManhattanRouter:
         start_side: PortSide,
         end_side: PortSide,
         box_b: ActivityBox,
-        obstacles: Optional[list[FRectangle]],
+        obstacles: list[FRectangle] | None,
     ) -> list[Point]:
         """Crosspoint/Border to Function routing matching PointBuilder.java lines 576-935."""
         b_b = box_b.bounds
@@ -714,13 +713,13 @@ class ManhattanRouter:
 def route_arrow(
     start_port: Port,
     end_port: Port,
-    start_box: Optional[ActivityBox] = None,
-    end_box: Optional[ActivityBox] = None,
-    obstacles: Optional[list[FRectangle]] = None,
+    start_box: ActivityBox | None = None,
+    end_box: ActivityBox | None = None,
+    obstacles: list[FRectangle] | None = None,
     clearance: float = FEEDBACK_CLEARANCE,
-    start_point: Optional[Point] = None,
-    end_point: Optional[Point] = None,
-    feedback_clearance: Optional[float] = None,
+    start_point: Point | None = None,
+    end_point: Point | None = None,
+    feedback_clearance: float | None = None,
     diagram_width: float = DEFAULT_DIAGRAM_WIDTH,
     diagram_height: float = DEFAULT_DIAGRAM_HEIGHT,
 ) -> list[Point]:
@@ -750,11 +749,11 @@ def route_arrow(
 
 def route_segment(
     segment: ArrowSegment,
-    start_box: Optional[ActivityBox] = None,
-    end_box: Optional[ActivityBox] = None,
-    obstacles: Optional[list[FRectangle]] = None,
+    start_box: ActivityBox | None = None,
+    end_box: ActivityBox | None = None,
+    obstacles: list[FRectangle] | None = None,
     clearance: float = FEEDBACK_CLEARANCE,
-    feedback_clearance: Optional[float] = None,
+    feedback_clearance: float | None = None,
 ) -> list[Point]:
     """Routes an existing ArrowSegment and updates its points in-place."""
     start_pt = segment.points[0] if segment.points else None

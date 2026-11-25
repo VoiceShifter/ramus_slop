@@ -15,10 +15,9 @@ Zero GUI dependencies. Pure Python 3.12+ standard library.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from enum import StrEnum
-import math
-from typing import Optional
 
 from slop_ramus.core.enums import PortSide, TunnelType
 from slop_ramus.core.geometry import FRectangle, Point
@@ -79,8 +78,8 @@ class TunnelGeometry:
     side: PortSide
     bracket1_polyline: list[Point]  # Left/Top bracket polyline
     bracket2_polyline: list[Point]  # Right/Bottom bracket polyline
-    bracket1_arc: Optional[ArcSpec] = None  # Exact elliptical arc for soft bracket 1
-    bracket2_arc: Optional[ArcSpec] = None  # Exact elliptical arc for soft bracket 2
+    bracket1_arc: ArcSpec | None = None  # Exact elliptical arc for soft bracket 1
+    bracket2_arc: ArcSpec | None = None  # Exact elliptical arc for soft bracket 2
 
 
 @dataclass(slots=True)

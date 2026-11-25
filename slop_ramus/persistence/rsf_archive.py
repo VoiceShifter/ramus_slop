@@ -7,16 +7,19 @@ Zero GUI and zero Java dependencies.
 """
 from __future__ import annotations
 
-from datetime import datetime
 import io
-from pathlib import Path
+import logging
 import struct
 import time
-from typing import Any, BinaryIO, Optional, Sequence, Union
 import uuid
-import xml.etree.ElementTree as ET
-from xml.sax.saxutils import escape
 import zipfile
+from collections.abc import Sequence
+from datetime import datetime
+from pathlib import Path
+from typing import Any, BinaryIO
+from xml.sax.saxutils import escape
+
+import defusedxml.ElementTree as ET
 
 from slop_ramus.core.enums import (
     ConnectionType,
@@ -33,8 +36,9 @@ from slop_ramus.core.metamodel import (
     Port,
     Stream,
 )
-from slop_ramus.persistence.rsf_bytea import decode_bytea, encode_bytea
 from slop_ramus.persistence.rsf_xml import RSFField, RSFTable, TableToXML, XMLToTable
+
+log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Constants & Attribute Definitions
@@ -43,6 +47,12 @@ from slop_ramus.persistence.rsf_xml import RSFField, RSFTable, TableToXML, XMLTo
 APPLICATION_NAME = "Ramus"
 APPLICATION_VERSION = "2.0.2"
 FILE_OPEN_MIN_VERSION = "2.0"
+
+# An .rsf is a ZIP that arrives from other people. Real archives are well
+# under a megabyte, so these caps reject a decompression bomb long before it
+# can exhaust memory, while leaving generous headroom for a huge model.
+MAX_ARCHIVE_UNCOMPRESSED = 256 * 1024 * 1024  # 256 MiB across all entries
+MAX_ENTRY_UNCOMPRESSED = 64 * 1024 * 1024  # 64 MiB for a single entry
 
 CANONICAL_PLUGINS = [
     "Attribute.Core.Hierarchical",
@@ -537,7 +547,7 @@ class V1BinaryStreamReader:
             raise EOFError("Unexpected EOF reading float64")
         return struct.unpack("<d", b)[0]
 
-    def read_string(self) -> Optional[str]:
+    def read_string(self) -> str | None:
         length = self.read_int()
         if length == -1:
             return None
@@ -617,7 +627,7 @@ class V1BinaryStreamParser:
 
                 sector_id = reader.read_global_id()
                 null_text = reader.read_bool()
-                text_bounds: Optional[FRectangle] = None
+                text_bounds: FRectangle | None = None
                 tilda_pos = 0.5
                 if not null_text:
                     text_bounds = reader.read_frectangle()
@@ -653,14 +663,29 @@ class RSFArchive:
         self._metadata: dict[str, str] = {}
         self._sequences: dict[str, str] = {}
         self.application_version: str = APPLICATION_VERSION
-        self.source_path: Optional[str] = None
+        self.source_path: str | None = None
 
     @classmethod
     def from_bytes(cls, data: bytes) -> RSFArchive:
         archive = cls()
         with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
-            for info in zf.infolist():
-                archive._raw_files[info.filename] = zf.read(info.filename)
+            infos = zf.infolist()
+            declared = sum(max(0, info.file_size) for info in infos)
+            if declared > MAX_ARCHIVE_UNCOMPRESSED:
+                raise ValueError(
+                    f"RSF archive declares {declared} bytes uncompressed, "
+                    f"over the {MAX_ARCHIVE_UNCOMPRESSED} limit"
+                )
+            for info in infos:
+                # The header can understate file_size, so bound the read too.
+                with zf.open(info) as entry:
+                    payload = entry.read(MAX_ENTRY_UNCOMPRESSED + 1)
+                if len(payload) > MAX_ENTRY_UNCOMPRESSED:
+                    raise ValueError(
+                        f"RSF entry {info.filename!r} exceeds the "
+                        f"{MAX_ENTRY_UNCOMPRESSED} byte limit"
+                    )
+                archive._raw_files[info.filename] = payload
         archive._init_from_raw()
         return archive
 
@@ -681,13 +706,18 @@ class RSFArchive:
                 self._metadata = PropertiesCodec.decode(self._raw_files["data/application_metadata.xml"])
                 self.application_version = self._metadata.get("ApplicationVersion", APPLICATION_VERSION)
             except Exception:
-                pass
+                # A corrupt property file is not fatal: fall back to the
+                # built-in defaults, but leave a trace for diagnostics.
+                log.warning(
+                    "unreadable application_metadata.xml; using defaults",
+                    exc_info=True,
+                )
 
         if "data/sequences.xml" in self._raw_files:
             try:
                 self._sequences = PropertiesCodec.decode(self._raw_files["data/sequences.xml"])
             except Exception:
-                pass
+                log.warning("unreadable sequences.xml; ignoring", exc_info=True)
 
         for name, content in self._raw_files.items():
             # NB: only the metadata/sequences property files are excluded
@@ -704,10 +734,11 @@ class RSFArchive:
                     self._tables[name] = table
                 except Exception:
                     # Unparseable tables stay in _raw_files and are written
-                    # back verbatim by to_bytes.
-                    pass
+                    # back verbatim by to_bytes, so the file round-trips even
+                    # if we cannot model the table.
+                    log.warning("table %s is not parseable; keeping raw bytes", name, exc_info=True)
 
-    def get_table(self, table_zip_path: str) -> Optional[RSFTable]:
+    def get_table(self, table_zip_path: str) -> RSFTable | None:
         """Retrieve table by its full zip path (e.g. 'data/elements.xml')."""
         return self._tables.get(table_zip_path)
 
@@ -848,7 +879,7 @@ def _stable_element_id(kind: str, model_id: str) -> int:
     return uuid.uuid5(uuid.NAMESPACE_OID, f"{kind}:{model_id}").int & 0x7FFFFFFF
 
 
-def _resolve_ids(archive: "RSFArchive") -> dict:
+def _resolve_ids(archive: RSFArchive) -> dict:
     """Resolve attribute/qualifier IDs by name from the archive's own tables."""
     ids: dict = {**_ATTR_FALLBACKS, **_QUAL_FALLBACKS}
     at = archive.get_table("data/attributes.xml")
@@ -879,8 +910,8 @@ class RSFMetamodelMapper:
     def load_diagram(
         cls,
         archive: RSFArchive,
-        diagram_id: Optional[str] = None,
-        _visited: Optional[set] = None,
+        diagram_id: str | None = None,
+        _visited: set | None = None,
     ) -> Diagram:
         """Reconstruct Diagram from RSFArchive tables."""
         elem_table = archive.get_table("data/elements.xml")
@@ -916,7 +947,7 @@ class RSFMetamodelMapper:
         ids = _resolve_ids(archive)
 
         # Find target diagram element ID
-        target_diag_id: Optional[int] = int(diagram_id) if diagram_id is not None and str(diagram_id).isdigit() else None
+        target_diag_id: int | None = int(diagram_id) if diagram_id is not None and str(diagram_id).isdigit() else None
         if target_diag_id is None:
             # First check if any function has child activities in hierarchicals
             parent_ids = {h.get("PARENT_ELEMENT_ID") for h in hiers if h.get("PARENT_ELEMENT_ID") not in (None, -1, 0)}
@@ -1072,7 +1103,7 @@ class RSFMetamodelMapper:
 
             # Reconstruct points first so borders can determine side if BORDER
             pt_objs: list[Point] = []
-            tb: Optional[FRectangle] = None
+            tb: FRectangle | None = None
             show_tilda = False
             tilda_pos = 0.5
             show_text = True
@@ -1213,7 +1244,7 @@ class RSFMetamodelMapper:
     @staticmethod
     def _make_port(
         border_rows: Sequence[dict[str, Any]],
-        pt_coord: Optional[Point] = None,
+        pt_coord: Point | None = None,
         is_start: bool = True,
     ) -> Port:
         if not border_rows:
@@ -1271,7 +1302,7 @@ class RSFMetamodelMapper:
     def save_diagram(
         cls,
         diagram: Diagram,
-        archive: Optional[RSFArchive] = None,
+        archive: RSFArchive | None = None,
     ) -> RSFArchive:
         """Serializes Diagram into an RSFArchive using modern Version 2+ schema."""
         if archive is None:
@@ -1509,7 +1540,7 @@ class RSFMetamodelMapper:
         # 3. Segments per diagram; F_FUNCTION_SECTOR links each sector to its
         # owning diagram's element id (root: diag_eid, child: the parent
         # activity's element id).
-        for d, d_owner_eid in zip(all_diags, owner_eids):
+        for d, d_owner_eid in zip(all_diags, owner_eids, strict=False):
             for seg in d.segments:
                 sid = _model_eid("sector", seg.id)
                 if elem_table is not None:
@@ -1835,7 +1866,7 @@ class RSFMetamodelMapper:
 # Public API Endpoints
 # ---------------------------------------------------------------------------
 
-def open_rsf(file_or_path: Union[str, Path, BinaryIO, bytes]) -> RSFArchive:
+def open_rsf(file_or_path: str | Path | BinaryIO | bytes) -> RSFArchive:
     """Open an .rsf archive for reading or modification."""
     if isinstance(file_or_path, (str, Path)):
         return RSFArchive.from_file(file_or_path)
@@ -1847,8 +1878,8 @@ def open_rsf(file_or_path: Union[str, Path, BinaryIO, bytes]) -> RSFArchive:
 
 
 def load_rsf(
-    file_or_path: Union[str, Path, BinaryIO, bytes],
-    diagram_id: Optional[str] = None,
+    file_or_path: str | Path | BinaryIO | bytes,
+    diagram_id: str | None = None,
 ) -> Diagram:
     """Load an IDEF0 Diagram from a Ramus .rsf archive."""
     archive = open_rsf(file_or_path)
@@ -1871,8 +1902,8 @@ def load_rsf_with_archive(
 
 def save_rsf(
     diagram: Diagram,
-    file_or_path: Union[str, Path, BinaryIO],
-    original_archive: Optional[RSFArchive] = None,
+    file_or_path: str | Path | BinaryIO,
+    original_archive: RSFArchive | None = None,
 ) -> None:
     """Save an IDEF0 Diagram to a Ramus .rsf ZIP archive."""
     archive = RSFMetamodelMapper.save_diagram(diagram, original_archive)

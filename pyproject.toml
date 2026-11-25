@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "slop-ramus"
+version = "0.1.0"
+description = "IDEF0 diagramming and modelling engine (Python rewrite of Ramus)"
+readme = "STATUS.md"
+requires-python = ">=3.12"
+license = { text = "LGPL-3.0-or-later" }
+classifiers = [
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Graphics :: Editors :: Vector-Based",
+    "Intended Audience :: End Users/Desktop",
+]
+
+# The editor, renderer, persistence layer and MCP server are pure stdlib plus
+# Qt for the GUI. jsonschema validates the .idef0.json document format.
+dependencies = [
+    "PySide6>=6.6",
+    "jsonschema>=4.0",
+    # .rsf files come from other people; defusedxml blocks entity-expansion
+    # attacks that the stdlib XML parser is open to.
+    "defusedxml>=0.7",
+]
+
+[project.optional-dependencies]
+# Only slop_ramus.mcp.* needs these; the editor and viewer do not.
+mcp = [
+    "mcp>=1.0",
+    "pydantic>=2.0",
+    "starlette>=0.27",
+]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+slop-ramus = "slop_ramus.editor:main"
+slop-ramus-viewer = "slop_ramus.viewer:main"
+slop-ramus-mcp = "slop_ramus.mcp.server:main"
+
+[tool.setuptools]
+packages = ["slop_ramus", "slop_ramus.core", "slop_ramus.persistence", "slop_ramus.mcp"]
+
+[tool.setuptools.package-data]
+slop_ramus = ["icons/*.svg", "icons/README.md"]
