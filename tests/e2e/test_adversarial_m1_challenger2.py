@@ -16,54 +16,41 @@ import copy
 import hashlib
 import io
 import math
+import multiprocessing
 import os
 import shutil
-import sys
-import threading
-import time
 from pathlib import Path
-from typing import Any, Callable, Dict, Generator, List, Optional, Set, Tuple
-import xml.etree.ElementTree as ET
+from typing import (
+    Any,
+    cast,
+)
 
 import pytest
 
-_PROJECT_ROOT = Path(__file__).resolve().parents[2]
-if str(_PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(_PROJECT_ROOT))
-
-from slop_ramus.core.balance import validate_icom_balance
-from slop_ramus.core.enums import ConnectionType, CrosspointType, PortSide, TunnelType
+from slop_ramus.core.enums import ConnectionType, PortSide
 from slop_ramus.core.geometry import FRectangle, Point
-from slop_ramus.core.metamodel import ActivityBox, ArrowSegment, Diagram, Port, Stream
-from slop_ramus.core.router import route_arrow, route_segment
+from slop_ramus.core.metamodel import ActivityBox, ArrowSegment, Diagram, Port
+from slop_ramus.core.router import route_arrow
 from slop_ramus.persistence.json_persistence import diagram_from_json, diagram_to_json
-from slop_ramus.persistence.rsf_bytea import ByteACodec, decode_bytea, encode_bytea
+from slop_ramus.persistence.rsf_bytea import ByteACodec
 from slop_ramus.persistence.rsf_xml import RSFField, RSFTable, TableToXML, XMLToTable
-
 from tests.e2e.conftest import (
-    E2ETempDir,
-    MCPStdioRunner,
     SAMPLE_CONTEXT_DIAGRAM_DICT,
     SAMPLE_DECOMP_DIAGRAM_DICT,
     SAMPLE_MODEL_DICT,
+    E2ETempDir,
+    MCPStdioRunner,
     build_synthetic_rsf_v1,
     build_synthetic_rsf_v2,
     decode_bytea_hex,
     encode_bytea_hex,
     headless_env,
-    tmp_e2e_dir,
 )
 from tests.e2e.test_tier1_features import (
     AddBoxCommand,
-    DeleteElementCommand,
     DiagnosticEngine,
-    DiagnosticReport,
-    GUICommand,
     GUIUndoStack,
     HierarchyNavigator,
-    MacroCommand,
-    MoveBoxCommand,
-    SelectionModel,
     clamp_box_dimensions,
     compute_diagram_bounding_rect,
     compute_port_hotspots,
@@ -73,18 +60,29 @@ from tests.e2e.test_tier1_features import (
     render_diagram_to_png,
     render_diagram_to_svg,
     snap_to_grid,
+)
+from tests.e2e.test_tier1_features import (
     TestFeature01RSFZipArchive as Feature01Suite,
+)
+from tests.e2e.test_tier1_features import (
     TestFeature02TableToXML as Feature02Suite,
+)
+from tests.e2e.test_tier1_features import (
     TestFeature07ActivityBoxMetamodel as Feature07Suite,
+)
+from tests.e2e.test_tier1_features import (
     TestFeature35DesktopGUICanvas as Feature35Suite,
 )
 
 
-def _process_render_worker(args: Tuple[int, Dict[str, Any]]) -> int:
+def _process_render_worker(args: tuple[int, dict[str, Any]]) -> int:
     """Top-level picklable worker function for multiprocess rendering stress test."""
     idx, diagram_dict = args
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
-    from tests.e2e.test_tier1_features import render_diagram_to_png, render_diagram_to_svg
+    from tests.e2e.test_tier1_features import (
+        render_diagram_to_png,
+        render_diagram_to_svg,
+    )
 
     png = render_diagram_to_png(diagram_dict, 400 + idx * 10, 300 + idx * 10)
     svg = render_diagram_to_svg(diagram_dict, 400 + idx * 10, 300 + idx * 10)
@@ -102,7 +100,9 @@ class TestHeadlessEnvironmentRobustness:
 
     def test_headless_env_rapid_toggling(self) -> None:
         """Rapidly toggle headless_env fixture context 50 times and assert exact environment restoration."""
-        raw_fixture = headless_env.__wrapped__
+        # pytest wraps fixtures, so the callable lives behind __wrapped__;
+        # the stubs do not model that, hence the cast to Any.
+        raw_fixture = cast(Any, headless_env).__wrapped__
         original_val = os.environ.get("QT_QPA_PLATFORM")
         for i in range(50):
             # Alternating scenario: simulate pre-set vs unset
@@ -133,7 +133,7 @@ class TestHeadlessEnvironmentRobustness:
 
     def test_headless_env_deep_nesting(self) -> None:
         """Verify deeply nested headless_env contexts (depth 5) unwind cleanly to original value."""
-        raw_fixture = headless_env.__wrapped__
+        raw_fixture = cast(Any, headless_env).__wrapped__
         os.environ["QT_QPA_PLATFORM"] = "initial_platform"
         try:
             contexts = [raw_fixture() for _ in range(5)]
@@ -152,7 +152,7 @@ class TestHeadlessEnvironmentRobustness:
 
     def test_headless_env_exception_safety(self) -> None:
         """Verify headless_env restores environment state even when an unhandled exception is raised."""
-        raw_fixture = headless_env.__wrapped__
+        raw_fixture = cast(Any, headless_env).__wrapped__
         os.environ["QT_QPA_PLATFORM"] = "pre_exception_val"
         try:
             with pytest.raises(RuntimeError, match="Simulated crash"):
@@ -169,7 +169,7 @@ class TestHeadlessEnvironmentRobustness:
             os.environ.pop("QT_QPA_PLATFORM", None)
 
     def test_rendering_pure_headless_no_display_vars(
-        self, headless_env: str, sample_context_diagram_dict: Dict[str, Any]
+        self, headless_env: str, sample_context_diagram_dict: dict[str, Any]
     ) -> None:
         """Verify render_diagram_to_png and svg succeed when DISPLAY and WAYLAND_DISPLAY are absent."""
         orig_disp = os.environ.pop("DISPLAY", None)
@@ -187,13 +187,14 @@ class TestHeadlessEnvironmentRobustness:
                 os.environ["WAYLAND_DISPLAY"] = orig_wayland
 
     def test_qguiapplication_platform_and_lifecycle_stability(
-        self, headless_env: str, sample_decomp_diagram_dict: Dict[str, Any]
+        self, headless_env: str, sample_decomp_diagram_dict: dict[str, Any]
     ) -> None:
         """Assert QGuiApplication maintains offscreen platform across 20 consecutive render operations."""
         from PySide6.QtGui import QGuiApplication
 
-        app = QGuiApplication.instance() or QGuiApplication([])
-        assert app.platformName() == "offscreen"
+        if QGuiApplication.instance() is None:
+            QGuiApplication([])
+        assert QGuiApplication.platformName() == "offscreen"
 
         for i in range(20):
             w = 300 + (i * 10)
@@ -202,7 +203,7 @@ class TestHeadlessEnvironmentRobustness:
             svg = render_diagram_to_svg(sample_decomp_diagram_dict, w, h)
             assert len(png) > 100
             assert len(svg) > 100
-            assert app.platformName() == "offscreen"
+            assert QGuiApplication.platformName() == "offscreen"
 
 
 # ===========================================================================
@@ -263,7 +264,7 @@ class TestResourceCleanupAndTeardownHygiene:
         assert not workspace.path.exists()
 
     def test_render_disk_writes_no_lingering_locks(
-        self, headless_env: str, tmp_e2e_dir: E2ETempDir, sample_context_diagram_dict: Dict[str, Any]
+        self, headless_env: str, tmp_e2e_dir: E2ETempDir, sample_context_diagram_dict: dict[str, Any]
     ) -> None:
         """Verify render functions do not keep file handles open, allowing immediate overwrite and unlink."""
         out_png = tmp_e2e_dir.path / "overwrite_test.png"
@@ -281,7 +282,7 @@ class TestResourceCleanupAndTeardownHygiene:
             assert not out_svg.exists()
 
     def test_in_memory_render_memory_hygiene(
-        self, headless_env: str, sample_decomp_diagram_dict: Dict[str, Any]
+        self, headless_env: str, sample_decomp_diagram_dict: dict[str, Any]
     ) -> None:
         """Render 50 diagrams in memory consecutively, asserting consistent output size and stability."""
         sizes_png = []
@@ -316,7 +317,7 @@ class TestFixtureIsolationAndIdempotence:
     """Stress tests fixture mutation isolation, synthetic determinism, and test repeatability."""
 
     def test_sample_context_diagram_dict_mutation_isolation(
-        self, sample_context_diagram_dict: Dict[str, Any]
+        self, sample_context_diagram_dict: dict[str, Any]
     ) -> None:
         """Mutate sample_context_diagram_dict fixture in place and assert fresh fixture call is uncorrupted."""
         sample_context_diagram_dict["__CORRUPTED__"] = True
@@ -329,7 +330,7 @@ class TestFixtureIsolationAndIdempotence:
         assert len(fresh["arrows"]) == 7
 
     def test_sample_decomp_diagram_dict_mutation_isolation(
-        self, sample_decomp_diagram_dict: Dict[str, Any]
+        self, sample_decomp_diagram_dict: dict[str, Any]
     ) -> None:
         """Mutate sample_decomp_diagram_dict fixture and verify pristine state in fresh copy."""
         sample_decomp_diagram_dict["activities"].append({"id": "poison_box", "name": "Fake"})
@@ -342,7 +343,7 @@ class TestFixtureIsolationAndIdempotence:
         assert not any(a["id"] == "poison_box" for a in fresh["activities"])
 
     def test_sample_model_dict_mutation_isolation(
-        self, sample_model_dict: Dict[str, Any]
+        self, sample_model_dict: dict[str, Any]
     ) -> None:
         """Mutate root sample_model_dict and verify template remains pristine."""
         sample_model_dict["metadata"]["title"] = "MUTATED_TITLE"
@@ -394,7 +395,7 @@ class TestFixtureIsolationAndIdempotence:
             assert codec.decode(codec.encode(data)) == data
 
     def test_tier1_feature_classes_reexecutability(
-        self, sample_rsf_bytes_v1: bytes, sample_rsf_bytes_v2: bytes, sample_decomp_diagram_dict: Dict[str, Any]
+        self, sample_rsf_bytes_v1: bytes, sample_rsf_bytes_v2: bytes, sample_decomp_diagram_dict: dict[str, Any]
     ) -> None:
         """Instantiate and execute representative Tier 1 test methods repeatedly to verify 0% state drift."""
         f1 = Feature01Suite()
@@ -459,7 +460,7 @@ class TestConcurrencyAndMultithreadedStateHygiene:
 
     def test_concurrent_manhattan_router(self) -> None:
         """Assert 8 concurrent threads executing Manhattan routing produce 100% deterministic orthogonal paths."""
-        def route_task(idx: int) -> List[Tuple[float, float]]:
+        def route_task(idx: int) -> list[tuple[float, float]]:
             b1 = ActivityBox("b1", "A1", "Box1", FRectangle(50.0, 50.0, 100.0, 50.0))
             b2 = ActivityBox("b2", "A2", "Box2", FRectangle(250.0, 150.0, 100.0, 50.0))
             p1 = Port(side=PortSide.RIGHT, connection_type=ConnectionType.FUNCTION, activity_id=b1.id)
@@ -559,7 +560,7 @@ class TestConcurrencyAndMultithreadedStateHygiene:
 
     def test_concurrent_diagnostic_engine_evaluations(self) -> None:
         """Assert 8 threads concurrently running DiagnosticEngine.validate observe thread-isolated reports."""
-        def diag_task(idx: int) -> Tuple[bool, int]:
+        def diag_task(idx: int) -> tuple[bool, int]:
             diag = Diagram(id=f"d_{idx}", node_index="A0")
             # If even: create valid 4-box diagram with controls & outputs
             # If odd: create invalid 1-box diagram missing control & output
@@ -604,10 +605,19 @@ class TestConcurrencyAndMultithreadedStateHygiene:
                 assert is_val is False
                 assert err_count >= 2  # missing control & missing output
 
-    def test_multiprocess_offscreen_rendering(self, sample_context_diagram_dict: Dict[str, Any]) -> None:
+    def test_multiprocess_offscreen_rendering(self, sample_context_diagram_dict: dict[str, Any]) -> None:
         """Assert multiple independent processes render PNG/SVG in parallel without display server collisions."""
         tasks = [(idx, sample_context_diagram_dict) for idx in range(8)]
-        with concurrent.futures.ProcessPoolExecutor(max_workers=4) as ex:
+        # "spawn", not the Linux default "fork": by the time this runs the
+        # parent has already initialised Qt (earlier tests in this class build
+        # widgets), and forking a process with Qt's threads and locks live
+        # deadlocks the children - the test then hangs forever instead of
+        # failing. Spawn starts clean interpreters, which is what the test is
+        # actually asserting (independent processes, no display collision).
+        ctx = multiprocessing.get_context("spawn")
+        with concurrent.futures.ProcessPoolExecutor(
+            max_workers=4, mp_context=ctx
+        ) as ex:
             results = list(ex.map(_process_render_worker, tasks))
 
         assert len(results) == 8
@@ -791,7 +801,7 @@ class TestAdversarialBoundaryAndPathologicalInputs:
         self, headless_env: str, tmp_e2e_dir: E2ETempDir
     ) -> None:
         """Verify rendering handles 1x1 minimum resolution, nested output directories, and empty diagrams."""
-        empty_diag: Dict[str, Any] = {"title": "Empty Canvas", "activities": [], "arrows": []}
+        empty_diag: dict[str, Any] = {"title": "Empty Canvas", "activities": [], "arrows": []}
 
         # 1x1 image
         png_1x1 = render_diagram_to_png(empty_diag, 1, 1)

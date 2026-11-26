@@ -143,6 +143,9 @@ def test_saved_file_keeps_unmodelled_elements(tmp_path: Path) -> None:
     }
 
 
+_QAPP = None  # holds the QApplication for this module's lifetime
+
+
 def test_editor_save_keeps_original_archive(tmp_path: Path) -> None:
     if not (PROJECT_ROOT / "as_is.rsf").exists():
         pytest.skip("as_is.rsf not on disk")
@@ -155,8 +158,13 @@ def test_editor_save_keeps_original_archive(tmp_path: Path) -> None:
 
     from slop_ramus.editor import EditorWindow
 
+    # Keep a module-level reference: a QApplication that is only created
+    # inline gets garbage-collected, and the next widget construction aborts
+    # the interpreter (SIGABRT). That is why this test passed alone but took
+    # the whole suite down when run after other Qt tests.
+    global _QAPP
     if QApplication.instance() is None:
-        QApplication([])
+        _QAPP = QApplication([])
     src = PROJECT_ROOT / "as_is.rsf"
     dst = tmp_path / "edited.rsf"
     win = EditorWindow(str(src))

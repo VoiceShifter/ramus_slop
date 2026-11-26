@@ -23,6 +23,7 @@ Requires: Xvfb, xwd (x11-apps), ffmpeg. Importable: capture("viewer", ...).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import shutil
 import socket
@@ -37,14 +38,71 @@ X_TCP_BASE_PORT = 6000  # X display :N listens on TCP port 6000+N
 APPS = ("viewer", "editor")
 
 
+def _process_is_live(pid: int) -> bool:
+    """True when ``pid`` exists and is NOT stopped/zombie/exiting.
+
+    ``os.kill(pid, 0)`` is not enough in this sandbox: killed Xvfb servers
+    linger as stopped processes, so the signal succeeds while the server
+    answers nothing. Read the state field of /proc/<pid>/stat instead.
+    """
+    if pid <= 0:
+        return False
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as fh:
+            fields = fh.read().rsplit(")", 1)
+        if len(fields) < 2:
+            return False
+        state = fields[1].split()[0]
+    except (OSError, IndexError):
+        return False
+    return state not in ("Z", "T", "t", "X", "x")
+
+
+def _reap_stale_locks(start: int, tries: int) -> None:
+    """Remove /tmp/.X<N>-lock files left by servers that no longer run.
+
+    Xvfb refuses to start when a lock exists for the display, even though the
+    TCP port is free, so a killed run would otherwise poison that display
+    number for every later run.
+    """
+    for n in range(start, start + tries):
+        # X servers always place their lock in /tmp; this is the location the
+        # X protocol itself inspects, not a directory of our choosing.
+        lock = Path(f"/tmp/.X{n}-lock")  # noqa: S108
+        try:
+            pid = int(lock.read_text().split()[0])
+        except (OSError, ValueError, IndexError):
+            continue
+        if _process_is_live(pid):
+            continue
+        with contextlib.suppress(OSError):
+            lock.unlink()
+
+
 def find_free_display(start: int = 99, tries: int = 20) -> int:
     """Return an X display number whose TCP port (6000+N) is currently free.
 
     A port counts as free only if nothing accepts connections on it AND we
     can bind it: this sandbox sometimes leaves stopped (zombie) Xvfb
-    processes holding a listen port without speaking the X protocol.
+    processes holding a listen port without speaking the X protocol. Stale
+    X lock files are cleared first, since Xvfb refuses a locked display even
+    when the port is free.
     """
+    _reap_stale_locks(start, tries)
     for n in range(start, start + tries):
+        # A live lock holder owns the display even when its TCP port looks
+        # free: `xvfb-run` starts Xvfb with -nolisten tcp, so connect()/bind()
+        # both succeed for a display that is very much in use. Checking only
+        # the port made Xvfb abort with "server already running".
+        lock = Path(f"/tmp/.X{n}-lock")  # noqa: S108
+        if lock.exists():
+            try:
+                holder = int(lock.read_text().split()[0])
+            except (OSError, ValueError, IndexError):
+                holder = 0
+            if _process_is_live(holder):
+                continue
+
         port = X_TCP_BASE_PORT + n
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
             probe.settimeout(0.3)
@@ -54,8 +112,12 @@ def find_free_display(start: int = 99, tries: int = 20) -> int:
                 pass  # nothing listening: good, candidate
             else:
                 continue  # something answers: in use
+        # Deliberately WITHOUT SO_REUSEADDR: a killed Xvfb can linger as a
+        # stopped process that still owns its listening socket, so the port
+        # answers nothing yet cannot be bound. With SO_REUSEADDR the probe
+        # reports such a display as free and Xvfb then dies with "server
+        # already running", which surfaced as a 10s timeout.
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 s.bind(("127.0.0.1", port))
             except OSError:
