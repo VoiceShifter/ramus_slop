@@ -189,7 +189,7 @@ button or *File → MCP Server…*); each enable mints a fresh bearer token.
 
 | Feature | Priority | Notes |
 |---------|----------|-------|
-| Tunnel arrow editing (set/clear HARD [] or SOFT () brackets) | High | Data model supports it; no GUI dialog or keyboard shortcut. Original has ArrowTunnelDialog. |
+| ~~Tunnel arrow editing~~ | ✅ | **Implemented.** Start/End combos in the arrow properties dialog offer None / Hard `[ ]` / Soft `( )` / Soft local `( )`, applied as one undoable command and also settable through MCP `set_arrow`. Tunnels are **rendered** too (`render._paint_tunnels`): brackets are drawn at whichever ends carry one, using the ported `compute_tunnel_geometry`. The original edits one end at a time via `ArrowTunnelDialog`, which actually only *resolves* a tunnel (HARD is its default value 0); offering both ends is a superset. |
 | ~~Junction creation~~ | ✅ | **Implemented.** Dragging an arrow end onto another arrow's shaft splits the shaft and creates a crosspoint there (the original's `splitSector` / "point on another sector" path). Two arrows arriving = join (ONE_OUT); two leaving = fork (ONE_IN). Undoable. |
 | Junction rendering | ✅ | Verified against a render: arrows join as a clean T with **no arrowhead at the junction** and an arrowhead only where the line enters a box — matching the original. |
 | Alternative text (per-sector label override) | Medium | RSF stores ALTERNATIVE_TEXT; our loader reads it but editor doesn't expose it. |
@@ -237,16 +237,17 @@ button or *File → MCP Server…*); each enable mints a fresh bearer token.
 | `tests/e2e/test_tier2_boundaries.py` | 224 | Empty inputs, malformed XML, truncated data, boundary values, error recovery |
 | `tests/e2e/test_tier3_combinations.py` | 60 | Cross-feature combinations (load+edit+save, multi-level hierarchy, stream+sector+border) |
 | `tests/e2e/test_tier4_applications.py` | 25 | Real-world scenarios (full model round-trips, complex hierarchies) |
-| `tests/e2e/test_editor_gui.py` | 92 | Box add/move/resize/delete/rename, arrow draw/reattach/shaft-move/break, undo/redo, dialogs, settings drawer, auto-fit, save formats, label marks, font round-trips, canvas panning, toolbar icon visibility in light+dark themes, shaft-grab-over-label priority, perpendicular slide keeping the port anchor, pin fractions preserved across move/resize |
+| `tests/e2e/test_editor_gui.py` | 94 | Box add/move/resize/delete/rename, arrow draw/reattach/shaft-move/break, undo/redo, dialogs, settings drawer, auto-fit, save formats, label marks, font round-trips, canvas panning, toolbar icon visibility in light+dark themes, shaft-grab-over-label priority, perpendicular slide keeping the port anchor, pin fractions preserved across move/resize |
 | `tests/e2e/test_adversarial_m0_challenger1.py` | 110 | Malformed RSF: bad ZIP, bad XML, missing tables, wrong types |
 | `tests/e2e/test_adversarial_m0_challenger2.py` | 37 | Edge cases: zero-size, negative coords, huge values, unicode |
 | `tests/e2e/test_adversarial_m1_challenger1.py` | 96 | Persistence attacks: corrupt blobs, circular refs, id collisions |
 | `tests/e2e/test_adversarial_m1_challenger2.py` | 32 | More persistence edge cases |
-| `tests/e2e/test_render_text_fit.py` | 16 | Box text fitting (minimum size, tight fit, no slicing), arrow label growth, uniform strokes at all zooms, project name fits cell, tilda squiggle drawn on toggle |
+| `tests/e2e/test_render_text_fit.py` | 18 | Box text fitting (minimum size, tight fit, no slicing), arrow label growth, uniform strokes at all zooms, project name fits cell, tilda squiggle drawn on toggle |
 | `tests/e2e/test_viewer_gui.py` | 9 | Viewer opens all 3 formats, click-to-inspect, export |
 | `tests/e2e/test_smoke_infra.py` | 16 | Infrastructure sanity (imports, offscreen Qt, xvfb tooling) |
 | `tests/unit/test_persistence_hardening.py` | 15 | Audit hardening: RSF decompression-bomb guard, defusedxml parser, mapper `save_diagram`/`load_diagram` called directly, `port_from_json` equivalence |
 | `tests/unit/test_mcp_dialog.py` | 5 | MCP control dialog: starts disabled, enable/stop wiring, token rotation confirmation |
+| `tests/unit/test_tunnel_editing.py` | 7 | Tunnel brackets: model accessors mirror ports, doc payload per end, JSON round-trip for all four types |
 | `tests/test_font_parity.py` | 14 | Per-activity font round-trips (metamodel, JSON, RSF, doc format, real file), per-arrow font (dict, JSON, RSF, blob codec) |
 | `tests/test_rsf_compat.py` | 5 | Original-Ramus compatibility: structure preservation, byte-identical round-trip, unmodelled elements survive, blank archive infrastructure, editor passes loaded archive |
 | `tests/test_adversarial_json_persistence.py` | 93 | JSON schema validation, malformed JSON, missing fields |
@@ -275,7 +276,7 @@ button or *File → MCP Server…*); each enable mints a fresh bearer token.
 | Gap | Risk | Notes |
 | --- | --- | --- |
 | Visual comparison with original GUI | Medium | No side-by-side screenshot diff against the running original app. Pixel-level differences may exist in header layout, box proportions, label positions. |
-| Tunnel arrow data round-trip | Medium | TunnelType is in the metamodel and persisted, but no test creates/loads a tunneled arrow end-to-end. |
+| ~~Tunnel arrow data round-trip~~ | ✅ | Covered by `tests/unit/test_tunnel_editing.py` (JSON round-trip for all four types, doc payload, model accessors) and pixel tests asserting the brackets actually render. |
 | ~~Crosspoint creation via GUI~~ | ✅ | Now covered by 4 tests: `split_polyline_at`, `CreateJunctionCommand` (join + undo), fork case, and the interactive drag-onto-shaft path. |
 | DFD diagram loading | Low | as_is.rsf is IDEF0-only. No DFD test file available. |
 | Unicode in RSF table values | Low | Russian text works, but CJK/emoji/RTL untested. |

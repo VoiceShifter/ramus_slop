@@ -60,6 +60,8 @@ ARROW_FIELDS = (
     "show_text",
     "show_tilda",
     "tilda_pos",
+    "start_tunnel",
+    "end_tunnel",
     "color",
     "stroke_style",
     "text_bounds",
@@ -1008,6 +1010,11 @@ class LiveMcpServer(QObject):
                 new["tilda_pos"] = float(args["tilda_pos"])
             if int(args.get("stroke_style", -1)) >= 0:
                 new["stroke_style"] = int(args["stroke_style"])
+            # Tunnel brackets: accept a name ("hard", "soft", "none", ...)
+            # or the enum's int value.
+            for key in ("start_tunnel", "end_tunnel"):
+                if args.get(key) is not None:
+                    new[key] = TunnelType.from_str(str(args[key]))
             if args.get("font_name"):
                 new["font_name"] = str(args["font_name"])
             if int(args.get("font_size", 0)) > 0:

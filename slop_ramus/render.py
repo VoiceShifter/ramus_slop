@@ -28,12 +28,14 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
+from slop_ramus.core.enums import PortSide, TunnelType
 from slop_ramus.core.geometry import FRectangle, Point
 from slop_ramus.core.visual_geometry import (
     THIN_STROKE,
     compute_arrowhead_from_shaft,
     compute_corner_arc,
     compute_tilda_geometry,
+    compute_tunnel_geometry,
     point_at_fraction,
 )
 
@@ -608,6 +610,46 @@ def _paint_activity(
         )
 
 
+def _paint_tunnels(
+    painter: Any, arr: dict[str, Any], pts: list[Point], color: Any
+) -> None:
+    """Draw ``[]`` / ``()`` tunnel brackets at whichever ends carry one.
+
+    A tunnel marks an arrow that crosses this level's boundary without being
+    drawn on the parent diagram: square brackets are HARD, rounded ones SOFT.
+    The geometry comes from the ported ``compute_tunnel_geometry``, which
+    returns already-sampled polylines for the rounded variants, so both kinds
+    draw the same way.
+    """
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QPen, QPolygonF
+
+    for type_key, side_key, point in (
+        ("start_tunnel", "start_side", pts[0]),
+        ("end_tunnel", "end_side", pts[-1]),
+    ):
+        name = str(arr.get(type_key) or "none").lower()
+        if name == "none":
+            continue
+        try:
+            tunnel = TunnelType.from_str(name)
+            side = PortSide.from_str(str(arr.get(side_key) or "left"))
+        except ValueError:
+            continue
+        geometry = compute_tunnel_geometry(point, side, tunnel)
+
+        pen = QPen(color, THIN_STROKE)
+        pen.setCosmetic(True)
+        pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for bracket in (geometry.bracket1_polyline, geometry.bracket2_polyline):
+            if len(bracket) >= 2:
+                painter.drawPolyline(
+                    QPolygonF([QPointF(p.x, p.y) for p in bracket])
+                )
+
+
 def _paint_tilda(
     painter: Any,
     arr: dict[str, Any],
@@ -732,6 +774,9 @@ def _paint_arrow(
         painter.setBrush(color)
         painter.drawPolygon(poly)
         painter.setBrush(Qt.BrushStyle.NoBrush)
+
+    # Tunnel brackets at either end (ArrowPainter.paintTunnel).
+    _paint_tunnels(painter, arr, pts, color)
 
     # Tilda: the squiggle that ties a displaced label back to its shaft.
     _paint_tilda(painter, arr, pts, dy, line_width, color)

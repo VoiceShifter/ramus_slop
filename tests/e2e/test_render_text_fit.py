@@ -518,6 +518,70 @@ def test_tilda_toggle_draws_squiggle(qapp) -> None:
     assert shaft_y == pytest.approx(266.6)
 
 
+def _tunnel_doc(start: str, end: str) -> dict:
+    return {
+        "model_name": "Tunnels",
+        "width": 800.0,
+        "height": 555.0,
+        "activities": [],
+        "arrows": [
+            {
+                "name": "Flow",
+                "points": [[100.0, 200.0], [400.0, 200.0]],
+                "end_type": "function",
+                "color": "#000000",
+                "show_text": False,
+                "start_tunnel": start,
+                "end_tunnel": end,
+                "start_side": "left",
+                "end_side": "right",
+            }
+        ],
+    }
+
+
+def _render_tunnel(doc: dict) -> QImage:
+    img = QImage(800, 555, QImage.Format.Format_ARGB32)
+    img.fill(QColor("#FFFFEB"))
+    painter = QPainter(img)
+    paint_sheet(painter, doc, 800.0, 555.0)
+    painter.end()
+    return img
+
+
+def test_tunnel_brackets_drawn_at_both_ends(qapp) -> None:
+    """Hard brackets are inked past each end; an untunneled arrow is clear.
+
+    ``compute_tunnel_geometry`` extends a bracket L=11pt beyond the endpoint
+    with a 5.5pt half-height, so the band just outside each end is empty when
+    there is no tunnel and inked when there is one.
+    """
+    dy = int(sheet_metrics(800.0, 555.0).client_y + 200.0)
+    left_band = (86, 99, dy - 5, dy + 6)
+    right_band = (401, 414, dy - 5, dy + 6)
+
+    plain = _render_tunnel(_tunnel_doc("none", "none"))
+    tunneled = _render_tunnel(_tunnel_doc("hard", "hard"))
+
+    assert _dark_pixels(plain, *left_band) == 0
+    assert _dark_pixels(plain, *right_band) == 0
+    assert _dark_pixels(tunneled, *left_band) > 5
+    assert _dark_pixels(tunneled, *right_band) > 5
+
+
+def test_soft_tunnel_uses_rounded_bracket(qapp) -> None:
+    """SOFT also inks the band, but with the rounded shape, so counts differ."""
+    dy = int(sheet_metrics(800.0, 555.0).client_y + 200.0)
+    right_band = (401, 414, dy - 5, dy + 6)
+
+    hard_px = _dark_pixels(_render_tunnel(_tunnel_doc("none", "hard")), *right_band)
+    soft_px = _dark_pixels(_render_tunnel(_tunnel_doc("none", "soft")), *right_band)
+
+    assert hard_px > 5
+    assert soft_px > 5
+    assert hard_px != soft_px
+
+
 def test_tilda_skipped_without_label_bounds(qapp) -> None:
     """Without real label bounds there is nothing to connect, so no squiggle."""
     doc = _tilda_doc(True)

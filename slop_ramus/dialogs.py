@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from slop_ramus.core.enums import TunnelType
 from slop_ramus.core.geometry import FRectangle
 from slop_ramus.core.metamodel import ActivityBox, ArrowSegment
 from slop_ramus.core.visual_geometry import LINE_STYLES
@@ -49,6 +50,15 @@ from slop_ramus.render import (
 # editor canvas' EditorCanvas._label_bounds default).
 DEFAULT_LABEL_W = 80.0
 DEFAULT_LABEL_H = 16.0
+
+# Tunnel brackets, in the original's notation: HARD is square, SOFT rounded
+# (SIMPLE_SOFT is the variant that does not propagate control attributes).
+TUNNEL_LABELS: dict[TunnelType, str] = {
+    TunnelType.NONE: "None",
+    TunnelType.HARD: "Hard  [ ]",
+    TunnelType.SOFT: "Soft  ( )",
+    TunnelType.SIMPLE_SOFT: "Soft local  ( )",
+}
 
 
 class _ColorButton(QPushButton):
@@ -209,6 +219,26 @@ class ArrowPropertiesDialog(QDialog):
         tilda_layout.addWidget(self._tilda_pos_spin)
         tilda_layout.addStretch(1)
 
+        # Tunnel brackets. The original edits one end at a time
+        # (ArrowTunnelDialog acts on the selected pin); an arrow can carry a
+        # bracket at either end, so offer both ends here.
+        tunnel_row = QWidget(self)
+        tunnel_layout = QHBoxLayout(tunnel_row)
+        tunnel_layout.setContentsMargins(0, 0, 0, 0)
+        self._tunnel_combos: dict[str, QComboBox] = {}
+        for key, label, current in (
+            ("start_tunnel", "Start:", segment.start_tunnel),
+            ("end_tunnel", "End:", segment.end_tunnel),
+        ):
+            combo = QComboBox(self)
+            for tunnel, text in TUNNEL_LABELS.items():
+                combo.addItem(text, int(tunnel))
+            combo.setCurrentIndex(max(0, combo.findData(int(current))))
+            tunnel_layout.addWidget(QLabel(label, tunnel_row))
+            tunnel_layout.addWidget(combo)
+            self._tunnel_combos[key] = combo
+        tunnel_layout.addStretch(1)
+
         self._color_button = _ColorButton(segment.color, self)
 
         self._style_combo = QComboBox(self)
@@ -307,6 +337,7 @@ class ArrowPropertiesDialog(QDialog):
         form.addRow("Label text:", self._text_edit)
         form.addRow("", self._show_text_check)
         form.addRow("Tilda:", tilda_row)
+        form.addRow("Tunnel:", tunnel_row)
         form.addRow("Color:", self._color_button)
         form.addRow("Line style:", self._style_combo)
         form.addRow("Font:", font_row)
@@ -358,6 +389,10 @@ class ArrowPropertiesDialog(QDialog):
             "show_text": self._show_text_check.isChecked(),
             "show_tilda": self._show_tilda_check.isChecked(),
             "tilda_pos": self._tilda_pos_spin.value(),
+            "start_tunnel": TunnelType(
+                self._tunnel_combos["start_tunnel"].currentData()
+            ),
+            "end_tunnel": TunnelType(self._tunnel_combos["end_tunnel"].currentData()),
             "color": self._color_button.color_name(),
             "stroke_style": self._style_combo.currentIndex(),
             "text_bounds": text_bounds,

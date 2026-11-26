@@ -26,7 +26,12 @@ from PySide6.QtCore import QEvent, QRectF, Qt
 from PySide6.QtGui import QFontMetrics, QMouseEvent
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
-from slop_ramus.core.enums import ConnectionType, CrosspointType, PortSide
+from slop_ramus.core.enums import (
+    ConnectionType,
+    CrosspointType,
+    PortSide,
+    TunnelType,
+)
 from slop_ramus.core.geometry import FRectangle, Point
 from slop_ramus.core.metamodel import ActivityBox, ArrowSegment, Diagram, Port
 from slop_ramus.dialogs import ActivityPropertiesDialog, ArrowPropertiesDialog
@@ -1160,6 +1165,8 @@ class _StubArrowDialog:
             "show_text": False,
             "show_tilda": True,
             "tilda_pos": 0.3,
+            "start_tunnel": TunnelType.HARD,
+            "end_tunnel": TunnelType.SOFT,
             "color": "#FF0000",
             "stroke_style": 5,
             "text_bounds": None,
@@ -1241,6 +1248,49 @@ def test_arrow_dialog_collects_values(qapp) -> None:
     assert values["text_bounds"] == FRectangle(24.0, ey, ew, eh)
 
 
+def test_arrow_dialog_collects_tunnels(qapp) -> None:
+    """Both ends offer None / Hard [] / Soft () / Soft local ()."""
+    from slop_ramus.core.enums import TunnelType
+
+    seg = _make_segment()
+    dlg = ArrowPropertiesDialog(None, seg)
+    values = dlg.values()
+    assert values["start_tunnel"] is TunnelType.NONE
+    assert values["end_tunnel"] is TunnelType.NONE
+
+    dlg._tunnel_combos["start_tunnel"].setCurrentIndex(
+        dlg._tunnel_combos["start_tunnel"].findData(int(TunnelType.HARD))
+    )
+    dlg._tunnel_combos["end_tunnel"].setCurrentIndex(
+        dlg._tunnel_combos["end_tunnel"].findData(int(TunnelType.SIMPLE_SOFT))
+    )
+    values = dlg.values()
+    assert values["start_tunnel"] is TunnelType.HARD
+    assert values["end_tunnel"] is TunnelType.SIMPLE_SOFT
+
+
+def test_tunnel_change_is_undoable(qapp) -> None:
+    """Setting a tunnel through the arrow command is one undo step."""
+    from slop_ramus.core.enums import TunnelType
+    from slop_ramus.editor import ArrowPropertiesCommand
+
+    seg = _make_segment()
+    old = {f: getattr(seg, f) for f in ArrowPropertiesCommand.FIELDS}
+    new = dict(old)
+    new["start_tunnel"] = TunnelType.HARD
+    new["end_tunnel"] = TunnelType.SOFT
+
+    cmd = ArrowPropertiesCommand(seg, old, new)
+    cmd.execute()
+    assert seg.start_tunnel is TunnelType.HARD
+    assert seg.end_tunnel is TunnelType.SOFT
+    assert seg.start_port.tunnel_type is TunnelType.HARD
+
+    cmd.undo()
+    assert seg.start_tunnel is TunnelType.NONE
+    assert seg.end_tunnel is TunnelType.NONE
+
+
 def test_arrow_dialog_keeps_unstored_bounds(qapp) -> None:
     """A segment without stored bounds keeps them unstored when the bounds
     fields are untouched (the label keeps rendering unclipped)."""
@@ -1320,10 +1370,14 @@ def test_edit_selected_arrow_applies_dialog_values(qapp, tmp_e2e_dir, monkeypatc
     assert seg.font_name == "Courier New"
     assert seg.font_size == 11
     assert seg.font_style == "italic"
+    assert seg.start_tunnel is TunnelType.HARD
+    assert seg.end_tunnel is TunnelType.SOFT
 
     win.undo()
     assert seg.text == "Flow"
     assert seg.show_tilda is False
+    assert seg.start_tunnel is TunnelType.NONE
+    assert seg.end_tunnel is TunnelType.NONE
     assert seg.stroke_style == 0
     assert seg.font_name == "Arial"
     assert seg.font_size == 8

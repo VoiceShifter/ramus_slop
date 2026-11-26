@@ -177,6 +177,33 @@ class ArrowSegment:
     def end_point(self) -> Point | None:
         return self.points[-1] if self.points else None
 
+    # Tunnel brackets live on a Port, but the arrow-level editor and the
+    # document format address them per END, so expose them under those names
+    # too. Keeping the port as the single source of truth avoids two copies
+    # drifting apart.
+
+    @property
+    def start_tunnel(self) -> TunnelType:
+        """Tunnel bracket type at the start end (``start_port.tunnel_type``)."""
+        return self.start_port.tunnel_type
+
+    @start_tunnel.setter
+    def start_tunnel(self, value: TunnelType | int) -> None:
+        self.start_port.tunnel_type = (
+            value if isinstance(value, TunnelType) else TunnelType(value)
+        )
+
+    @property
+    def end_tunnel(self) -> TunnelType:
+        """Tunnel bracket type at the end end (``end_port.tunnel_type``)."""
+        return self.end_port.tunnel_type
+
+    @end_tunnel.setter
+    def end_tunnel(self, value: TunnelType | int) -> None:
+        self.end_port.tunnel_type = (
+            value if isinstance(value, TunnelType) else TunnelType(value)
+        )
+
     def is_manhattan(self, tol: float = 1e-5) -> bool:
         """Verify that every consecutive pair of points is strictly Manhattan orthogonal."""
         if len(self.points) < 2:

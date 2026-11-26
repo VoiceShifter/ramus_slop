@@ -432,9 +432,8 @@ class ManhattanRouter:
         elif start_side == PortSide.LEFT:
             if p1.x + 2.0 * L < p2.x:
                 start_stub = Point(b_a.left - L, p1.y)
-        elif start_side == PortSide.RIGHT:
-            if p1.x + 2.0 * L > p2.x:
-                start_stub = Point(b_a.right + L, p1.y)
+        elif start_side == PortSide.RIGHT and p1.x + 2.0 * L > p2.x:
+            start_stub = Point(b_a.right + L, p1.y)
 
         if end_side == PortSide.RIGHT:
             if p2.x - L > p1.x:
@@ -445,9 +444,8 @@ class ManhattanRouter:
         elif end_side == PortSide.TOP:
             if p1.y + L > p2.y:
                 end_stub = Point(p2.x, b_b.top - L)
-        elif end_side == PortSide.BOTTOM:
-            if p1.y - L < p2.y:
-                end_stub = Point(p2.x, b_b.bottom + L)
+        elif end_side == PortSide.BOTTOM and p1.y - L < p2.y:
+            end_stub = Point(p2.x, b_b.bottom + L)
 
         mid_start = start_stub if start_stub is not None else p1
         mid_end = end_stub if end_stub is not None else p2

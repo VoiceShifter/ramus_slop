@@ -330,6 +330,12 @@ def diagram_to_doc(
                 "target": _port_to_doc_endpoint(s.end_port, diag),
                 "points": [p.to_list() for p in s.points],
                 "end_type": s.end_port.connection_type.name.lower(),
+                # Tunnel brackets are per end; the renderer needs the type
+                # and the face it sits on to orient the brackets.
+                "start_tunnel": s.start_port.tunnel_type.name.lower(),
+                "end_tunnel": s.end_port.tunnel_type.name.lower(),
+                "start_side": _side_name(s.start_port.side),
+                "end_side": _side_name(s.end_port.side),
                 "color": s.color,
                 "show_text": s.show_text,
                 "show_tilda": s.show_tilda,
@@ -917,6 +923,8 @@ class ArrowPropertiesCommand(GUICommand):
         "show_text",
         "show_tilda",
         "tilda_pos",
+        "start_tunnel",
+        "end_tunnel",
         "color",
         "stroke_style",
         "text_bounds",
@@ -941,6 +949,8 @@ class ArrowPropertiesCommand(GUICommand):
         self.segment.show_text = values["show_text"]
         self.segment.show_tilda = values["show_tilda"]
         self.segment.tilda_pos = values["tilda_pos"]
+        self.segment.start_tunnel = values["start_tunnel"]
+        self.segment.end_tunnel = values["end_tunnel"]
         self.segment.color = values["color"]
         self.segment.stroke_style = values["stroke_style"]
         self.segment.text_bounds = values["text_bounds"]
@@ -3494,6 +3504,8 @@ class EditorWindow(QMainWindow):
                 "show_text": seg.show_text,
                 "show_tilda": seg.show_tilda,
                 "tilda_pos": seg.tilda_pos,
+                "start_tunnel": seg.start_tunnel,
+                "end_tunnel": seg.end_tunnel,
                 "color": seg.color,
                 "stroke_style": seg.stroke_style,
                 "text_bounds": seg.text_bounds,

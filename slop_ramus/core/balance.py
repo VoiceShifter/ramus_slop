@@ -218,17 +218,26 @@ def validate_icom_balance(
         if not stream_name:
             continue
 
-        # Check start connection to target box (Output / outgoing)
-        if s.start_port and s.start_port.activity_id == target_box.id:
-            if s.start_port.tunnel_type == TunnelType.NONE:
-                side_str = port_side_to_str(s.start_port.side)
-                parent_boundary_list.append((stream_name, side_str))
+        # Check start connection to target box (Output / outgoing). A tunneled
+        # end is not part of this level's boundary.
+        if (
+            s.start_port
+            and s.start_port.activity_id == target_box.id
+            and s.start_port.tunnel_type == TunnelType.NONE
+        ):
+            parent_boundary_list.append(
+                (stream_name, port_side_to_str(s.start_port.side))
+            )
 
         # Check end connection to target box (Input, Control, Mechanism / incoming)
-        if s.end_port and s.end_port.activity_id == target_box.id:
-            if s.end_port.tunnel_type == TunnelType.NONE:
-                side_str = port_side_to_str(s.end_port.side)
-                parent_boundary_list.append((stream_name, side_str))
+        if (
+            s.end_port
+            and s.end_port.activity_id == target_box.id
+            and s.end_port.tunnel_type == TunnelType.NONE
+        ):
+            parent_boundary_list.append(
+                (stream_name, port_side_to_str(s.end_port.side))
+            )
 
     # 3. Collect child boundary arrows and count dangling sectors
     child_boundary_list: list[tuple[str, str]] = []
@@ -242,19 +251,26 @@ def validate_icom_balance(
         start_is_border = False
         start_side_str = ""
         # Boundary start port (Input, Control, Mechanism entry stub or pass-through entry)
-        if s.start_port and s.start_port.connection_type == ConnectionType.BORDER:
-            if s.start_port.tunnel_type == TunnelType.NONE:
-                start_is_border = True
-                start_side_str = port_side_to_str(s.start_port.side)
-                child_boundary_list.append((stream_name, start_side_str))
+        if (
+            s.start_port
+            and s.start_port.connection_type == ConnectionType.BORDER
+            and s.start_port.tunnel_type == TunnelType.NONE
+        ):
+            start_is_border = True
+            start_side_str = port_side_to_str(s.start_port.side)
+            child_boundary_list.append((stream_name, start_side_str))
 
         # Boundary end port (Output exit stub or pass-through exit)
-        if s.end_port and s.end_port.connection_type == ConnectionType.BORDER:
-            if s.end_port.tunnel_type == TunnelType.NONE:
-                end_side_str = port_side_to_str(s.end_port.side)
-                # Avoid duplicate registration when start_port and end_port share identical border side (mock stubs)
-                if not (start_is_border and start_side_str == end_side_str):
-                    child_boundary_list.append((stream_name, end_side_str))
+        if (
+            s.end_port
+            and s.end_port.connection_type == ConnectionType.BORDER
+            and s.end_port.tunnel_type == TunnelType.NONE
+        ):
+            end_side_str = port_side_to_str(s.end_port.side)
+            # Avoid duplicate registration when start_port and end_port share
+            # an identical border side (mock stubs).
+            if not (start_is_border and start_side_str == end_side_str):
+                child_boundary_list.append((stream_name, end_side_str))
 
     # 4. Reconcile exact matches and compute discrepancies via Multi-set / Counter
     remaining_parent = Counter(parent_boundary_list)
