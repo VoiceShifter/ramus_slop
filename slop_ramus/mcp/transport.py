@@ -276,9 +276,16 @@ def build_app(
             show_tilda: bool = False,
             tilda_pos: Annotated[float, Field(strict=False, ge=0.0, le=1.0)] = 0.5,
             stroke_style: Annotated[int, Field(strict=True, ge=0, le=20)] = 0,
+            start_tunnel: str = "none",
+            end_tunnel: str = "none",
         ) -> Result:
             """Add an arrow. Endpoints are {"type":"activity"|"border"|"junction",
             "side":"left"|"right"|"top"|"bottom", "activity_id"/"junction_id":...}.
+
+            start_tunnel/end_tunnel: "none" (default), "hard" ([]), "soft" (())
+            or "simple_soft". A tunnel is only drawn where the model allows it:
+            never at a junction, at a top-level border end, or on a box that has
+            no decomposition of its own.
 
             Without explicit points the desktop Manhattan router routes it,
             honouring ICOM direction (an input-side source flows into the box).
@@ -290,6 +297,7 @@ def build_app(
                 target=target, node=node, points=points, color=color,
                 show_text=show_text, show_tilda=show_tilda,
                 tilda_pos=tilda_pos, stroke_style=stroke_style,
+                start_tunnel=start_tunnel, end_tunnel=end_tunnel,
             )
 
         @server.tool(annotations=write)
@@ -311,9 +319,16 @@ def build_app(
             font_name: str = "",
             font_size: Annotated[int, Field(strict=True, ge=0, le=72)] = 0,
             font_style: str = "",
+            start_tunnel: str = "",
+            end_tunnel: str = "",
         ) -> Result:
             """Edit an arrow. Omitted/empty values keep the current setting;
-            explicit points replace the polyline (must stay orthogonal)."""
+            explicit points replace the polyline (must stay orthogonal).
+
+            start_tunnel/end_tunnel take "none", "hard", "soft" or
+            "simple_soft"; pass them only when the brackets should change.
+            Drawing them also needs the model to allow it (no junction, no
+            top-level border end, no box without decomposition)."""
             return await call(
                 "set_arrow",
                 expected_revision=expected_revision, arrow_id=arrow_id, node=node,
@@ -322,6 +337,7 @@ def build_app(
                 stroke_style=stroke_style, text_x=text_x, text_y=text_y,
                 text_width=text_width, text_height=text_height,
                 font_name=font_name, font_size=font_size, font_style=font_style,
+                start_tunnel=start_tunnel, end_tunnel=end_tunnel,
             )
 
         @server.tool(annotations=write)

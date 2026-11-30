@@ -39,6 +39,7 @@ from slop_ramus.core.enums import ConnectionType, PortSide, TunnelType
 from slop_ramus.core.geometry import FRectangle, Point
 from slop_ramus.core.metamodel import ActivityBox, ArrowSegment, Port
 from slop_ramus.core.router import route_arrow
+from slop_ramus.core.tunnels import effective_tunnel_type
 from slop_ramus.render import sheet_metrics
 
 if TYPE_CHECKING:
@@ -414,8 +415,9 @@ class LiveMcpServer(QObject):
             data["activity_id"] = port.activity_id
         if port.crosspoint_id:
             data["junction_id"] = port.crosspoint_id
-        if port.tunnel_type != TunnelType.NONE:
-            data["tunnel"] = port.tunnel_type.name.lower()
+        # The stored sector-border value. Real files store "hard" (0) for the
+        # ordinary case, so this is not what is drawn - see tunnel_drawn.
+        data["tunnel"] = port.tunnel_type.name.lower()
         return data
 
     def _activity(self, box: ActivityBox) -> dict[str, Any]:
@@ -433,7 +435,12 @@ class LiveMcpServer(QObject):
             "decomposition_id": box.decomposition_id,
         }
 
-    def _arrow(self, seg: ArrowSegment) -> dict[str, Any]:
+    def _arrow(self, diag: Any, seg: ArrowSegment) -> dict[str, Any]:
+        start = self._port(seg.start_port)
+        end = self._port(seg.end_port)
+        # What the renderer actually draws for each end, given the topology.
+        start["tunnel_drawn"] = effective_tunnel_type(diag, seg, True).name.lower()
+        end["tunnel_drawn"] = effective_tunnel_type(diag, seg, False).name.lower()
         return {
             "id": seg.id,
             "name": seg.text or seg.stream_name,
@@ -441,8 +448,8 @@ class LiveMcpServer(QObject):
             "color": seg.color,
             "stroke_style": seg.stroke_style,
             "points": [[p.x, p.y] for p in seg.points],
-            "start": self._port(seg.start_port),
-            "end": self._port(seg.end_port),
+            "start": start,
+            "end": end,
             "show_text": seg.show_text,
             "show_tilda": seg.show_tilda,
             "tilda_pos": seg.tilda_pos,
@@ -463,7 +470,7 @@ class LiveMcpServer(QObject):
             "width": diag.width,
             "height": diag.height,
             "activities": [self._activity(a) for a in diag.activities],
-            "arrows": [self._arrow(s) for s in diag.segments],
+            "arrows": [self._arrow(diag, s) for s in diag.segments],
             "crosspoints": [
                 {"id": c.id, "type": c.type.name.lower(), "is_dlevel": c.is_dlevel}
                 for c in diag.crosspoints
@@ -538,7 +545,7 @@ class LiveMcpServer(QObject):
                 return {"selection": self._activity(box), "node": diag.node_index}
             seg = diag.find_segment(sel)
             if seg is not None:
-                return {"selection": self._arrow(seg), "node": diag.node_index}
+                return {"selection": self._arrow(diag, seg), "node": diag.node_index}
             return {"selection": None}
 
         if operation == "find":
@@ -972,6 +979,9 @@ class LiveMcpServer(QObject):
                     diagram_width=diag.width,
                     diagram_height=client_h,
                 )
+            for port, key in ((start_port, "start_tunnel"), (end_port, "end_tunnel")):
+                if args.get(key):
+                    port.tunnel_type = TunnelType.from_str(str(args[key]))
             name = str(args["name"])
             arrow_id = self._unique_id(editor, diag, "s")
             stream_id = self._unique_id(editor, diag, "st")
@@ -1013,7 +1023,8 @@ class LiveMcpServer(QObject):
             # Tunnel brackets: accept a name ("hard", "soft", "none", ...)
             # or the enum's int value.
             for key in ("start_tunnel", "end_tunnel"):
-                if args.get(key) is not None:
+                # Empty means "keep": from_str("") would clear the tunnel.
+                if args.get(key):
                     new[key] = TunnelType.from_str(str(args[key]))
             if args.get("font_name"):
                 new["font_name"] = str(args["font_name"])

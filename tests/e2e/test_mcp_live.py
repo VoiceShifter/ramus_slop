@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from slop_ramus.core.enums import ConnectionType, PortSide
+from slop_ramus.core.enums import ConnectionType, PortSide, TunnelType
 from slop_ramus.core.geometry import FRectangle, Point
 from slop_ramus.core.metamodel import ActivityBox, ArrowSegment, Port
 from slop_ramus.editor import EditorWindow
@@ -100,8 +100,14 @@ def test_get_model_snapshot(model_window) -> None:
     assert diag["node_index"] == "A0"
     assert {a["name"] for a in diag["activities"]} == {"Receive Order", "Ship Order"}
     assert diag["arrows"][0]["name"] == "Flow"
+    # Both the stored sector-border value and what the renderer draws are
+    # reported: real files store "hard" for the ordinary case.
     assert diag["arrows"][0]["start"] == {
-        "type": "activity", "side": "right", "activity_id": "b1"
+        "type": "activity",
+        "side": "right",
+        "activity_id": "b1",
+        "tunnel": "none",
+        "tunnel_drawn": "none",
     }
     assert snap["view"]["active_node"] == "A0"
     # No file-system paths leak into the snapshot
@@ -789,4 +795,65 @@ def test_transport_advertises_guide_and_carries_instructions(model_window, qapp)
         assert any(r["uri"] == "ramus://guide" for r in listed)
     finally:
         server.stop()
+
+def test_add_arrow_accepts_tunnel_brackets(model_window) -> None:
+    """Tunnel options must be reachable through the advertised tool."""
+    result = call(
+        model_window.mcp,
+        "add_arrow",
+        name="Policy",
+        source={"type": "border", "side": "top"},
+        target={"type": "activity", "activity_id": "b1", "side": "top"},
+        start_tunnel="soft",
+        end_tunnel="hard",
+    )
+    seg = model_window.active_diagram().find_segment(result["arrow_id"])
+    assert seg is not None
+    assert seg.start_port.tunnel_type is TunnelType.SOFT
+    assert seg.end_port.tunnel_type is TunnelType.HARD
+
+
+def test_set_arrow_tunnels_set_and_keep(model_window) -> None:
+    call(model_window.mcp, "set_arrow", arrow_id="s1", start_tunnel="hard")
+    seg = model_window.active_diagram().find_segment("s1")
+    assert seg.start_port.tunnel_type is TunnelType.HARD
+
+    # An unrelated edit must not clear it: empty means "keep".
+    call(model_window.mcp, "set_arrow", arrow_id="s1", color="#123456")
+    assert seg.start_port.tunnel_type is TunnelType.HARD
+    assert seg.color == "#123456"
+
+    call(model_window.mcp, "set_arrow", arrow_id="s1", start_tunnel="none")
+    assert seg.start_port.tunnel_type is TunnelType.NONE
+
+
+def test_set_arrow_exposes_label_font(model_window) -> None:
+    call(
+        model_window.mcp,
+        "set_arrow",
+        arrow_id="s1",
+        font_name="Times New Roman",
+        font_size=11,
+        font_style="bold",
+        stroke_style=2,
+    )
+    seg = model_window.active_diagram().find_segment("s1")
+    assert (seg.font_name, seg.font_size, seg.font_style) == (
+        "Times New Roman",
+        11,
+        "bold",
+    )
+    assert seg.stroke_style == 2
+
+
+def test_arrows_report_stored_and_drawn_tunnel(model_window) -> None:
+    """Stored HARD is the ordinary default; drawn says whether it is shown."""
+    call(model_window.mcp, "set_arrow", arrow_id="s1", start_tunnel="hard")
+    snap = call(model_window.mcp, "get_model")
+    diag = snap["diagrams"][0]
+    arrow = next(a for a in diag["arrows"] if a["id"] == "s1")
+
+    assert arrow["start"]["tunnel"] == "hard"
+    # This diagram is the top level, so Ramus draws no bracket there.
+    assert arrow["start"]["tunnel_drawn"] == "none"
 

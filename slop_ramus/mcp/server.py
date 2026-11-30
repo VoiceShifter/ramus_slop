@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from slop_ramus.core.enums import ConnectionType, PortSide
+from slop_ramus.core.enums import ConnectionType, PortSide, TunnelType
 from slop_ramus.core.geometry import FRectangle, Point
 from slop_ramus.core.metamodel import ActivityBox, Port
 from slop_ramus.core.router import route_arrow
@@ -217,8 +217,11 @@ _TOOLS: list[dict[str, Any]] = [
         "name": "set_arrow_properties",
         "description": (
             "Update properties of an existing arrow (label text/position, "
-            "waypoints, tilda squiggle, color). Target by stream_name or "
-            "arrow_index. Upserts when not found."
+            "waypoints, tilda squiggle, color, stroke style, label font, and "
+            "tunnel brackets per end). Target by stream_name or arrow_index. "
+            "Upserts when not found. A tunnel is only drawn where the model "
+            "allows it: never at a junction, at a top-level border end, or on "
+            "a box without its own decomposition."
         ),
         "inputSchema": {
             "type": "object",
@@ -237,6 +240,18 @@ _TOOLS: list[dict[str, Any]] = [
                 "tilda_pos": {"type": "number"},
                 "transparent_label": {"type": "boolean"},
                 "color": {"type": "string"},
+                "stroke_style": {"type": "number"},
+                "font_name": {"type": "string"},
+                "font_size": {"type": "number"},
+                "font_style": {"type": "string"},
+                "start_tunnel": {
+                    "type": "string",
+                    "enum": ["none", "hard", "soft", "simple_soft"],
+                },
+                "end_tunnel": {
+                    "type": "string",
+                    "enum": ["none", "hard", "soft", "simple_soft"],
+                },
             },
             "required": ["file_path"],
         },
@@ -578,6 +593,8 @@ def _new_arrow(doc: dict[str, Any], spec: dict[str, Any], index: int) -> dict[st
     lx, ly, _, _ = default_label_rect(
         pts, len(name) * 5.5 + 8.0, 16.0, boxes
     )
+    for endpoint in (source, target):
+        endpoint.setdefault("tunnel", "none")
     return {
         "name": name,
         "source": source,
@@ -593,6 +610,11 @@ def _new_arrow(doc: dict[str, Any], spec: dict[str, Any], index: int) -> dict[st
         "text_height": _to_float(spec.get("text_height", 16.0), "text_height"),
         "transparent_label": bool(spec.get("transparent_label", False)),
         "color": spec.get("color", "#000000"),
+        "stroke_style": _to_int(spec.get("stroke_style", 0), "stroke_style"),
+        # Legacy Ramus DEFAULT_ARROW_FONT is Dialog 8pt.
+        "font_name": spec.get("font_name", "Arial"),
+        "font_size": _to_int(spec.get("font_size", 8), "font_size"),
+        "font_style": spec.get("font_style", "plain"),
     }
 
 
@@ -772,12 +794,20 @@ def _tool_set_arrow_properties(args: dict[str, Any]) -> tuple[list[dict[str, Any
     for k in (
         "points", "show_text", "show_tilda", "tilda_pos",
         "text_x", "text_y", "text_width", "text_height",
-        "transparent_label", "color",
+        "transparent_label", "color", "stroke_style",
+        "font_name", "font_size", "font_style",
     ):
         if k in args:
             target[k] = args[k]
     if "points" in args:
         target["points"] = _parse_points(args["points"])
+    # Tunnel brackets are stored per end, like Ramus' sector borders. "none"
+    # is the ordinary case; a bracket is only drawn where the model allows it.
+    for arg_key, end_key in (("start_tunnel", "source"), ("end_tunnel", "target")):
+        if args.get(arg_key):
+            target.setdefault(end_key, {})["tunnel"] = TunnelType.from_str(
+                str(args[arg_key])
+            ).name.lower()
     if "new_name" in args:
         target["name"] = args["new_name"]
     _save_doc(fp, doc)

@@ -2,6 +2,7 @@
   "pythonVersion": "3.12",
   "include": ["slop_ramus", "tests"],
   "extraPaths": [
-    "/home/username/.local/lib/python3.12/site-packages"
+    "/home/username/.local/lib/python3.12/site-packages",
+    "/usr/local/lib/python3.12/dist-packages"
   ]
 }
