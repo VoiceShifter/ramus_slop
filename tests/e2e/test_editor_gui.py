@@ -655,32 +655,6 @@ def test_editor_arrow_mode_two_clicks(qapp, tmp_e2e_dir, monkeypatch) -> None:
     win.set_mode("select")
 
 
-def test_mcp_staircase_defaults(tmp_e2e_dir) -> None:
-    """MCP create_diagram places activities without explicit x/y along the
-    dominance diagonal (no more boxes floating in the top-left corner)."""
-    import json
-
-    from slop_ramus.mcp.server import _tool_create_diagram
-
-    path = str(tmp_e2e_dir.file_path("staircase_model.rsf"))
-    _content, is_error = _tool_create_diagram(
-        {
-            "file_path": path,
-            "model_name": "Staircase",
-            "activities": [{"name": "A"}, {"name": "B"}, {"name": "C"}],
-        }
-    )
-    assert is_error is False
-    doc = json.loads(Path(path).read_text(encoding="utf-8"))
-    xs = [a["x"] for a in doc["activities"]]
-    ys = [a["y"] for a in doc["activities"]]
-    assert xs == [100.0, 300.0, 500.0]
-    assert ys == [50.0, 170.0, 290.0]
-    # Consecutive boxes keep a routing channel (no horizontal overlap)
-    for i in range(len(xs) - 1):
-        assert xs[i + 1] >= xs[i] + 160.0 + 30.0
-    # Strictly increasing diagonal
-    assert xs == sorted(xs) and ys == sorted(ys)
 
 
 def test_editor_snap_toggle(qapp, tmp_e2e_dir, monkeypatch) -> None:
@@ -2851,13 +2825,13 @@ def test_canvas_reuses_rendered_sheet_between_frames(qapp, monkeypatch) -> None:
     canvas = win.canvas
 
     renders: list[int] = []
-    real = editor_module._paint_scene
+    real = editor_module.paint_scene
 
     def counting(painter, doc, *args, **kwargs):
         renders.append(1)
         return real(painter, doc, *args, **kwargs)
 
-    monkeypatch.setattr(editor_module, "_paint_scene", counting)
+    monkeypatch.setattr(editor_module, "paint_scene", counting)
 
     canvas.grab()
     assert len(renders) == 1, "first paint must render the sheet"

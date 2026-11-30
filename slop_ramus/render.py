@@ -86,6 +86,10 @@ def default_label_rect(
 # Original Ramus constants
 SHEET_W = 800.0
 SHEET_H = 555.0
+
+# Default sheet size for a document that does not carry its own.
+CANVAS_WIDTH = 1100.0
+CANVAS_HEIGHT = 800.0
 TOP_FRACTION = 0.6  # TOP_PART_A = height / 5 * 0.6
 BOTTOM_FRACTION = 0.4  # BOTTOM_PART_A = height / 5 * 0.4
 
@@ -159,6 +163,14 @@ def sheet_metrics(width: float, height: float) -> SheetMetrics:
 def client_offset(width: float, height: float) -> float:
     """Y offset of the client area (i.e. the header height)."""
     return sheet_metrics(width, height).header_h
+
+
+def _to_float(val: Any, field: str) -> float:
+    """Coerce external input to float, raising a readable error."""
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        raise ValueError(f"Invalid numeric value for '{field}': {val!r}") from None
 
 
 def _num(val: Any, default: float) -> float:
@@ -938,3 +950,67 @@ def paint_sheet(
         number=number,
     )
     return m
+
+def paint_scene(
+    painter: Any,
+    doc: dict[str, Any],
+    width: float | None = None,
+    height: float | None = None,
+) -> None:
+    """Paint a complete IDEF0 sheet into any painter (widget, image, SVG)."""
+    paint_sheet(painter, doc, width, height)
+
+
+def render_doc(
+    doc: dict[str, Any],
+    fmt: str,
+    png_path: str | None,
+    svg_path: str | None,
+    w: float,
+    h: float,
+) -> None:
+    """Render a document to PNG and/or SVG files (offscreen Qt)."""
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QRectF, QSize
+    from PySide6.QtGui import QGuiApplication, QImage, QPainter
+    from PySide6.QtSvg import QSvgGenerator
+
+    if QGuiApplication.instance() is None:
+        QGuiApplication([])
+
+    if fmt in ("png", "both") and png_path:
+        parent = os.path.dirname(os.path.abspath(png_path))
+        try:
+            os.makedirs(parent, exist_ok=True)
+        except OSError as e:
+            raise RuntimeError(f"Cannot create directory for {png_path}: {e}") from e
+        img = QImage(int(w), int(h), QImage.Format.Format_ARGB32)
+        img.fill(0xFFFFFFFF)
+        painter = QPainter(img)
+        try:
+            paint_scene(painter, doc)
+        finally:
+            painter.end()
+        # PySide6 stubs declare `format: bytes`, but this runtime build rejects
+        # bytes and accepts str (as does the reference renderer in the tests).
+        if not img.save(str(png_path), "PNG"):  # type: ignore[arg-type]
+            raise RuntimeError(f"Failed to write PNG to {png_path}")
+
+    if fmt in ("svg", "both") and svg_path:
+        parent = os.path.dirname(os.path.abspath(svg_path))
+        try:
+            os.makedirs(parent, exist_ok=True)
+        except OSError as e:
+            raise RuntimeError(f"Cannot create directory for {svg_path}: {e}") from e
+        gen = QSvgGenerator()
+        gen.setFileName(str(svg_path))
+        gen.setSize(QSize(int(w), int(h)))
+        gen.setViewBox(QRectF(0.0, 0.0, w, h))
+        gen.setTitle(str(doc.get("model_name", "IDEF0 Diagram")))
+        painter = QPainter(gen)
+        try:
+            paint_scene(painter, doc)
+        finally:
+            painter.end()

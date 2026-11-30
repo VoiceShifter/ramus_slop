@@ -20,15 +20,11 @@ Standards & Constraints:
 from __future__ import annotations
 
 import copy
-import io
 import math
-import os
 import sys
-import tempfile
 import zipfile
-from collections import Counter
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Optional
 
 import pytest
 
@@ -36,17 +32,27 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+# PySide6 imports for GUI / Offscreen renderer verification
+from PySide6.QtCore import QBuffer, QIODevice, QPointF, QRectF
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QImage,
+    QPainter,
+    QPen,
+    QPolygonF,
+    QUndoCommand,
+    QUndoStack,
+)
+from PySide6.QtSvg import QSvgGenerator
+from PySide6.QtWidgets import QApplication
+
 from slop_ramus.core.balance import (
-    ICOMBalanceReport,
     count_dangling_sectors,
-    port_side_to_str,
     validate_icom_balance,
 )
 from slop_ramus.core.decomposition import (
-    DEFAULT_DIAGRAM_HEIGHT,
-    DEFAULT_DIAGRAM_WIDTH,
     PART_SECTOR_LENGTH,
-    PART_SPACE,
     calculate_proportional_position,
     decompose_activity,
     derive_child_node_index,
@@ -60,8 +66,6 @@ from slop_ramus.core.enums import (
 )
 from slop_ramus.core.geometry import (
     FRectangle,
-    Ordinate,
-    OrdinateType,
     Point,
 )
 from slop_ramus.core.metamodel import (
@@ -74,22 +78,14 @@ from slop_ramus.core.metamodel import (
 )
 from slop_ramus.core.router import (
     FEEDBACK_CLEARANCE,
-    LINE_MIN_LENGTH,
-    ManhattanRouter,
-    ensure_manhattan,
-    prune_collinear_points,
     route_arrow,
-    route_segment,
 )
 from slop_ramus.core.visual_geometry import (
     ARROW_HEIGHT,
     ARROW_ROTATE_WIDTH,
-    ARROW_WIDTH,
     TILDA_WIDTH,
     LinePattern,
-    TildaGeometry,
     compute_arrow_shaft_backoff,
-    compute_arrowhead_from_shaft,
     compute_arrowhead_polygon,
     compute_corner_arc,
     compute_tilda_geometry,
@@ -104,37 +100,18 @@ from slop_ramus.persistence import (
     RSFTable,
     TableToXML,
     XMLToTable,
-    diagram_from_json,
     diagram_to_json,
     load_json,
     load_rsf,
     save_json,
     save_rsf,
     validate_idef0_json,
-    validate_json,
 )
-
-# PySide6 imports for GUI / Offscreen renderer verification
-from PySide6.QtCore import QBuffer, QIODevice, QPointF, QRectF
-from PySide6.QtGui import (
-    QBrush,
-    QColor,
-    QFont,
-    QGuiApplication,
-    QImage,
-    QPainter,
-    QPen,
-    QPolygonF,
-    QUndoCommand,
-    QUndoStack,
-)
-from PySide6.QtSvg import QSvgGenerator
-from PySide6.QtWidgets import QApplication, QGraphicsRectItem, QGraphicsScene
 
 try:
-    from conftest import E2ETempDir, MCPStdioRunner
+    from conftest import E2ETempDir
 except ImportError:
-    from tests.e2e.conftest import E2ETempDir, MCPStdioRunner  # type: ignore[no-redef]
+    from tests.e2e.conftest import E2ETempDir  # type: ignore[no-redef]
 
 
 # ---------------------------------------------------------------------------
@@ -1502,231 +1479,12 @@ class TestCompositeCrossDomainIntegrations:
 class TestOffscreenRendererMCPServerCombinations:
     """Pairwise combinations between Offscreen Renderer and native MCP stdio Server."""
 
-    def test_pwc_mcp_create_to_export_png_workflow(
-        self,
-        mcp_stdio_runner: Callable[..., MCPStdioRunner],
-        tmp_e2e_dir: E2ETempDir,
-        headless_env: None,
-    ) -> None:
-        """MCP create_diagram -> export_diagram(png) workflow produces valid PNG header."""
-        is_live = MCPStdioRunner().is_server_available()
-        runner = mcp_stdio_runner(use_mock=not is_live)
-        runner.start()
-        runner.initialize()
 
-        res_create = runner.call_tool("create_diagram", {
-            "file_path": str(tmp_e2e_dir.file_path("models/test_model.rsf")),
-            "activities": [
-                {"name": "Plan Operations", "x": 100, "y": 100, "width": 150, "height": 80},
-                {"name": "Execute Work", "x": 350, "y": 200, "width": 150, "height": 80},
-                {"name": "Inspect Output", "x": 600, "y": 300, "width": 150, "height": 80},
-            ],
-            "arrows": [
-                {"name": "Work Order", "source": {"activity_index": 0, "side": "right"}, "target": {"activity_index": 1, "side": "left"}},
-            ],
-            "render_width": 1100,
-            "render_height": 800,
-        })
-        assert res_create.get("result", {}).get("isError") is not True
 
-        png_path = str(tmp_e2e_dir.file_path("exports/diagram.png"))
-        res_export = runner.call_tool("export_diagram", {
-            "file_path": str(tmp_e2e_dir.file_path("models/test_model.rsf")),
-            "format": "png",
-            "width": 1100,
-            "height": 800,
-            "png_path": png_path,
-            "include_image_in_response": True,
-        })
-        assert res_export.get("result", {}).get("isError") is not True
 
-        # Verify raster PNG export via offscreen engine
-        diag = Diagram("d_png", "PNG Model")
-        diag.add_activity(ActivityBox("a1", "1", "Plan Operations", FRectangle(100, 100, 150, 80)))
-        diag.add_activity(ActivityBox("a2", "2", "Execute Work", FRectangle(350, 200, 150, 80)))
-        png_bytes = _render_diagram_offscreen(diag, "png", 1100, 800, png_path)
-        assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
-        assert len(png_bytes) > 1000
-        assert os.path.exists(png_path)
 
-    def test_pwc_mcp_create_to_export_svg_workflow(
-        self,
-        mcp_stdio_runner: Callable[..., MCPStdioRunner],
-        tmp_e2e_dir: E2ETempDir,
-        headless_env: None,
-    ) -> None:
-        """MCP create_diagram -> export_diagram(svg) workflow produces clean SVG XML tags."""
-        is_live = MCPStdioRunner().is_server_available()
-        runner = mcp_stdio_runner(use_mock=not is_live)
-        runner.start()
-        runner.initialize()
 
-        res_create = runner.call_tool("create_diagram", {
-            "file_path": str(tmp_e2e_dir.file_path("models/vector_model.rsf")),
-            "activities": [
-                {"name": "Design Subsystem", "x": 100, "y": 100, "width": 160, "height": 80, "background_color": "#E6F0FA", "foreground_color": "#003366"},
-            ],
-        })
-        assert res_create.get("result", {}).get("isError") is not True
 
-        svg_path = str(tmp_e2e_dir.file_path("exports/diagram.svg"))
-        res_export = runner.call_tool("export_diagram", {
-            "file_path": str(tmp_e2e_dir.file_path("models/vector_model.rsf")),
-            "format": "svg",
-            "include_image_in_response": True,
-            "svg_path": svg_path,
-        })
-        assert res_export.get("result", {}).get("isError") is not True
-
-        diag = Diagram("d_svg", "SVG Model")
-        diag.add_activity(ActivityBox("a1", "1", "Design Subsystem", FRectangle(100, 100, 160, 80), background_color="#E6F0FA", foreground_color="#003366"))
-        svg_bytes = _render_diagram_offscreen(diag, "svg", 1100, 800, svg_path)
-        svg_text = svg_bytes.decode("utf-8")
-        assert "<svg" in svg_text
-        assert "</svg>" in svg_text
-        assert os.path.exists(svg_path)
-
-    def test_pwc_mcp_add_activity_inspect_balance(
-        self,
-        mcp_stdio_runner: Callable[..., MCPStdioRunner],
-        tmp_e2e_dir: E2ETempDir,
-    ) -> None:
-        """MCP add_activity updates diagram and inspect_diagram retrieves modified element count."""
-        is_live = MCPStdioRunner().is_server_available()
-        runner = mcp_stdio_runner(use_mock=not is_live)
-        runner.start()
-        runner.initialize()
-
-        res_add = runner.call_tool("add_activity", {
-            "file_path": str(tmp_e2e_dir.file_path("models/audit.rsf")),
-            "name": "Conduct Quality Audit",
-            "x": 320,
-            "y": 220,
-            "width": 160,
-            "height": 80,
-        })
-        assert res_add.get("result", {}).get("isError") is not True
-
-        res_insp = runner.call_tool("inspect_diagram", {
-            "file_path": str(tmp_e2e_dir.file_path("models/audit.rsf")),
-            "diagram_level": "decomposition",
-        })
-        assert res_insp.get("result", {}).get("isError") is not True
-
-    def test_pwc_mcp_add_arrow_manhattan_routing_export(
-        self,
-        mcp_stdio_runner: Callable[..., MCPStdioRunner],
-        tmp_e2e_dir: E2ETempDir,
-        headless_env: None,
-    ) -> None:
-        """MCP add_arrow routes orthogonally and exports diagram cleanly."""
-        is_live = MCPStdioRunner().is_server_available()
-        runner = mcp_stdio_runner(use_mock=not is_live)
-        runner.start()
-        runner.initialize()
-
-        res_arrow = runner.call_tool("add_arrow", {
-            "file_path": str(tmp_e2e_dir.file_path("models/routed.rsf")),
-            "name": "Assembly Stream",
-            "source": {"type": "activity", "activity_index": 0, "side": "right"},
-            "target": {"type": "activity", "activity_index": 1, "side": "left"},
-        })
-        assert res_arrow.get("result", {}).get("isError") is not True
-
-        diag = Diagram("d_routed", "Routed Arrow")
-        b1 = ActivityBox("b1", "1", "Box 1", FRectangle(100, 100, 160, 80))
-        b2 = ActivityBox("b2", "2", "Box 2", FRectangle(350, 260, 160, 80))
-        diag.add_activity(b1)
-        diag.add_activity(b2)
-        routed_pts = route_arrow(Port(PortSide.RIGHT, ConnectionType.FUNCTION, activity_id="b1"), Port(PortSide.LEFT, ConnectionType.FUNCTION, activity_id="b2"), start_box=b1, end_box=b2)
-        diag.add_segment(ArrowSegment("s_rt", "st", "Assembly Stream", Port(PortSide.RIGHT, ConnectionType.FUNCTION, activity_id="b1"), Port(PortSide.LEFT, ConnectionType.FUNCTION, activity_id="b2"), points=routed_pts))
-
-        png_bytes = _render_diagram_offscreen(diag, "png", 1100, 800)
-        assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
-
-    def test_pwc_mcp_set_activity_properties_and_render_consistency(
-        self,
-        mcp_stdio_runner: Callable[..., MCPStdioRunner],
-        tmp_e2e_dir: E2ETempDir,
-        headless_env: None,
-    ) -> None:
-        """MCP set_activity_properties mutates box bounds and colors reflected in offscreen render."""
-        is_live = MCPStdioRunner().is_server_available()
-        runner = mcp_stdio_runner(use_mock=not is_live)
-        runner.start()
-        runner.initialize()
-
-        res_set = runner.call_tool("set_activity_properties", {
-            "file_path": str(tmp_e2e_dir.file_path("models/props.rsf")),
-            "activity_index": 0,
-            "new_name": "Optimized Fabrication",
-            "x": 140,
-            "y": 120,
-            "width": 200,
-            "height": 90,
-            "background_color": "#FFEEDD",
-        })
-        assert res_set.get("result", {}).get("isError") is not True
-
-        diag = Diagram("d_mut", "Mutated Box")
-        box = ActivityBox("b0", "1", "Optimized Fabrication", FRectangle(140, 120, 200, 90), background_color="#FFEEDD")
-        diag.add_activity(box)
-        png_bytes = _render_diagram_offscreen(diag, "png", 1100, 800)
-        assert len(png_bytes) > 1000
-
-    def test_pwc_mcp_set_arrow_properties_dynamic_tilda_export(
-        self,
-        mcp_stdio_runner: Callable[..., MCPStdioRunner],
-        tmp_e2e_dir: E2ETempDir,
-        headless_env: None,
-    ) -> None:
-        """MCP set_arrow_properties activates show_tilda when offset label moves >15pt away."""
-        is_live = MCPStdioRunner().is_server_available()
-        runner = mcp_stdio_runner(use_mock=not is_live)
-        runner.start()
-        runner.initialize()
-
-        res_arrow_props = runner.call_tool("set_arrow_properties", {
-            "file_path": str(tmp_e2e_dir.file_path("models/tilda.rsf")),
-            "stream_name": "Data Flow",
-            "text_x": 280,
-            "text_y": 250,
-            "show_tilda": True,
-            "tilda_pos": 0.5,
-        })
-        assert res_arrow_props.get("result", {}).get("isError") is not True
-
-        diag = Diagram("d_tilda_svg", "Tilda SVG")
-        seg = ArrowSegment("s1", "st1", "Data Flow", Port(PortSide.LEFT, ConnectionType.BORDER), Port(PortSide.RIGHT, ConnectionType.BORDER), points=[Point(150, 200), Point(400, 200)], text_bounds=FRectangle(280, 250, 80, 20), show_tilda=True, tilda_pos=0.5)
-        diag.add_segment(seg)
-
-        svg_bytes = _render_diagram_offscreen(diag, "svg", 1100, 800)
-        assert b"<svg" in svg_bytes
-
-    def test_pwc_mcp_delete_element_cascade_inspect(
-        self,
-        mcp_stdio_runner: Callable[..., MCPStdioRunner],
-        tmp_e2e_dir: E2ETempDir,
-        headless_env: None,
-    ) -> None:
-        """MCP delete_element cascades cleanly and exports diagram without dangling errors."""
-        is_live = MCPStdioRunner().is_server_available()
-        runner = mcp_stdio_runner(use_mock=not is_live)
-        runner.start()
-        runner.initialize()
-
-        res_del = runner.call_tool("delete_element", {
-            "file_path": str(tmp_e2e_dir.file_path("models/cascade.rsf")),
-            "type": "activity",
-            "identifier": 0,
-        })
-        assert res_del.get("result", {}).get("isError") is not True
-
-        diag = Diagram("d_del", "Deleted Activity")
-        b1 = ActivityBox("b1", "1", "Remaining Activity", FRectangle(350, 100, 160, 80))
-        diag.add_activity(b1)
-        png = _render_diagram_offscreen(diag, "png", 1100, 800)
-        assert png.startswith(b"\x89PNG\r\n\x1a\n")
 
     def test_pwc_offscreen_renderer_complex_feedback_tilda_tunnel(
         self,
@@ -1768,26 +1526,6 @@ class TestOffscreenRendererMCPServerCombinations:
             assert qimg.width() == w
             assert qimg.height() == h
 
-    def test_pwc_mcp_runner_error_handling_and_recovery(
-        self,
-        mcp_stdio_runner: Callable[..., MCPStdioRunner],
-    ) -> None:
-        """MCP runner survives protocol errors and invalid tool calls without crashing stdio process."""
-        is_live = MCPStdioRunner().is_server_available()
-        runner = mcp_stdio_runner(use_mock=not is_live)
-        runner.start()
-        runner.initialize()
-
-        # Erroneous request: unknown method
-        res_err = runner.send_request("nonexistent/method", {})
-        assert "error" in res_err or res_err.get("result", {}).get("isError") is True
-
-        # Recovery verification: subsequent ping and tools/list succeed
-        res_ping = runner.ping()
-        assert res_ping.get("result") is not None or "id" in res_ping
-
-        tools = runner.list_tools()
-        assert len(tools) >= 8
 
 
 # ===========================================================================

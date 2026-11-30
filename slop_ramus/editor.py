@@ -111,7 +111,6 @@ from slop_ramus.dialogs import (
     ArrowPropertiesDialog,
 )
 from slop_ramus.logs import configure as configure_logging
-from slop_ramus.mcp.server import _paint_scene
 from slop_ramus.persistence import (
     load_json,
     load_rsf_with_archive,
@@ -125,6 +124,7 @@ from slop_ramus.render import (
     SHEET_BG,
     client_offset,
     effective_label_bounds,
+    paint_scene,
     qfont,
     sheet_metrics,
 )
@@ -2201,7 +2201,7 @@ class EditorCanvas(QWidget):
         try:
             painter.translate(ox, oy)
             painter.scale(scale, scale)
-            _paint_scene(
+            paint_scene(
                 painter,
                 diagram_to_doc(diag, line_width=self._win.line_width),
                 diag.width,
@@ -4437,7 +4437,7 @@ class EditorWindow(QMainWindow):
         if not base_dir:
             return
         try:
-            from slop_ramus.mcp.server import _render_doc
+            from slop_ramus.render import render_doc
 
             exported = []
             for diag in self._root.all_diagrams():
@@ -4446,7 +4446,7 @@ class EditorWindow(QMainWindow):
                 out_path = str(P(base_dir) / f"{safe}.{fmt}")
                 png_path = out_path if fmt in ("png", "both") else None
                 svg_path = out_path if fmt in ("svg", "both") else None
-                _render_doc(
+                render_doc(
                     diagram_to_doc(diag),
                     fmt,
                     png_path,
@@ -4464,7 +4464,7 @@ class EditorWindow(QMainWindow):
             )
 
     def _export_dialog(self, fmt: str) -> None:
-        from slop_ramus.mcp.server import _render_doc
+        from slop_ramus.render import render_doc
 
         suggested = ""
         if self._path:
@@ -4479,7 +4479,7 @@ class EditorWindow(QMainWindow):
         try:
             png_path = path if fmt in ("png", "both") else None
             svg_path = path if fmt in ("svg", "both") else None
-            _render_doc(
+            render_doc(
                 diagram_to_doc(self.active_diagram()),
                 fmt,
                 png_path,

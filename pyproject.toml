@@ -42,7 +42,6 @@ dev = [
 [project.scripts]
 slop-ramus = "slop_ramus.editor:main"
 slop-ramus-viewer = "slop_ramus.viewer:main"
-slop-ramus-mcp = "slop_ramus.mcp.server:main"
 
 [tool.setuptools]
 packages = ["slop_ramus", "slop_ramus.core", "slop_ramus.persistence", "slop_ramus.mcp"]

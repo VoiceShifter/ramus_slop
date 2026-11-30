@@ -16,21 +16,23 @@ import io
 import json
 import math
 import os
-import sys
 import xml.etree.ElementTree as ET
 import zipfile
-from pathlib import Path
-from typing import Any, Callable, Dict, List
+from typing import Any, Dict
 
 import pytest
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QRectF
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QUndoCommand, QUndoStack
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+from PySide6.QtGui import (
+    QColor,
+    QGuiApplication,
+    QImage,
+    QPainter,
+    QUndoCommand,
+    QUndoStack,
+)
 
 from slop_ramus.core.balance import (
-    ICOMBalanceReport,
     count_dangling_sectors,
-    port_side_to_str,
-    validate_icom_balance,
 )
 from slop_ramus.core.decomposition import (
     PART_SECTOR_LENGTH,
@@ -41,7 +43,14 @@ from slop_ramus.core.decomposition import (
 )
 from slop_ramus.core.enums import ConnectionType, CrosspointType, PortSide, TunnelType
 from slop_ramus.core.geometry import FRectangle, Ordinate, OrdinateType, Point
-from slop_ramus.core.metamodel import ActivityBox, ArrowSegment, Crosspoint, Diagram, Port, Stream
+from slop_ramus.core.metamodel import (
+    ActivityBox,
+    ArrowSegment,
+    Crosspoint,
+    Diagram,
+    Port,
+    Stream,
+)
 from slop_ramus.core.router import prune_collinear_points, route_arrow
 from slop_ramus.core.visual_geometry import (
     ARROW_HEIGHT,
@@ -69,31 +78,20 @@ from slop_ramus.persistence.json_persistence import (
 from slop_ramus.persistence.rsf_archive import (
     APPLICATION_VERSION,
     PropertiesCodec,
-    RSFArchive,
-    RSFMetamodelMapper,
-    color_hex_to_int32,
-    int32_to_color_hex,
     load_rsf,
     open_rsf,
-    save_rsf,
 )
 from slop_ramus.persistence.rsf_bytea import decode_bytea, encode_bytea
 from slop_ramus.persistence.rsf_xml import (
-    RSFField,
     RSFTable,
     TableToXML,
     XMLToTable,
-    format_rsf_date,
-    parse_field_value,
-    parse_rsf_date,
-    serialize_field_value,
 )
 
 try:
     from conftest import (
         ByteACodec,
         E2ETempDir,
-        MCPStdioRunner,
         build_synthetic_rsf_v1,
         build_synthetic_rsf_v2,
         decode_bytea_hex,
@@ -104,12 +102,10 @@ except ImportError:
     from tests.e2e.conftest import (  # type: ignore[no-redef]
         ByteACodec,
         E2ETempDir,
-        MCPStdioRunner,
         build_synthetic_rsf_v1,
         build_synthetic_rsf_v2,
         decode_bytea_hex,
         encode_bytea_hex,
-        reference_icom_validator,
     )
 
 
@@ -1637,338 +1633,20 @@ class TestF26OffscreenSVGRenderer:
 # PART 5: MCP DIAGRAM TOOLS (Features F27–F34)
 # ===========================================================================
 
-class TestF27MCPCreateDiagram:
-    """Boundary test specifications for Feature F27: MCP create_diagram."""
-
-    def test_f27_mcp_create_diagram_empty_filepath(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 27.1: Empty or whitespace file_path rejected."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("create_diagram", {"file_path": ""})
-            assert "result" in resp
-
-    def test_f27_mcp_create_diagram_duplicate_activity_names(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 27.2: Duplicate activity names handled safely."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            acts = [{"name": "Analyze Requirements"}, {"name": "Analyze Requirements"}]
-            resp = runner.call_tool("create_diagram", {"activities": acts})
-            assert "result" in resp
-
-    def test_f27_mcp_create_diagram_negative_zero_canvas_size(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 27.3: Zero or negative canvas size clamped/rejected."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("create_diagram", {"render_width": 0, "render_height": -600})
-            assert "result" in resp
-
-    def test_f27_mcp_create_diagram_invalid_decomposition_type(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 27.4: Invalid decomposition type rejected."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("create_diagram", {"decomposition_type": "BPMN_FLOW"})
-            assert "result" in resp
-
-    def test_f27_mcp_create_diagram_default_context_generation_empty_activities(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner]
-    ) -> None:
-        """Test 27.5: Empty activities list generates default A-0 context box."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("create_diagram", {"activities": [], "base_activity_name": "Context Root"})
-            assert "result" in resp
 
 
-class TestF28MCPInspectDiagram:
-    """Boundary test specifications for Feature F28: MCP inspect_diagram."""
-
-    def test_f28_mcp_inspect_diagram_nonexistent_file(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 28.1: Inspecting nonexistent file returns error."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("inspect_diagram", {"file_path": "missing_model.rsf"})
-            assert "result" in resp
-
-    def test_f28_mcp_inspect_diagram_corrupted_zero_byte_file(
-        self, tmp_e2e_dir: E2ETempDir, mcp_stdio_runner: Callable[..., MCPStdioRunner]
-    ) -> None:
-        """Test 28.2: Inspecting 0-byte corrupt file handled cleanly."""
-        p = tmp_e2e_dir.write_bytes("corrupt.rsf", b"")
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("inspect_diagram", {"file_path": str(p)})
-            assert "result" in resp
-
-    def test_f28_mcp_inspect_diagram_undecomposed_context_only(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 28.3: Undecomposed diagram queried with level='decomposition'."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("inspect_diagram", {"diagram_level": "decomposition"})
-            assert "result" in resp
-
-    def test_f28_mcp_inspect_diagram_invalid_level_parameter(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 28.4: Invalid level parameter outside permitted enum."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("inspect_diagram", {"diagram_level": "invalid_level_xyz"})
-            assert "result" in resp
-
-    def test_f28_mcp_inspect_diagram_deep_hierarchy_leaf(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 28.5: Inspecting deep hierarchy leaf returns localized elements."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("inspect_diagram", {"diagram_level": "A21"})
-            assert "result" in resp
 
 
-class TestF29MCPAddActivity:
-    """Boundary test specifications for Feature F29: MCP add_activity."""
-
-    def test_f29_mcp_add_activity_negative_zero_dimensions(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 29.1: Zero or negative dimensions clamped to >= 80x50."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("add_activity", {"width": -80, "height": 0})
-            assert "result" in resp
-
-    def test_f29_mcp_add_activity_below_minimum_dimensions_80x50(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 29.2: Dimensions below 80x50 clamped."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("add_activity", {"width": 40, "height": 30})
-            assert "result" in resp
-
-    def test_f29_mcp_add_activity_negative_canvas_coordinates(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 29.3: Negative canvas coordinates clamped to >= 0."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("add_activity", {"x": -150.0, "y": -75.0})
-            assert "result" in resp
-
-    def test_f29_mcp_add_activity_empty_whitespace_name(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 29.4: Blank or whitespace activity name rejected."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("add_activity", {"name": "   "})
-            assert "result" in resp
-
-    def test_f29_mcp_add_activity_exceeding_fips_limit_7th_box(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 29.5: 7th box in decomposition flags FIPS 183 rule of 3-6 violation."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("add_activity", {"name": "7th Box"})
-            assert "result" in resp
-
-    def test_f29_mcp_add_activity_code_auto_numbering_boundary(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 29.6: Sequential auto-numbering of activity codes."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("add_activity", {"name": "Auto Numbered"})
-            assert "result" in resp
 
 
-class TestF30MCPSetActivityProperties:
-    """Boundary test specifications for Feature F30: MCP set_activity_properties."""
-
-    def test_f30_mcp_set_activity_properties_nonexistent_activity(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 30.1: Nonexistent activity target returns error."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("set_activity_properties", {"activity_index": 999})
-            assert "result" in resp
-
-    def test_f30_mcp_set_activity_properties_empty_new_name(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 30.2: Empty new_name rejected."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("set_activity_properties", {"new_name": ""})
-            assert "result" in resp
-
-    def test_f30_mcp_set_activity_properties_invalid_color_format(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 30.3: Invalid color format rejected or defaulted."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("set_activity_properties", {"background_color": "NOT_A_COLOR"})
-            assert "result" in resp
-
-    def test_f30_mcp_set_activity_properties_resize_below_minimum(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 30.4: Resizing below 80x50 clamped."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("set_activity_properties", {"width": 30, "height": 20})
-            assert "result" in resp
-
-    def test_f30_mcp_set_activity_properties_extreme_font_size(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 30.5: Font size <= 0 or extreme clamped to [6, 72]."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("set_activity_properties", {"font_size": 500})
-            assert "result" in resp
 
 
-class TestF31MCPAddArrow:
-    """Boundary test specifications for Feature F31: MCP add_arrow."""
-
-    def test_f31_mcp_add_arrow_nonexistent_source_target_box(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 31.1: Connecting to nonexistent source or target returns error."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("add_arrow", {"source": {"type": "activity", "activity_index": 99}})
-            assert "result" in resp
-
-    def test_f31_mcp_add_arrow_invalid_port_side(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 31.2: Invalid port side string rejected."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("add_arrow", {"source": {"type": "activity", "side": "diagonal"}})
-            assert "result" in resp
-
-    def test_f31_mcp_add_arrow_non_orthogonal_waypoints_rejected(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 31.3: Diagonal waypoints rejected or rectified."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("add_arrow", {"points": [[100, 100], [200, 150]]})
-            assert "result" in resp
-
-    def test_f31_mcp_add_arrow_self_referencing_same_port(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 31.4: Arrow connecting same box same port side rejected."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("add_arrow", {
-                "source": {"type": "activity", "activity_index": 0, "side": "right"},
-                "target": {"type": "activity", "activity_index": 0, "side": "right"},
-            })
-            assert "result" in resp
-
-    def test_f31_mcp_add_arrow_empty_name(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 31.5: Arrow with empty name rejected."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("add_arrow", {"name": ""})
-            assert "result" in resp
 
 
-class TestF32MCPSetArrowProperties:
-    """Boundary test specifications for Feature F32: MCP set_arrow_properties."""
-
-    def test_f32_mcp_set_arrow_properties_nonexistent_arrow(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 32.1: Nonexistent arrow index returns error."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("set_arrow_properties", {"arrow_index": 999})
-            assert "result" in resp
-
-    def test_f32_mcp_set_arrow_properties_tilda_pos_clamping(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 32.2: tilda_pos clamped to [0.0, 1.0]."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("set_arrow_properties", {"tilda_pos": -0.5})
-            assert "result" in resp
-
-    def test_f32_mcp_set_arrow_properties_non_orthogonal_points_rejected(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner]
-    ) -> None:
-        """Test 32.3: Non-orthogonal replacement waypoints rejected."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("set_arrow_properties", {"points": [[50, 50], [120, 80], [200, 80]]})
-            assert "result" in resp
-
-    def test_f32_mcp_set_arrow_properties_extreme_label_offset(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 32.4: Extreme label offset handled safely."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("set_arrow_properties", {"text_x": -8000, "text_y": -8000})
-            assert "result" in resp
-
-    def test_f32_mcp_set_arrow_properties_zero_dimension_label_bounds(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner]
-    ) -> None:
-        """Test 32.5: Zero dimension label bounds auto-calculated."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("set_arrow_properties", {"text_width": 0, "text_height": 0})
-            assert "result" in resp
 
 
-class TestF33MCPDeleteElement:
-    """Boundary test specifications for Feature F33: MCP delete_element."""
-
-    def test_f33_mcp_delete_element_nonexistent_identifier(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 33.1: Nonexistent identifier returns error."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("delete_element", {"type": "activity", "identifier": "NoSuchBox"})
-            assert "result" in resp
-
-    def test_f33_mcp_delete_element_invalid_type_enum(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 33.2: Invalid type enum outside ['activity', 'arrow'] rejected."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("delete_element", {"type": "table_row"})
-            assert "result" in resp
-
-    def test_f33_mcp_delete_element_activity_cascades_arrows(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 33.3: Deleting activity cascades to detach/delete connected arrows."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("delete_element", {"type": "activity", "identifier": "act_1"})
-            assert "result" in resp
-
-    def test_f33_mcp_delete_element_root_context_box_forbidden(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 33.4: Deleting root context box (A-0) forbidden."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("delete_element", {"type": "activity", "identifier": "A-0", "diagram_level": "context"})
-            assert "result" in resp
-
-    def test_f33_mcp_delete_element_crosspoint_branch_segment(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 33.5: Deleting child branch segment keeps trunk arrow intact."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("delete_element", {"type": "arrow", "identifier": "branch_1"})
-            assert "result" in resp
 
 
-class TestF34MCPExportDiagram:
-    """Boundary test specifications for Feature F34: MCP export_diagram."""
-
-    def test_f34_mcp_export_diagram_nonexistent_file(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 34.1: Exporting nonexistent file returns error."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("export_diagram", {"file_path": "does_not_exist.rsf"})
-            assert "result" in resp
-
-    def test_f34_mcp_export_diagram_invalid_format_enum(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 34.2: Invalid format outside ['png', 'svg', 'both'] rejected."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("export_diagram", {"format": "pdf"})
-            assert "result" in resp
-
-    def test_f34_mcp_export_diagram_unwritable_path(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 34.3: Unwritable export destination path handled safely."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("export_diagram", {"png_path": "/proc/read_only_fake.png"})
-            assert "result" in resp
-
-    def test_f34_mcp_export_diagram_zero_dimensions(self, mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-        """Test 34.4: Zero dimensions clamped to default (1100x800)."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("export_diagram", {"width": 0, "height": 0})
-            assert "result" in resp
-
-    def test_f34_mcp_export_diagram_empty_canvas_renders_title_block(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner]
-    ) -> None:
-        """Test 34.5: Empty canvas renders valid bytes including title block."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool("export_diagram", {"format": "png"})
-            assert "result" in resp
 
 
 # ===========================================================================

@@ -135,21 +135,11 @@ upstream spelling *is* the compatibility guarantee.
 | Click-to-inspect (boxes, arrows) | ✅ | |
 | PNG/SVG export | ✅ | |
 
-### MCP server (`slop_ramus/mcp/server.py`)
+### MCP server
 
-| Feature | Status | Notes |
-|---------|--------|-------|
-| create_diagram | ✅ | Seeds activities + arrows, optional PNG/SVG export |
-| inspect_diagram | ✅ | Full JSON structure + ICOM balance report |
-| add_activity | ✅ | Auto-creates file |
-| set_activity_properties | ✅ | Upsert semantics |
-| add_arrow | ✅ | Manhattan routing, endpoint descriptors |
-| set_arrow_properties | ✅ | Upsert semantics |
-| delete_element | ✅ | Idempotent |
-| export_diagram | ✅ | PNG/SVG, optional SVG in response |
-
-The table above is the **headless stdio server** (`python -m slop_ramus.mcp.server`).
-It operates on a document JSON file, so it works without a GUI.
+The headless stdio server (`slop_ramus/mcp/server.py`) was removed: it could
+not open a real `.rsf` model, only its own JSON document, so the live server
+below is the only MCP surface.
 
 ### Live MCP server (`slop_ramus/mcp/live.py` + `transport.py` + `mcp_dialog.py`)
 
@@ -316,7 +306,6 @@ slop_ramus/
 ├── editor.py                # full PySide6 editor (undo, dialogs, settings)
 ├── dialogs.py               # modal property dialogs (activity, arrow)
 └── mcp/
-    └── server.py            # MCP stdio server (8 tools)
 ```
 
 **16,396 lines of Python** (excluding tests).
@@ -344,7 +333,7 @@ Changes from a full-code audit, in the order they were addressed.
 
 | Area | What changed |
 | --- | --- |
-| Packaging | `pyproject.toml` with `requires-python = ">=3.12"`, declared deps (`PySide6`, `jsonschema`, `defusedxml`), an `mcp` extra for `mcp`/`pydantic`/`starlette` (only `slop_ramus.mcp.*` needs them), package data for the bundled SVG icons, and console scripts `slop-ramus`, `slop-ramus-viewer`, `slop-ramus-mcp` |
+| Packaging | `pyproject.toml` with `requires-python = ">=3.12"`, declared deps (`PySide6`, `jsonschema`, `defusedxml`), an `mcp` extra for `mcp`/`pydantic`/`starlette` (only `slop_ramus.mcp.*` needs them), package data for the bundled SVG icons, and console scripts `slop-ramus`, `slop-ramus-viewer` |
 | Logging | `slop_ramus/logs.py` + per-module `logging.getLogger(__name__)`; the three previously silent `except Exception: pass` blocks in `rsf_archive` now log; open/save failures in the editor and viewer log with a traceback before the dialog. `SLOP_RAMUS_LOG=DEBUG` raises verbosity; unset means `WARNING` (quiet GUI, nothing lost) |
 | Archive safety | `RSFArchive.from_bytes` caps declared uncompressed size (256 MiB) and each entry's read (64 MiB), so a crafted `.rsf` cannot exhaust memory. The header can understate `file_size`, so the per-entry read is bounded too |
 | XML safety | `.rsf` XML is parsed with `defusedxml.ElementTree` (blocks entity-expansion attacks), in both `rsf_xml` and `rsf_archive` |

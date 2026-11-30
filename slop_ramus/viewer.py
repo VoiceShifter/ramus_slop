@@ -4,7 +4,7 @@ Usage:
     python -m slop_ramus.viewer [model_path]
 
 Opens any of the three model formats produced/consumed by this package:
-  - MCP document JSON (written by slop_ramus.mcp.server tools; usually .rsf paths)
+  - MCP document JSON (the document shape the live server edits)
   - Legacy Ramus .rsf ZIP archives (via slop_ramus.persistence.load_rsf)
   - Native .idef0.json files (via slop_ramus.persistence.load_json)
 
@@ -36,15 +36,16 @@ from PySide6.QtWidgets import (
 
 from slop_ramus.core.geometry import FRectangle, Point
 from slop_ramus.core.metamodel import Diagram
-from slop_ramus.mcp.server import (
+from slop_ramus.persistence import load_json, load_rsf
+from slop_ramus.render import (
     CANVAS_HEIGHT,
     CANVAS_WIDTH,
-    _paint_scene,
-    _render_doc,
+    SHEET_BG,
     _to_float,
+    client_offset,
+    paint_scene,
+    render_doc,
 )
-from slop_ramus.persistence import load_json, load_rsf
-from slop_ramus.render import SHEET_BG, client_offset
 
 log = logging.getLogger(__name__)
 
@@ -232,7 +233,7 @@ class DiagramCanvas(QWidget):
         painter.translate(ox, oy)
         painter.scale(scale, scale)
         sw, sh = self._sheet_size()
-        _paint_scene(painter, self._doc, sw, sh)
+        paint_scene(painter, self._doc, sw, sh)
         dy = client_offset(sw, sh)
 
         if self._selection is not None:
@@ -404,7 +405,7 @@ class ViewerWindow(QMainWindow):
         try:
             png_path = path if fmt in ("png", "both") else None
             svg_path = path if fmt in ("svg", "both") else None
-            _render_doc(self._doc, fmt, png_path, svg_path, CANVAS_WIDTH, CANVAS_HEIGHT)
+            render_doc(self._doc, fmt, png_path, svg_path, CANVAS_WIDTH, CANVAS_HEIGHT)
         except Exception as e:
             QMessageBox.critical(self, "Export error", f"Failed to export {path}:\n{e}")
             return False

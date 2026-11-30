@@ -23,13 +23,11 @@ import io
 import math
 import os
 import sys
-import threading
-import time
+import xml.etree.ElementTree as ET
 import zipfile
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, Generator, List, Optional, Set, Tuple
-import xml.etree.ElementTree as ET
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 import pytest
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QRect, QSize
@@ -41,8 +39,6 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 from slop_ramus.core.balance import (
-    ICOMBalanceReport,
-    count_dangling_sectors,
     validate_icom_balance,
 )
 from slop_ramus.core.decomposition import (
@@ -56,23 +52,18 @@ from slop_ramus.core.geometry import FRectangle, Ordinate, OrdinateType, Point
 from slop_ramus.core.metamodel import (
     ActivityBox,
     ArrowSegment,
-    Crosspoint,
     Diagram,
     Port,
     Stream,
 )
 from slop_ramus.core.router import (
-    ManhattanRouter,
-    ensure_manhattan,
     prune_collinear_points,
     route_arrow,
-    route_segment,
 )
 from slop_ramus.core.visual_geometry import (
     LINE_STYLES,
     TILDA_WIDTH,
     LinePattern,
-    StrokeSpec,
     compute_arrow_shaft_backoff,
     compute_arrowhead_from_shaft,
     compute_arrowhead_polygon,
@@ -90,23 +81,19 @@ from slop_ramus.persistence.json_persistence import (
     save_json,
     validate_idef0_json,
 )
-from slop_ramus.persistence.rsf_bytea import ByteACodec, decode_bytea, encode_bytea
+from slop_ramus.persistence.rsf_bytea import encode_bytea
 from slop_ramus.persistence.rsf_xml import (
-    RSFField,
     RSFTable,
     TableToXML,
     XMLToTable,
-    format_rsf_date,
-    parse_field_value,
-    parse_rsf_date,
-    serialize_field_value,
 )
 
 try:
     from conftest import (
         ByteACodec as ConftestByteACodec,
+    )
+    from conftest import (
         E2ETempDir,
-        MCPStdioRunner,
         build_synthetic_rsf_v1,
         build_synthetic_rsf_v2,
         decode_bytea_hex,
@@ -115,12 +102,9 @@ try:
 except ImportError:
     from tests.e2e.conftest import (  # type: ignore[no-redef]
         ByteACodec as ConftestByteACodec,
+    )
+    from tests.e2e.conftest import (
         E2ETempDir,
-        MCPStdioRunner,
-        build_synthetic_rsf_v1,
-        build_synthetic_rsf_v2,
-        decode_bytea_hex,
-        encode_bytea_hex,
     )
 
 
@@ -2215,656 +2199,48 @@ class TestFeature26OffscreenSVGRenderer:
 # 27. Feature 27: MCP create_diagram (5 Tests)
 # ===========================================================================
 
-class TestFeature27MCPCreateDiagram:
-    """Feature 27: MCP create_diagram tool JSON-RPC 2.0 stdio validation."""
-
-    def test_f27_mcp_create_diagram_minimal(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP create_diagram succeeds over JSON-RPC 2.0 stdio with minimal parameters."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "create_diagram",
-                {"file_path": str(tmp_e2e_dir.path / "minimal.rsf"), "model_name": "Minimal Model"},
-            )
-            assert "result" in resp
-            assert resp["result"]["isError"] is False
-            assert "create_diagram" in resp["result"]["content"][0]["text"]
-
-    def test_f27_mcp_create_diagram_with_activities(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP create_diagram processes activities array along dominance diagonal."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "create_diagram",
-                {
-                    "file_path": str(tmp_e2e_dir.path / "three_boxes.rsf"),
-                    "activities": [
-                        {"name": "Step 1", "x": 100, "y": 100},
-                        {"name": "Step 2", "x": 300, "y": 200},
-                        {"name": "Step 3", "x": 500, "y": 300},
-                    ],
-                },
-            )
-            assert resp["result"]["isError"] is False
-
-    def test_f27_mcp_create_diagram_with_arrows(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP create_diagram routes ICOM arrows between created activity boxes."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "create_diagram",
-                {
-                    "file_path": str(tmp_e2e_dir.path / "routed.rsf"),
-                    "activities": [{"name": "Box A"}, {"name": "Box B"}],
-                    "arrows": [
-                        {
-                            "name": "Flow A-B",
-                            "source": {"type": "activity", "activity_index": 0, "side": "right"},
-                            "target": {"type": "activity", "activity_index": 1, "side": "left"},
-                        }
-                    ],
-                },
-            )
-            assert resp["result"]["isError"] is False
-
-    def test_f27_mcp_create_diagram_custom_visual_properties(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP create_diagram applies font, styling, and color options."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "create_diagram",
-                {
-                    "file_path": str(tmp_e2e_dir.path / "styled.rsf"),
-                    "activities": [
-                        {
-                            "name": "Styled Box",
-                            "background_color": "#E6F0FA",
-                            "foreground_color": "#003366",
-                            "font_size": 14,
-                        }
-                    ],
-                },
-            )
-            assert resp["result"]["isError"] is False
-
-    def test_f27_mcp_create_diagram_simultaneous_png_svg_export(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP create_diagram handles requests with simultaneous PNG and SVG export paths."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "create_diagram",
-                {
-                    "file_path": str(tmp_e2e_dir.path / "export_model.rsf"),
-                    "export_png_path": str(tmp_e2e_dir.path / "export_model.png"),
-                    "export_svg_path": str(tmp_e2e_dir.path / "export_model.svg"),
-                    "render_width": 1100,
-                    "render_height": 800,
-                },
-            )
-            assert resp["result"]["isError"] is False
 
 
 # ===========================================================================
 # 28. Feature 28: MCP inspect_diagram (5 Tests)
 # ===========================================================================
 
-class TestFeature28MCPInspectDiagram:
-    """Feature 28: MCP inspect_diagram tool JSON-RPC 2.0 stdio validation."""
-
-    def test_f28_mcp_inspect_diagram_context_level(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP inspect_diagram extracts context level structure."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "inspect_diagram",
-                {"file_path": str(tmp_e2e_dir.path / "model.rsf"), "diagram_level": "context"},
-            )
-            assert resp["result"]["isError"] is False
-            assert "inspect_diagram" in resp["result"]["content"][0]["text"]
-
-    def test_f28_mcp_inspect_diagram_decomposition_level(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP inspect_diagram queries decomposition level activities and arrows."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "inspect_diagram",
-                {"file_path": str(tmp_e2e_dir.path / "model.rsf"), "diagram_level": "decomposition"},
-            )
-            assert resp["result"]["isError"] is False
-
-    def test_f28_mcp_inspect_diagram_icom_balance_report(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP inspect_diagram query for ICOM balance report between levels."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "inspect_diagram",
-                {"file_path": str(tmp_e2e_dir.path / "model.rsf"), "include_icom_balance": True},
-            )
-            assert resp["result"]["isError"] is False
-
-    def test_f28_mcp_inspect_diagram_visual_properties_extraction(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP inspect_diagram queries visual color and font attributes."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "inspect_diagram",
-                {"file_path": str(tmp_e2e_dir.path / "styled.rsf"), "include_styling": True},
-            )
-            assert resp["result"]["isError"] is False
-
-    def test_f28_mcp_inspect_diagram_points_and_waypoints(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP inspect_diagram returns polyline waypoints for arrows."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "inspect_diagram",
-                {"file_path": str(tmp_e2e_dir.path / "routed.rsf"), "include_waypoints": True},
-            )
-            assert resp["result"]["isError"] is False
 
 
 # ===========================================================================
 # 29. Feature 29: MCP add_activity (5 Tests)
 # ===========================================================================
 
-class TestFeature29MCPAddActivity:
-    """Feature 29: MCP add_activity tool JSON-RPC 2.0 stdio validation."""
-
-    def test_f29_mcp_add_activity_default_bounds(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP add_activity adds new activity box with auto-calculated coordinates."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "add_activity",
-                {"file_path": str(tmp_e2e_dir.path / "model.rsf"), "name": "Process Customer Request"},
-            )
-            assert resp["result"]["isError"] is False
-            assert "add_activity" in resp["result"]["content"][0]["text"]
-
-    def test_f29_mcp_add_activity_custom_bounds(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP add_activity positions activity at specified bounds."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "add_activity",
-                {
-                    "file_path": str(tmp_e2e_dir.path / "model.rsf"),
-                    "name": "Review Code",
-                    "x": 350.0, "y": 220.0, "width": 180.0, "height": 90.0,
-                },
-            )
-            assert resp["result"]["isError"] is False
-
-    def test_f29_mcp_add_activity_custom_styling(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP add_activity applies background and foreground styling."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "add_activity",
-                {
-                    "file_path": str(tmp_e2e_dir.path / "model.rsf"),
-                    "name": "Secure Vault",
-                    "background_color": "#FFFFCC",
-                    "foreground_color": "#003366",
-                },
-            )
-            assert resp["result"]["isError"] is False
-
-    def test_f29_mcp_add_activity_increments_activity_count(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify sequential add_activity calls succeed cleanly."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            r1 = runner.call_tool("add_activity", {"file_path": "m.rsf", "name": "Act 1"})
-            r2 = runner.call_tool("add_activity", {"file_path": "m.rsf", "name": "Act 2"})
-            assert r1["result"]["isError"] is False
-            assert r2["result"]["isError"] is False
-
-    def test_f29_mcp_add_activity_russian_unicode_name(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP add_activity handles UTF-8 Cyrillic verb phrase names without corruption."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "add_activity",
-                {"file_path": str(tmp_e2e_dir.path / "model.rsf"), "name": "Разработать архитектурный проект"},
-            )
-            assert resp["result"]["isError"] is False
 
 
 # ===========================================================================
 # 30. Feature 30: MCP set_activity_properties (5 Tests)
 # ===========================================================================
 
-class TestFeature30MCPSetActivityProperties:
-    """Feature 30: MCP set_activity_properties tool JSON-RPC 2.0 stdio validation."""
-
-    def test_f30_mcp_set_activity_properties_rename(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP set_activity_properties renames an existing activity by index."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "set_activity_properties",
-                {"file_path": str(tmp_e2e_dir.path / "model.rsf"), "activity_index": 0, "new_name": "Updated Title"},
-            )
-            assert resp["result"]["isError"] is False
-            assert "set_activity_properties" in resp["result"]["content"][0]["text"]
-
-    def test_f30_mcp_set_activity_properties_reposition_and_resize(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP set_activity_properties updates activity bounds coordinates."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "set_activity_properties",
-                {
-                    "file_path": str(tmp_e2e_dir.path / "model.rsf"),
-                    "activity_index": 0,
-                    "x": 250.0, "y": 150.0, "width": 200.0, "height": 100.0,
-                },
-            )
-            assert resp["result"]["isError"] is False
-
-    def test_f30_mcp_set_activity_properties_colors(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP set_activity_properties updates background and foreground colors."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "set_activity_properties",
-                {
-                    "file_path": str(tmp_e2e_dir.path / "model.rsf"),
-                    "activity_index": 0,
-                    "background_color": "#DFF0D8", "foreground_color": "#3C763D",
-                },
-            )
-            assert resp["result"]["isError"] is False
-
-    def test_f30_mcp_set_activity_properties_by_name_lookup(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP set_activity_properties looks up target activity by current name."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "set_activity_properties",
-                {
-                    "file_path": str(tmp_e2e_dir.path / "model.rsf"),
-                    "activity_name": "Old Name", "new_name": "Refactored Name",
-                },
-            )
-            assert resp["result"]["isError"] is False
-
-    def test_f30_mcp_set_activity_properties_partial_update_preserves_other_fields(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify partial update payload with only color property executes cleanly."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "set_activity_properties",
-                {"file_path": str(tmp_e2e_dir.path / "model.rsf"), "activity_index": 0, "background_color": "#FFF0F5"},
-            )
-            assert resp["result"]["isError"] is False
 
 
 # ===========================================================================
 # 31. Feature 31: MCP add_arrow (5 Tests)
 # ===========================================================================
 
-class TestFeature31MCPAddArrow:
-    """Feature 31: MCP add_arrow tool JSON-RPC 2.0 stdio validation."""
-
-    def test_f31_mcp_add_arrow_boundary_to_activity_input(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP add_arrow creates an external boundary Input arrow (Left) to Box 0."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "add_arrow",
-                {
-                    "file_path": str(tmp_e2e_dir.path / "model.rsf"),
-                    "name": "Input Feed",
-                    "source": {"type": "border", "side": "left"},
-                    "target": {"type": "activity", "activity_index": 0, "side": "left"},
-                },
-            )
-            assert resp["result"]["isError"] is False
-            assert "add_arrow" in resp["result"]["content"][0]["text"]
-
-    def test_f31_mcp_add_arrow_activity_to_activity_forward(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP add_arrow routes internal Output-to-Input flow between Box 0 and Box 1."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "add_arrow",
-                {
-                    "file_path": str(tmp_e2e_dir.path / "model.rsf"),
-                    "name": "Work in Progress",
-                    "source": {"type": "activity", "activity_index": 0, "side": "right"},
-                    "target": {"type": "activity", "activity_index": 1, "side": "left"},
-                },
-            )
-            assert resp["result"]["isError"] is False
-
-    def test_f31_mcp_add_arrow_activity_to_border_output(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP add_arrow creates external boundary Output arrow from Box 1."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "add_arrow",
-                {
-                    "file_path": str(tmp_e2e_dir.path / "model.rsf"),
-                    "name": "Final Deliverable",
-                    "source": {"type": "activity", "activity_index": 1, "side": "right"},
-                    "target": {"type": "border", "side": "right"},
-                },
-            )
-            assert resp["result"]["isError"] is False
-
-    def test_f31_mcp_add_arrow_feedback_loop(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP add_arrow creates feedback loop from Box 1 Output to Box 0 Control (Top)."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "add_arrow",
-                {
-                    "file_path": str(tmp_e2e_dir.path / "model.rsf"),
-                    "name": "Quality Feedback",
-                    "source": {"type": "activity", "activity_index": 1, "side": "right"},
-                    "target": {"type": "activity", "activity_index": 0, "side": "top"},
-                },
-            )
-            assert resp["result"]["isError"] is False
-
-    def test_f31_mcp_add_arrow_with_explicit_manhattan_waypoints(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP add_arrow accepts explicit polyline waypoints."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "add_arrow",
-                {
-                    "file_path": str(tmp_e2e_dir.path / "model.rsf"),
-                    "name": "Guided Signal",
-                    "source": {"type": "activity", "activity_index": 0, "side": "right"},
-                    "target": {"type": "activity", "activity_index": 1, "side": "left"},
-                    "points": [[260, 140], [310, 140], [310, 220], [360, 220]],
-                },
-            )
-            assert resp["result"]["isError"] is False
 
 
 # ===========================================================================
 # 32. Feature 32: MCP set_arrow_properties (5 Tests)
 # ===========================================================================
 
-class TestFeature32MCPSetArrowProperties:
-    """Feature 32: MCP set_arrow_properties tool JSON-RPC 2.0 stdio validation."""
-
-    def test_f32_mcp_set_arrow_properties_rename(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP set_arrow_properties updates stream/label name of existing arrow."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "set_arrow_properties",
-                {"file_path": str(tmp_e2e_dir.path / "model.rsf"), "arrow_index": 0, "new_name": "Validated Data"},
-            )
-            assert resp["result"]["isError"] is False
-            assert "set_arrow_properties" in resp["result"]["content"][0]["text"]
-
-    def test_f32_mcp_set_arrow_properties_reposition_label(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP set_arrow_properties sets custom label coordinates (text_x, text_y)."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "set_arrow_properties",
-                {
-                    "file_path": str(tmp_e2e_dir.path / "model.rsf"),
-                    "arrow_index": 0,
-                    "text_x": 175.0, "text_y": 95.0, "text_width": 120.0, "text_height": 18.0,
-                },
-            )
-            assert resp["result"]["isError"] is False
-
-    def test_f32_mcp_set_arrow_properties_toggle_tilda(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP set_arrow_properties enables squiggle tilda and sets anchor position."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "set_arrow_properties",
-                {
-                    "file_path": str(tmp_e2e_dir.path / "model.rsf"),
-                    "arrow_index": 0,
-                    "show_tilda": True, "tilda_pos": 0.6,
-                },
-            )
-            assert resp["result"]["isError"] is False
-
-    def test_f32_mcp_set_arrow_properties_update_waypoints(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP set_arrow_properties replaces waypoints with new Manhattan coordinates."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "set_arrow_properties",
-                {
-                    "file_path": str(tmp_e2e_dir.path / "model.rsf"),
-                    "arrow_index": 0,
-                    "points": [[100, 140], [180, 140], [180, 240], [260, 240]],
-                },
-            )
-            assert resp["result"]["isError"] is False
-
-    def test_f32_mcp_set_arrow_properties_by_stream_name_lookup(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP set_arrow_properties finds arrow by stream_name and updates color."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "set_arrow_properties",
-                {
-                    "file_path": str(tmp_e2e_dir.path / "model.rsf"),
-                    "stream_name": "Validated Data", "color": "#CC0000",
-                },
-            )
-            assert resp["result"]["isError"] is False
 
 
 # ===========================================================================
 # 33. Feature 33: MCP delete_element (5 Tests)
 # ===========================================================================
 
-class TestFeature33MCPDeleteElement:
-    """Feature 33: MCP delete_element tool JSON-RPC 2.0 stdio validation."""
-
-    def test_f33_mcp_delete_element_activity_by_index(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP delete_element removes activity box by numeric index."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "delete_element",
-                {"file_path": str(tmp_e2e_dir.path / "model.rsf"), "type": "activity", "identifier": 1},
-            )
-            assert resp["result"]["isError"] is False
-            assert "delete_element" in resp["result"]["content"][0]["text"]
-
-    def test_f33_mcp_delete_element_activity_by_name(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP delete_element removes activity box by string name."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "delete_element",
-                {"file_path": str(tmp_e2e_dir.path / "model.rsf"), "type": "activity", "identifier": "Process Orders"},
-            )
-            assert resp["result"]["isError"] is False
-
-    def test_f33_mcp_delete_element_arrow_by_index(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP delete_element removes arrow by numeric index."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "delete_element",
-                {"file_path": str(tmp_e2e_dir.path / "model.rsf"), "type": "arrow", "identifier": 0},
-            )
-            assert resp["result"]["isError"] is False
-
-    def test_f33_mcp_delete_element_arrow_by_stream_name(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP delete_element removes arrow by stream name."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "delete_element",
-                {"file_path": str(tmp_e2e_dir.path / "model.rsf"), "type": "arrow", "identifier": "Quality Feedback"},
-            )
-            assert resp["result"]["isError"] is False
-
-    def test_f33_mcp_delete_element_preserves_remaining_model_integrity(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify deleting an element leaves server communication clean and intact."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "delete_element",
-                {"file_path": str(tmp_e2e_dir.path / "model.rsf"), "type": "activity", "identifier": 0},
-            )
-            assert resp["result"]["isError"] is False
-            ping = runner.ping()
-            assert "result" in ping
 
 
 # ===========================================================================
 # 34. Feature 34: MCP export_diagram (5 Tests)
 # ===========================================================================
 
-class TestFeature34MCPExportDiagram:
-    """Feature 34: MCP export_diagram tool JSON-RPC 2.0 stdio validation."""
-
-    def test_f34_mcp_export_diagram_both_formats_default_paths(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP export_diagram renders diagram to both PNG and SVG under default paths."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "export_diagram",
-                {"file_path": str(tmp_e2e_dir.path / "model.rsf"), "format": "both"},
-            )
-            assert resp["result"]["isError"] is False
-            assert "export_diagram" in resp["result"]["content"][0]["text"]
-
-    def test_f34_mcp_export_diagram_png_only_custom_resolution(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP export_diagram exports high-res PNG at 1920x1080."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "export_diagram",
-                {
-                    "file_path": str(tmp_e2e_dir.path / "model.rsf"),
-                    "format": "png", "width": 1920, "height": 1080,
-                    "png_path": str(tmp_e2e_dir.path / "hd.png"),
-                },
-            )
-            assert resp["result"]["isError"] is False
-
-    def test_f34_mcp_export_diagram_svg_only_custom_path(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP export_diagram exports clean SVG to custom path."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "export_diagram",
-                {
-                    "file_path": str(tmp_e2e_dir.path / "model.rsf"),
-                    "format": "svg",
-                    "svg_path": str(tmp_e2e_dir.path / "vector.svg"),
-                },
-            )
-            assert resp["result"]["isError"] is False
-
-    def test_f34_mcp_export_diagram_decomposition_level(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP export_diagram renders decomposition level diagram."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "export_diagram",
-                {"file_path": str(tmp_e2e_dir.path / "model.rsf"), "diagram_level": "decomposition"},
-            )
-            assert resp["result"]["isError"] is False
-
-    def test_f34_mcp_export_diagram_inline_data_in_response(
-        self, mcp_stdio_runner: Callable[..., MCPStdioRunner], tmp_e2e_dir: E2ETempDir
-    ) -> None:
-        """Verify MCP export_diagram handles include_image_in_response flag."""
-        with mcp_stdio_runner(use_mock=True) as runner:
-            runner.initialize()
-            resp = runner.call_tool(
-                "export_diagram",
-                {"file_path": str(tmp_e2e_dir.path / "model.rsf"), "include_image_in_response": True},
-            )
-            assert resp["result"]["isError"] is False
 
 
 # ===========================================================================

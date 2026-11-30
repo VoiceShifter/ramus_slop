@@ -25,13 +25,12 @@ python3 -m pip install -e '.[mcp]'   # also the MCP servers
 python3 -m pip install -e '.[dev]'   # also pytest
 ```
 
-That gives you three entry points:
+That gives you two entry points:
 
 | Command | What it starts |
 |---|---|
 | `slop-ramus [model]` | the editor |
 | `slop-ramus-viewer [model]` | the read-only viewer |
-| `slop-ramus-mcp` | the headless stdio MCP server |
 
 The `python3 -m slop_ramus.…` forms below work without installing.
 
@@ -157,30 +156,6 @@ and are undoable there — nothing is written to disk until you save.
 refused, constant-time bearer check, 256 KB body cap. No shell and no file
 system access; `export_*` write only to a path you pass explicitly.
 
-### 2. Stdio server — headless, file-based
-
-For agents that cannot speak HTTP, or for scripting without a GUI:
-
-```bash
-python3 -u -m slop_ramus.mcp.server
-```
-
-Eight tools (`create_diagram`, `inspect_diagram`, `add_activity`,
-`set_activity_properties`, `add_arrow`, `set_arrow_properties`,
-`delete_element`, `export_diagram`) that operate on a document JSON file named
-by each call. Register it in an MCP client:
-
-```json
-{
-  "mcpServers": {
-    "ramus": {
-      "command": "python3",
-      "args": ["-u", "-m", "slop_ramus.mcp.server"]
-    }
-  }
-}
-```
-
 ## Tests
 
 ```bash
@@ -213,7 +188,7 @@ slop_ramus/
 ├── editor.py     editor: tools, undo, dialogs, layout, diagnostics
 ├── dialogs.py    property dialogs
 ├── icons/        bundled Breeze icons (LGPL-3.0-or-later)
-├── mcp/          stdio server, live server, transport, settings, guide
+├── mcp/          live server, transport, settings, guide
 └── logs.py       logging setup (`SLOP_RAMUS_LOG`)
 ```
 

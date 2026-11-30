@@ -1,8 +1,6 @@
-"""slop_ramus.mcp: Model Context Protocol server exposing IDEF0 diagram tools.
+"""slop_ramus.mcp: the live MCP server bound to the running editor.
 
-Runs as a stdio JSON-RPC 2.0 process (``python -m slop_ramus.mcp.server``)
-so an LLM agent can create, inspect, edit, and export IDEF0 diagrams.
-
-The server module is imported lazily (not at package import time) so that
-``python -m slop_ramus.mcp.server`` does not double-execute it.
+The editor hosts a loopback Streamable-HTTP endpoint (``live.py`` +
+``transport.py``) so an LLM agent can read and edit the model the user has
+open: revision-checked mutations, undoable commands, resources and a prompt.
 """

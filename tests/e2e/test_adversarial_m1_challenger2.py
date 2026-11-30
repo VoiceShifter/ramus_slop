@@ -39,7 +39,6 @@ from tests.e2e.conftest import (
     SAMPLE_DECOMP_DIAGRAM_DICT,
     SAMPLE_MODEL_DICT,
     E2ETempDir,
-    MCPStdioRunner,
     build_synthetic_rsf_v1,
     build_synthetic_rsf_v2,
     decode_bytea_hex,
@@ -213,41 +212,7 @@ class TestHeadlessEnvironmentRobustness:
 class TestResourceCleanupAndTeardownHygiene:
     """Stress tests process termination, thread joining, file handle hygiene, and memory stability."""
 
-    def test_mcp_runner_rapid_lifecycle_churn(self) -> None:
-        """Rapidly create and tear down 15 mock MCP runners, asserting zero leaked processes/threads/pipes."""
-        runners = []
-        for i in range(15):
-            runner = MCPStdioRunner.create_mock()
-            with runner:
-                resp = runner.initialize()
-                assert "result" in resp
-                ping = runner.ping()
-                assert "result" in ping
-            runners.append(runner)
 
-        # Post-context verification: assert all processes terminated and threads joined
-        for r in runners:
-            if r.proc is not None:
-                assert r.proc.poll() is not None, "Child process failed to terminate"
-            if r._stdout_thread is not None:
-                assert not r._stdout_thread.is_alive(), "Stdout reader thread leaked and still alive"
-            if r._stderr_thread is not None:
-                assert not r._stderr_thread.is_alive(), "Stderr reader thread leaked and still alive"
-
-    def test_mcp_runner_exception_in_context_cleanup(self) -> None:
-        """Verify MCPStdioRunner cleanly joins threads and terminates process even when caller throws."""
-        runner = MCPStdioRunner.create_mock()
-        with pytest.raises(ZeroDivisionError):
-            with runner:
-                runner.initialize()
-                _ = 1 / 0
-
-        if runner.proc is not None:
-            assert runner.proc.poll() is not None
-        if runner._stdout_thread is not None:
-            assert not runner._stdout_thread.is_alive()
-        if runner._stderr_thread is not None:
-            assert not runner._stderr_thread.is_alive()
 
     def test_e2e_temp_dir_complete_cleanup(self, tmp_path: Path) -> None:
         """Write 30 diverse files into E2ETempDir and verify clean filesystem teardown without residue."""

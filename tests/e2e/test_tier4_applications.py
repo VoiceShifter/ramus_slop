@@ -16,17 +16,11 @@ Contains 25 comprehensive tests across 5 major scenarios:
 
 from __future__ import annotations
 
-import copy
-import importlib.util
 import io
-import json
 import math
-import os
 import sys
-import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
 
 import pytest
 from PySide6.QtCore import QRectF, QSize
@@ -54,7 +48,6 @@ from slop_ramus.core.visual_geometry import (
     compute_tunnel_geometry,
 )
 from slop_ramus.persistence.json_persistence import (
-    diagram_from_json,
     diagram_to_json,
     load_json,
     save_json,
@@ -71,7 +64,6 @@ try:
     from conftest import (
         ByteACodec,
         E2ETempDir,
-        MCPStdioRunner,
         build_synthetic_rsf_v1,
         build_synthetic_rsf_v2,
         reference_icom_validator,
@@ -80,9 +72,6 @@ except ImportError:
     from tests.e2e.conftest import (  # type: ignore[no-redef]
         ByteACodec,
         E2ETempDir,
-        MCPStdioRunner,
-        build_synthetic_rsf_v1,
-        build_synthetic_rsf_v2,
         reference_icom_validator,
     )
 
@@ -656,26 +645,6 @@ while True:
 '''
 
 
-def get_tier4_mcp_runner(
-    tmp_e2e_dir: E2ETempDir,
-    mcp_stdio_runner: Callable[..., MCPStdioRunner],
-) -> MCPStdioRunner:
-    """Provides an MCPStdioRunner connected to the native server or reference test server."""
-    installed = False
-    try:
-        installed = importlib.util.find_spec("slop_ramus.mcp.server") is not None
-    except (ModuleNotFoundError, ValueError, AttributeError):
-        installed = False
-
-    if installed:
-        return mcp_stdio_runner()
-
-    server_script = tmp_e2e_dir.file_path("_standalone_mcp_server.py")
-    server_script.write_text(REFERENCE_MCP_SERVER_CODE, encoding="utf-8")
-    return mcp_stdio_runner(
-        command=[sys.executable, "-u", str(server_script)],
-        env={"QT_QPA_PLATFORM": "offscreen", "PYTHONPATH": str(_PROJECT_ROOT)},
-    )
 
 
 # ===========================================================================
@@ -1367,264 +1336,3 @@ class TestScenario4LegacyRSFPipelineMigration:
 # 8. SCENARIO 5 TESTS: MCP Full Lifecycle Autonomous Diagram Creation
 # ===========================================================================
 
-class TestScenario5MCPAutonomousLifecycle:
-    """Scenario 5: Autonomous Diagram Lifecycle via MCP Stdio JSON-RPC 2.0.
-
-    Exercises:
-      - Full 11-step agent workflow covering all 8 canonical tools
-      - Incremental activity synthesis along dominance diagonal
-      - Arrow routing, feedback loop insertion, and deletion of draft elements
-      - Property mutation (colors, dimensions, tildas)
-      - Diagnostic balance reporting across balanced and perturbed states
-      - Headless export to PNG and SVG
-    """
-
-    def test_s5_mcp_autonomous_diagram_creation_full_lifecycle(
-        self, tmp_e2e_dir: E2ETempDir, mcp_stdio_runner: Callable[..., MCPStdioRunner]
-    ) -> None:
-        """5.1: Complete autonomous agent workflow executing all 8 canonical tools in sequence."""
-        runner = get_tier4_mcp_runner(tmp_e2e_dir, mcp_stdio_runner)
-        rsf_path = str(tmp_e2e_dir / "autonomous_process.rsf")
-        png_path = str(tmp_e2e_dir / "autonomous_process.png")
-        svg_path = str(tmp_e2e_dir / "autonomous_process.svg")
-
-        with runner:
-            # 1. Initialize
-            init_res = runner.initialize()
-            assert "result" in init_res
-            assert "serverInfo" in init_res["result"]
-
-            # 2. Tool list discovery
-            tools = runner.list_tools()
-            tool_names = {t["name"] for t in tools}
-            expected_tools = {
-                "create_diagram", "inspect_diagram", "add_activity",
-                "set_activity_properties", "add_arrow", "set_arrow_properties",
-                "delete_element", "export_diagram"
-            }
-            assert expected_tools.issubset(tool_names)
-
-            # 3. Create baseline model
-            res_create = runner.call_tool("create_diagram", {"file_path": rsf_path, "model_name": "Autonomous Process"})
-            assert res_create.get("result", {}).get("isError") is False
-
-            # 4. Add activities along dominance diagonal
-            runner.call_tool("add_activity", {"file_path": rsf_path, "name": "Ingest Telemetry", "x": 60.0, "y": 80.0, "width": 140.0, "height": 70.0, "background_color": "#EBF3FB"})
-            runner.call_tool("add_activity", {"file_path": rsf_path, "name": "Filter Anomalies", "x": 240.0, "y": 180.0, "width": 140.0, "height": 70.0, "background_color": "#EBF3FB"})
-            runner.call_tool("add_activity", {"file_path": rsf_path, "name": "Trigger Alerts", "x": 420.0, "y": 280.0, "width": 140.0, "height": 70.0, "background_color": "#EBF3FB"})
-
-            # 5. Route arrows
-            runner.call_tool("add_arrow", {"file_path": rsf_path, "name": "Raw Sensor Streams", "source": {"type": "border", "side": "left"}, "target": {"type": "activity", "activity_name": "Ingest Telemetry", "side": "left"}})
-            runner.call_tool("add_arrow", {"file_path": rsf_path, "name": "Normalized Data", "source": {"type": "activity", "activity_name": "Ingest Telemetry", "side": "right"}, "target": {"type": "activity", "activity_name": "Filter Anomalies", "side": "left"}})
-            runner.call_tool("add_arrow", {"file_path": rsf_path, "name": "Filtered Events", "source": {"type": "activity", "activity_name": "Filter Anomalies", "side": "right"}, "target": {"type": "activity", "activity_name": "Trigger Alerts", "side": "left"}})
-            runner.call_tool("add_arrow", {"file_path": rsf_path, "name": "Incident Dispatches", "source": {"type": "activity", "activity_name": "Trigger Alerts", "side": "right"}, "target": {"type": "border", "side": "right"}})
-            runner.call_tool("add_arrow", {"file_path": rsf_path, "name": "Filter Tuning Feedback", "source": {"type": "activity", "activity_name": "Trigger Alerts", "side": "right"}, "target": {"type": "activity", "activity_name": "Filter Anomalies", "side": "bottom"}})
-
-            # 6. Add temporary draft element & delete it
-            runner.call_tool("add_arrow", {"file_path": rsf_path, "name": "Temporary Probe", "source": {"type": "activity", "activity_name": "Ingest Telemetry", "side": "bottom"}, "target": {"type": "border", "side": "bottom"}})
-            res_del = runner.call_tool("delete_element", {"file_path": rsf_path, "type": "arrow", "identifier": "Temporary Probe"})
-            assert res_del.get("result", {}).get("isError") is False
-
-            # 7. Mutate properties
-            runner.call_tool("set_activity_properties", {"file_path": rsf_path, "activity_name": "Filter Anomalies", "background_color": "#FFF0F5", "font_style": "bold"})
-            runner.call_tool("set_arrow_properties", {"file_path": rsf_path, "stream_name": "Filter Tuning Feedback", "show_tilda": True, "tilda_pos": 0.5, "text_x": 340.0, "text_y": 400.0})
-
-            # 8. Inspect & audit
-            res_insp = runner.call_tool("inspect_diagram", {"file_path": rsf_path})
-            assert res_insp.get("result", {}).get("isError") is False
-            content_text = res_insp["result"]["content"][0]["text"]
-            model_info = json.loads(content_text)
-
-            acts = model_info["activities"]
-            assert len(acts) == 3
-            filter_act = next(a for a in acts if a["name"] == "Filter Anomalies")
-            assert filter_act["background_color"] == "#FFF0F5"
-
-            arrs = model_info["arrows"]
-            assert len(arrs) == 5
-            assert all(a["name"] != "Temporary Probe" for a in arrs)
-
-            # 9. Headless offscreen export
-            res_exp = runner.call_tool("export_diagram", {"file_path": rsf_path, "format": "both", "png_path": png_path, "svg_path": svg_path})
-            assert res_exp.get("result", {}).get("isError") is False
-            assert os.path.exists(png_path)
-            assert os.path.exists(svg_path)
-            assert Path(png_path).read_bytes()[:4] == b"\x89PNG"
-            assert "<svg" in Path(svg_path).read_text(encoding="utf-8")
-
-    def test_s5_mcp_inspect_diagram_icom_balance_reporting(
-        self, tmp_e2e_dir: E2ETempDir, mcp_stdio_runner: Callable[..., MCPStdioRunner]
-    ) -> None:
-        """5.2: Verify inspect_diagram surfaces ICOM balance reports across balanced and perturbed states."""
-        runner = get_tier4_mcp_runner(tmp_e2e_dir, mcp_stdio_runner)
-        rsf_path = str(tmp_e2e_dir / "balance_test.rsf")
-
-        with runner:
-            runner.initialize()
-            # Create model with defined expected boundary streams
-            runner.call_tool("create_diagram", {
-                "file_path": rsf_path,
-                "model_name": "Balance Model",
-                "expected_boundary_streams": ["Incoming Order", "Finished Output"]
-            })
-            runner.call_tool("add_activity", {"file_path": rsf_path, "name": "Process", "x": 100, "y": 100})
-            runner.call_tool("add_arrow", {"file_path": rsf_path, "name": "Incoming Order", "source": {"type": "border", "side": "left"}, "target": {"type": "activity", "activity_name": "Process", "side": "left"}})
-            runner.call_tool("add_arrow", {"file_path": rsf_path, "name": "Finished Output", "source": {"type": "activity", "activity_name": "Process", "side": "right"}, "target": {"type": "border", "side": "right"}})
-
-            # 1. Balanced state
-            insp1 = runner.call_tool("inspect_diagram", {"file_path": rsf_path})
-            info1 = json.loads(insp1["result"]["content"][0]["text"])
-            assert info1["balance_report"]["is_balanced"] is True
-            assert len(info1["balance_report"]["missing_on_decomposition"]) == 0
-
-            # 2. Perturbed state: Delete incoming order
-            runner.call_tool("delete_element", {"file_path": rsf_path, "type": "arrow", "identifier": "Incoming Order"})
-            insp2 = runner.call_tool("inspect_diagram", {"file_path": rsf_path})
-            info2 = json.loads(insp2["result"]["content"][0]["text"])
-            assert info2["balance_report"]["is_balanced"] is False
-            assert "Incoming Order" in info2["balance_report"]["missing_on_decomposition"]
-
-            # 3. Phantom state: Add unmapped boundary stream
-            runner.call_tool("add_arrow", {"file_path": rsf_path, "name": "Phantom Stream", "source": {"type": "border", "side": "top"}, "target": {"type": "activity", "activity_name": "Process", "side": "top"}})
-            insp3 = runner.call_tool("inspect_diagram", {"file_path": rsf_path})
-            info3 = json.loads(insp3["result"]["content"][0]["text"])
-            assert info3["balance_report"]["is_balanced"] is False
-            assert "Phantom Stream" in info3["balance_report"]["phantom_on_decomposition"]
-
-    def test_s5_mcp_tool_parameter_validation_and_error_codes(
-        self, tmp_e2e_dir: E2ETempDir, mcp_stdio_runner: Callable[..., MCPStdioRunner]
-    ) -> None:
-        """5.3: Verify standard JSON-RPC 2.0 error handling and MCP tool parameter validation."""
-        runner = get_tier4_mcp_runner(tmp_e2e_dir, mcp_stdio_runner)
-        valid_rsf = str(tmp_e2e_dir / "valid.rsf")
-
-        with runner:
-            runner.initialize()
-            runner.call_tool("create_diagram", {"file_path": valid_rsf})
-
-            # Missing mandatory file_path
-            res_noparams = runner.call_tool("inspect_diagram", {})
-            assert res_noparams.get("result", {}).get("isError") is True
-
-            # Nonexistent file path
-            res_nofile = runner.call_tool("inspect_diagram", {"file_path": "/nonexistent/path/never_existed.rsf"})
-            assert res_nofile.get("result", {}).get("isError") is True
-
-            # Delete nonexistent element
-            res_nodel = runner.call_tool("delete_element", {"file_path": valid_rsf, "type": "arrow", "identifier": "Ghost Arrow"})
-            assert res_nodel.get("result", {}).get("isError") is True
-
-            # Unknown JSON-RPC method
-            res_badmeth = runner.send_request("diagram/unknown_action")
-            assert "error" in res_badmeth
-            assert res_badmeth["error"]["code"] == -32601
-
-            # Drain any prior queued lines
-            while not runner._stdout_queue.empty():
-                try:
-                    runner._stdout_queue.get_nowait()
-                except Exception:
-                    break
-
-            # Malformed JSON stdio line
-            assert runner.proc and runner.proc.stdin
-            runner.proc.stdin.write("{{{bad_json_format\n")
-            runner.proc.stdin.flush()
-            line = runner._stdout_queue.get(timeout=3.0)
-            parsed_err = json.loads(line)
-            assert "error" in parsed_err
-            assert parsed_err["error"]["code"] == -32700
-
-    def test_s5_mcp_property_mutation_and_visual_tilda_tuning(
-        self, tmp_e2e_dir: E2ETempDir, mcp_stdio_runner: Callable[..., MCPStdioRunner]
-    ) -> None:
-        """5.4: Verify geometric and visual property mutation via set_activity_properties & set_arrow_properties."""
-        runner = get_tier4_mcp_runner(tmp_e2e_dir, mcp_stdio_runner)
-        rsf_path = str(tmp_e2e_dir / "tuning.rsf")
-
-        with runner:
-            runner.initialize()
-            runner.call_tool("create_diagram", {"file_path": rsf_path})
-            runner.call_tool("add_activity", {"file_path": rsf_path, "name": "Step 1", "x": 100.0, "y": 100.0, "width": 160.0, "height": 80.0})
-            runner.call_tool("add_arrow", {"file_path": rsf_path, "name": "Flow 1", "source": {"type": "border", "side": "left"}, "target": {"type": "activity", "activity_name": "Step 1", "side": "left"}})
-
-            # Mutate activity
-            runner.call_tool("set_activity_properties", {
-                "file_path": rsf_path,
-                "activity_name": "Step 1",
-                "x": 120.0,
-                "y": 140.0,
-                "width": 200.0,
-                "height": 100.0,
-                "background_color": "#F5F5DC",
-                "foreground_color": "#003366",
-            })
-
-            # Mutate arrow
-            runner.call_tool("set_arrow_properties", {
-                "file_path": rsf_path,
-                "stream_name": "Flow 1",
-                "text_x": 280.0,
-                "text_y": 195.0,
-                "show_tilda": True,
-                "tilda_pos": 0.75,
-            })
-
-            # Inspect and assert
-            insp = runner.call_tool("inspect_diagram", {"file_path": rsf_path})
-            data = json.loads(insp["result"]["content"][0]["text"])
-
-            act = data["activities"][0]
-            assert act["x"] == 120.0
-            assert act["y"] == 140.0
-            assert act["width"] == 200.0
-            assert act["height"] == 100.0
-            assert act["background_color"] == "#F5F5DC"
-            assert act["foreground_color"] == "#003366"
-
-            arr = data["arrows"][0]
-            assert arr["text_x"] == 280.0
-            assert arr["text_y"] == 195.0
-            assert arr["show_tilda"] is True
-            assert arr["tilda_pos"] == 0.75
-
-    def test_s5_mcp_headless_export_png_svg_dual_generation(
-        self, tmp_e2e_dir: E2ETempDir, mcp_stdio_runner: Callable[..., MCPStdioRunner]
-    ) -> None:
-        """5.5: Verify headless export to PNG and SVG through the MCP stdio interface."""
-        runner = get_tier4_mcp_runner(tmp_e2e_dir, mcp_stdio_runner)
-        rsf_path = str(tmp_e2e_dir / "render_test.rsf")
-        png_path = str(tmp_e2e_dir / "render_test.png")
-        svg_path = str(tmp_e2e_dir / "render_test.svg")
-
-        with runner:
-            runner.initialize()
-            runner.call_tool("create_diagram", {"file_path": rsf_path, "model_name": "Render Model"})
-            runner.call_tool("add_activity", {"file_path": rsf_path, "name": "Compute Node", "x": 150.0, "y": 120.0})
-            runner.call_tool("add_arrow", {"file_path": rsf_path, "name": "Input Packet", "source": {"type": "border", "side": "left"}, "target": {"type": "activity", "activity_name": "Compute Node", "side": "left"}})
-
-            res = runner.call_tool("export_diagram", {
-                "file_path": rsf_path,
-                "format": "both",
-                "png_path": png_path,
-                "svg_path": svg_path,
-                "include_image_in_response": True
-            })
-
-            assert res.get("result", {}).get("isError") is False
-            assert os.path.exists(png_path)
-            assert os.path.exists(svg_path)
-
-            png_bytes = Path(png_path).read_bytes()
-            assert png_bytes[:8] == b"\x89PNG\r\n\x1a\n"
-
-            svg_text = Path(svg_path).read_text(encoding="utf-8")
-            assert "<svg" in svg_text
-            assert "</svg>" in svg_text
-            tree = ET.fromstring(svg_text)
-            assert tree.tag.endswith("svg")
-
-            # Check inline response
-            content_items = res["result"]["content"]
-            assert len(content_items) >= 2
-            assert any("<svg" in c.get("text", "") for c in content_items)

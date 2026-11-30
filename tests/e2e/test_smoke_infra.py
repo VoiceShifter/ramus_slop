@@ -11,10 +11,9 @@ import io
 import math
 import os
 import sys
-import threading
 import zipfile
 from pathlib import Path
-from typing import Any, Callable, Dict, List
+from typing import Any, Dict
 
 import pytest
 from PySide6.QtGui import QGuiApplication, QImage, QPainter
@@ -24,12 +23,18 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 from slop_ramus.core.enums import ConnectionType, PortSide, TunnelType
-from slop_ramus.core.metamodel import ActivityBox, ArrowSegment, Diagram, FRectangle, Point, Port
+from slop_ramus.core.metamodel import (
+    ActivityBox,
+    ArrowSegment,
+    Diagram,
+    FRectangle,
+    Point,
+    Port,
+)
 
 try:
     from conftest import (
         E2ETempDir,
-        MCPStdioRunner,
         build_synthetic_rsf_v1,
         build_synthetic_rsf_v2,
         decode_bytea_hex,
@@ -38,7 +43,6 @@ try:
 except ImportError:
     from tests.e2e.conftest import (  # type: ignore[no-redef]
         E2ETempDir,
-        MCPStdioRunner,
         build_synthetic_rsf_v1,
         build_synthetic_rsf_v2,
         decode_bytea_hex,
@@ -115,79 +119,12 @@ def test_smoke_tmp_e2e_dir(tmp_e2e_dir: E2ETempDir) -> None:
         _ = tmp_e2e_dir / "../../outside"
 
 
-def test_smoke_mcp_stdio_runner(mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-    """Smoke test: mcp_stdio_runner launches, completes handshake, lists tools, calls tool, and cleans up."""
-    with mcp_stdio_runner(use_mock=True) as runner:
-        assert runner.is_alive()
-
-        # Handshake
-        init_resp = runner.initialize()
-        assert "result" in init_resp
-        assert init_resp["result"]["serverInfo"]["name"] == "ramus-diagram-mcp"
-        assert init_resp["result"]["protocolVersion"] == "2024-11-05"
-
-        # Ping
-        ping_resp = runner.ping()
-        assert "result" in ping_resp
-
-        # Tools list (8 canonical tools)
-        tools = runner.list_tools()
-        assert len(tools) == 8
-        tool_names = {t["name"] for t in tools}
-        expected = {
-            "create_diagram", "inspect_diagram", "add_activity", "set_activity_properties",
-            "add_arrow", "set_arrow_properties", "delete_element", "export_diagram"
-        }
-        assert expected == tool_names
-
-        # Tool execution
-        call_resp = runner.call_tool("create_diagram", {"model_name": "Test Diagram"})
-        assert "result" in call_resp
-        assert not call_resp["result"]["isError"]
-
-    # Post-context manager cleanup check
-    assert not runner.is_alive()
 
 
-def test_smoke_mcp_stdio_runner_timeout(mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-    """Smoke test: mcp_stdio_runner properly enforces timeouts without blocking test runner."""
-    with mcp_stdio_runner(use_mock=True) as runner:
-        with pytest.raises(TimeoutError):
-            runner.send_request("sleep", {"seconds": 5}, timeout=0.2)
 
 
-def test_smoke_mcp_stdio_runner_default_command(mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-    """Smoke test: default runner targets slop_ramus.mcp.server and inspects availability."""
-    runner = mcp_stdio_runner()
-    assert "-m" in runner.command and "slop_ramus.mcp.server" in runner.command
-    status = runner.is_server_available()
-    assert isinstance(status, bool)
-    assert status is True, "Expected slop_ramus.mcp.server module to be importable"
 
 
-def test_smoke_mcp_stdio_runner_concurrent_requests(mcp_stdio_runner: Callable[..., MCPStdioRunner]) -> None:
-    """Smoke test: multiple concurrent threads can safely call send_request without desynchronization."""
-    with mcp_stdio_runner(use_mock=True) as runner:
-        runner.initialize()
-        results: List[Dict[str, Any]] = []
-        errors: List[Exception] = []
-
-        def worker(thread_id: int) -> None:
-            try:
-                for _ in range(5):
-                    resp = runner.ping(timeout=2.0)
-                    results.append(resp)
-            except Exception as e:
-                errors.append(e)
-
-        threads = [threading.Thread(target=worker, args=(i,)) for i in range(5)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-
-        assert len(errors) == 0, f"Concurrent requests produced errors: {errors}"
-        assert len(results) == 25
 
 
 def test_smoke_sample_context_diagram(sample_context_diagram_dict: Dict[str, Any]) -> None:
