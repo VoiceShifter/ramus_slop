@@ -73,8 +73,11 @@ Levels: `A-0` context (one box) -> `A0` -> `A1`..`A6` -> `A11`...
 ## Edit
     add_activity   {name, x?, y?, width?, height?, colors?, font?}   negative x/y = next slot
     set_activity   {activity_id, name?, width?, height?, colors?, font?}
-    add_arrow      {name, source, target, points?, color?}            routed if points omitted
-    set_arrow      {arrow_id, name?, color?, points?, show_tilda?, text_x?...}
+    add_arrow      {name, source, target, points?, color?, stroke_style?,
+                    start_tunnel?, end_tunnel?}                      routed if points omitted
+    set_arrow      {arrow_id, name?, color?, points?, show_tilda?, text_x?,
+                    font_name?, font_size?, font_style?,
+                    start_tunnel?, end_tunnel?}
     move_arrow     {arrow_id, dx, dy} | {arrow_id, segment:n, dy}
     move_arrow_label {arrow_id, dx, dy}
     detach_arrow_end {arrow_id, end: "start"|"end"|"both"}            retracts to a stub
@@ -84,6 +87,11 @@ Levels: `A-0` context (one box) -> `A0` -> `A1`..`A6` -> `A11`...
 
 `segment:n` slides one leg perpendicular to its own run, so the route stays
 orthogonal — the same rule as dragging it in the desktop.
+
+Tunnels: "none" (default), "hard" [], "soft" (), "simple_soft". The stored
+value is not the drawn one — brackets appear only where the model allows it
+(never at a junction, at a top-level border end, or on a box without its own
+decomposition). get_diagram reports both tunnel and tunnel_drawn.
 
 ## Work
 1. `get_model` + `validate`; report what is actually wrong.

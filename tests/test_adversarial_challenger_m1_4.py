@@ -206,6 +206,8 @@ def test_challenge_1_e2e_integration_invariant_16_arrows():
     child = decompose_activity(parent, "box_target", child_width=1200.0, child_height=800.0)
 
     # Verify structural counts: 16 plain arrows plus the 2 tunneled ones.
+    # Only SOFT tunnels leave boundary accounting (Ramus' isTunnelSoft), so
+    # the HARD one is counted on both sides: 17 + 17, still balanced.
     assert child.node_index == "A1"
     assert len(child.segments) == 18, f"Expected 18 stubs, got {len(child.segments)}"
     assert len(child.crosspoints) == 18, f"Expected 18 crosspoints, got {len(child.crosspoints)}"
@@ -218,8 +220,8 @@ def test_challenge_1_e2e_integration_invariant_16_arrows():
     assert len(report.missing_on_decomposition) == 0
     assert len(report.phantom_on_decomposition) == 0
     assert len(report.side_mismatches) == 0
-    assert report.context_boundary_arrows_count == 16
-    assert report.decomposition_boundary_arrows_count == 16
+    assert report.context_boundary_arrows_count == 17
+    assert report.decomposition_boundary_arrows_count == 17
 
 
 def test_challenge_2_self_feedback_loop_decomposition_balance():
