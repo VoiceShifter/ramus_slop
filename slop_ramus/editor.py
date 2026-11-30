@@ -45,6 +45,7 @@ from PySide6.QtCore import (
     QPoint,
     QPointF,
     QPropertyAnimation,
+    QRect,
     QRectF,
     QSize,
     Qt,
@@ -2053,6 +2054,105 @@ class EditorCanvas(QWidget):
 
     # -- painting ----------------------------------------------------------
 
+    def _overlay_rect(self) -> QRect | None:
+        """Widget-space bounds of everything the interactive overlays paint.
+
+        Used to damage only the region a drag actually changes, so a mouse-move
+        does not repaint (and re-blit) the whole sheet.
+        """
+        diag = self._win.active_diagram()
+        dy = client_offset(diag.width, diag.height)
+        spans: list[tuple[float, float, float, float]] = []
+
+        def add_box(b: Any) -> None:
+            spans.append((b.x, b.y + dy, b.width, b.height))
+
+        def add_points(points: Any, pad: float = 0.0) -> None:
+            xs = [pt.x for pt in points]
+            ys = [pt.y for pt in points]
+            if not xs:
+                return
+            spans.append(
+                (
+                    min(xs) - pad,
+                    min(ys) + dy - pad,
+                    max(xs) - min(xs) + 2 * pad,
+                    max(ys) - min(ys) + 2 * pad,
+                )
+            )
+
+        if self._ghost_bounds is not None:
+            add_box(self._ghost_bounds)
+        if self._ghost_label is not None:
+            add_box(self._ghost_label)
+        if self._ghost_segments:
+            add_points([pt for seg in self._ghost_segments for pt in seg], 6.0)
+        if self._ghost_points:
+            add_points(self._ghost_points, 6.0)
+
+        # Selection chrome: the highlight, resize handles and port hotspots.
+        sel = self._win.selected_id()
+        if sel is not None:
+            box = diag.find_activity(sel)
+            if box is not None:
+                add_points(
+                    [
+                        Point(box.bounds.x, box.bounds.y),
+                        Point(box.bounds.right, box.bounds.bottom),
+                    ],
+                    HANDLE_RADIUS + 2.0,
+                )
+            else:
+                seg = diag.find_segment(sel)
+                if seg is not None:
+                    add_points(seg.points, HANDLE_RADIUS + 2.0)
+                    if seg.show_text and (seg.text or seg.stream_name):
+                        add_box(self._label_bounds(seg))
+
+        if self._state == "idle" and self._hover_strip is not None:
+            client_h = sheet_metrics(diag.width, diag.height).client_h
+            if self._hover_strip == PortSide.LEFT:
+                spans.append((0.0, dy, BORDER_STRIP, client_h))
+            elif self._hover_strip == PortSide.TOP:
+                spans.append((0.0, dy, diag.width, BORDER_STRIP))
+            elif self._hover_strip == PortSide.BOTTOM:
+                spans.append((0.0, dy + client_h - BORDER_STRIP, diag.width, BORDER_STRIP))
+            else:
+                spans.append((diag.width - BORDER_STRIP, dy, BORDER_STRIP, client_h))
+
+        preview_start: Point | None = None
+        if self._state == "arrow" and self._arrow_src is not None:
+            preview_start = self._arrow_src[2]
+        elif self._pending_arrow is not None:
+            preview_start = self._pending_arrow[2]
+        elif self._mode_src is not None:
+            preview_start = self._mode_src[2]
+        if preview_start is not None:
+            add_points([preview_start, self._arrow_cur], 6.0)
+
+        if not spans:
+            return None
+        scale, ox, oy = self._fit()
+        x0 = min(s[0] for s in spans)
+        y0 = min(s[1] for s in spans)
+        x1 = max(s[0] + s[2] for s in spans)
+        y1 = max(s[1] + s[3] for s in spans)
+        pad = 4.0 / scale
+        return QRect(
+            int(ox + (x0 - pad) * scale) - 1,
+            int(oy + (y0 - pad) * scale) - 1,
+            int((x1 - x0 + 2 * pad) * scale) + 2,
+            int((y1 - y0 + 2 * pad) * scale) + 2,
+        ).intersected(self.rect())
+
+    def _update_overlays(self, before: QRect | None) -> None:
+        """Repaint only the overlay region that changed (whole widget if unknown)."""
+        after = self._overlay_rect()
+        if before is None or after is None:
+            self.update()
+            return
+        self.update(before.united(after))
+
     def _sheet_backdrop(self) -> Any:
         """The sheet (frame, boxes, arrows) rendered once into an image.
 
@@ -2103,12 +2203,15 @@ class EditorCanvas(QWidget):
         self._backdrop_key = key
         return image
 
-    def paintEvent(self, _event: QPaintEvent) -> None:
+    def paintEvent(self, event: QPaintEvent) -> None:
         diag = self._win.active_diagram()
         painter = QPainter(self)
         # Blit the cached sheet, then draw the interactive overlays in sheet
-        # coordinates on top of it.
-        painter.drawImage(0, 0, self._sheet_backdrop())
+        # coordinates on top of it. Only the damaged region is touched: on a
+        # HiDPI display the backdrop is easily 20 MB, and blitting all of it
+        # per frame costs more than drawing a small diagram from scratch.
+        painter.setClipRect(event.rect())
+        painter.drawImage(QPointF(0.0, 0.0), self._sheet_backdrop())
         scale, ox, oy = self._fit()
         painter.translate(ox, oy)
         painter.scale(scale, scale)
@@ -2589,23 +2692,26 @@ class EditorCanvas(QWidget):
             return
         p = self._to_logical(event.position())
         snap = self._win.snap_enabled
+        # Region the overlays cover before this move, so only the part that
+        # actually changes gets repainted (and re-blitted).
+        before = self._overlay_rect()
         if self._pending_arrow is not None:
             # Sticky arrow: the preview line follows the cursor until the
             # next click picks the destination.
             self._arrow_cur = p
-            self.update()
+            self._update_overlays(before)
             return
         if self._mode_src is not None:
             # Arrow tool: track the cursor for the preview line.
             self._arrow_cur = p
-            self.update()
+            self._update_overlays(before)
             return
         if self._state == "idle":
             # Track the hovered border strip for its highlight.
             strip = self._border_strip_at(p)
             if strip != self._hover_strip:
                 self._hover_strip = strip
-                self.update()
+                self._update_overlays(before)
             return
         if self._state == "move" and self._move is not None:
             box_id, ox, oy, px, py = self._move
@@ -2690,7 +2796,7 @@ class EditorCanvas(QWidget):
                     start_port=seg.start_port, end_port=seg.end_port, points=pts,
                 )
                 self._ghost_points = self._ghost_arrow_points(ghost_seg, idx, p)
-        self.update()
+        self._update_overlays(before)
 
     def _resize_minimums(self, box: ActivityBox) -> tuple[float, float]:
         """Smallest size a box may be dragged to.

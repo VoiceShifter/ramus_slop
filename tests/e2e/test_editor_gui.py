@@ -2936,3 +2936,53 @@ def test_canvas_sheet_cache_keeps_the_diagram_visible(qapp, monkeypatch) -> None
         "the cached repaint lost ink compared with the first paint"
     )
 
+def test_drag_damages_only_the_ghost_region(qapp, monkeypatch) -> None:
+    """A drag must repaint the ghost area, not the whole canvas.
+
+    Blitting the cached sheet at full size defeats the cache on a HiDPI
+    display: a 1296x900 canvas has a 2592x1800 backdrop (19 MB), and on a real
+    X server that measured 10.8 ms per move versus 7.3 ms for drawing from
+    scratch - i.e. slower than no cache at all. Damage is now bounded to what
+    the drag actually changes.
+    """
+    from PySide6.QtCore import QPoint, QRect, Qt
+    from PySide6.QtTest import QTest
+
+    win = _overlap_window(qapp)
+    canvas = win.canvas
+    canvas.resize(900, 600)
+    qapp.processEvents()
+
+    damaged: list = []
+    real_update = type(canvas).update
+
+    def spy(self, *args):
+        damaged.append(args[0] if args and isinstance(args[0], QRect) else None)
+        return real_update(self, *args)
+
+    monkeypatch.setattr(type(canvas), "update", spy)
+
+    box = win.active_diagram().find_activity("b3")
+    assert box is not None
+    p1 = canvas.map_to_widget(box.bounds.x + 10, box.bounds.y + 10)
+    QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=QPoint(int(p1.x()), int(p1.y())))
+    qapp.processEvents()
+    assert canvas._state == "move", "the drag did not engage"
+
+    damaged.clear()
+    for step in range(1, 6):
+        QTest.mouseMove(canvas, QPoint(int(p1.x() + step * 5), int(p1.y() + step * 3)))
+        qapp.processEvents()
+
+    rects = [r for r in damaged if r is not None]
+    assert rects, "the drag damaged the whole canvas instead of the ghost region"
+    whole_canvas = canvas.width() * canvas.height()
+    largest = max(r.width() * r.height() for r in rects)
+    assert largest < whole_canvas * 0.5, (
+        f"drag damaged {largest} px of a {whole_canvas} px canvas"
+    )
+    QTest.mouseRelease(
+        canvas, Qt.MouseButton.LeftButton,
+        pos=QPoint(int(p1.x() + 25), int(p1.y() + 15)),
+    )
+
