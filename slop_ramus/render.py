@@ -174,7 +174,7 @@ def effective_label_bounds(
     Stored bounds (``tw > 0``) set the wrap width and the anchor; the HEIGHT
     is always what the wrapped text needs, never the stored height. Real model
     files carry generous label heights (the original lets you size the box
-    freely; to_be.rsf's labels are 25-30px tall for 9-18px of text), so
+    freely; a real file's labels are 25-30px tall for 9-18px of text), so
     honouring the stored height leaves a band of empty space above and below
     every caption. Text that outgrows its old box still grows the rect, so
     nothing is ever clipped.

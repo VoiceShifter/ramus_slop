@@ -35,3 +35,8 @@ A-0.png
 A0.png
 to_be.png
 *.rsf.tmp
+
+# Build scratch and local test models are not distributed.
+build/
+*.rsf
+!*.rsf.tmp

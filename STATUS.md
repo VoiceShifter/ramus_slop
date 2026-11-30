@@ -6,7 +6,7 @@ parity with the original Ramus (Java), and test coverage.
 Last updated: after commit `8e71ddb` (text sizes) + arrow junctions.
 
 Changes since the first revision (`34a6f0d` → `74ecac8`): typed sector
-visual fields (the modern format `to_be.rsf` uses), canvas panning,
+visual fields (the modern format a user-supplied file uses), canvas panning,
 bundled theme-aware toolbar icons, New Model, Export All Levels, arrow
 grab-priority fix, safe numeric conversion helpers.
 
@@ -61,7 +61,7 @@ upstream spelling *is* the compatibility guarantee.
 | RSF load (V1 binary visual data fallback) | ✅ | Legacy blob parser |
 | RSF save (merge into loaded archive) | ✅ | Untouched files byte-identical; only managed tables rewritten |
 | RSF save (blank archive for new files) | ✅ | Carries infrastructure tables (qualifiers_attributes etc.) |
-| Typed sector visual fields (modern format) | ✅ | `STROKE_KIND`/`STROKE_WIDTH`/`STROKE_DASH`/`STROKE_TYPE`/`FONT_*`/`COLOR` decoded on load and written on save; the VISUAL_ATTRIBUTES blob is the fallback. `to_be.rsf` uses this format for 39/39 sectors. |
+| Typed sector visual fields (modern format) | ✅ | `STROKE_KIND`/`STROKE_WIDTH`/`STROKE_DASH`/`STROKE_TYPE`/`FONT_*`/`COLOR` decoded on load and written on save; the VISUAL_ATTRIBUTES blob is the fallback. A user-supplied file (`to_be.rsf`, not shipped) used this format for 39/39 sectors. |
 | VISUAL_ATTRIBUTES blob codec | ✅ | Stroke + font + color, DataSaver layout, both encode and decode (legacy fallback). Shared color/font indexes resolve per file through `_VisualMemory`, matching `DataLoader.MemoryData` |
 | ByteA codec (XOR 0x80 hex) | ✅ | |
 | TableToXML / XMLToTable | ✅ | Zero-whitespace data section (original SAX parser compatible) |
@@ -72,7 +72,7 @@ upstream spelling *is* the compatibility guarantee.
 | Per-arrow font round-trip (RSF/JSON/doc) | ✅ | Via VISUAL_ATTRIBUTES blob |
 | SHOW_TEXT=0 (hidden labels on merged-arrow branches) | ✅ | Fixed — `or 1` fallback bug |
 | OSError → ValueError on unreadable/save-failing archives | ✅ | Cleaner error surface |
-| Compatible with original Ramus engine | ✅ | Verified via MemoryDatabase + FileIEngineImpl: `as_is.rsf` opens, and **our round-trip of it also opens**. `to_be.rsf` fails on a pre-existing `Attribute.IDEF0.TextLabel` plugin check (file written by a different Ramus build); our round-trip preserves that metadata verbatim, so it fails identically — no regression. |
+| Compatible with original Ramus engine | ✅ | Verified via MemoryDatabase + FileIEngineImpl: `as_is.rsf` opens, and **our round-trip of it also opens**. A user-supplied `to_be.rsf` (not shipped) failed on a pre-existing `Attribute.IDEF0.TextLabel` plugin check (file written by a different Ramus build); our round-trip preserves that metadata verbatim, so it fails identically — no regression. |
 
 ### Rendering (`slop_ramus/render.py`)
 
@@ -86,7 +86,7 @@ upstream spelling *is* the compatibility guarantee.
 | Arrows (single cosmetic-pen polyline) | ✅ | Uniform 1px at every zoom, no 45° segments |
 | Rounded arrow bends | ✅ | Every interior corner is drawn as a circular fillet (`ARROW_ROTATE_WIDTH = 5 pt`), matching `ArrowPainter`'s corner arcs, instead of a hard miter. The core already exposed the geometry (`compute_corner_arc`); `render._stroke_shaft` now builds a `QPainterPath` of tangent-in -> sampled arc -> tangent-out per bend. The radius self-clamps to half the shorter leg, so tight elbows cannot overlap. Verified by pixel probes (vertex cut, arc inked, legs intact) and a zoomed visual check |
 | Arrowheads (6×8pt, only at function entries) | ✅ | |
-| Arrow labels (per-arrow font, effective bounds) | ✅ | Default 8pt (legacy DEFAULT_ARROW_FONT). The drawn height is the WRAPPED TEXT height, not the stored `text_height`: real files carry generous label boxes (to_be.rsf stores 25-26px for 9-18px of text, median slack 14px in the original), which left an empty band above and below every caption. Measured now: rect 9/18px vs ink 7.2-16.5px, i.e. 1.5-3.2px of font-metric slack. Text that outgrows its old box still grows the rect, so nothing clips. The editor's label selection rect and resize handle use the same tight bounds |
+| Arrow labels (per-arrow font, effective bounds) | ✅ | Default 8pt (legacy DEFAULT_ARROW_FONT). The drawn height is the WRAPPED TEXT height, not the stored `text_height`: real files carry generous label boxes (a user-supplied file stores 25-26px for 9-18px of text, median slack 14px in the original), which left an empty band above and below every caption. Measured now: rect 9/18px vs ink 7.2-16.5px, i.e. 1.5-3.2px of font-metric slack. Text that outgrows its old box still grows the rect, so nothing clips. The editor's label selection rect and resize handle use the same tight bounds |
 | Merged-arrow labels (SHOW_TEXT=0 hides branches) | ✅ | |
 | PNG export (offscreen Qt) | ✅ | Via MCP server / editor / viewer |
 | SVG export (offscreen Qt) | ✅ | |
@@ -286,7 +286,7 @@ button or *File → MCP Server…*); each enable mints a fresh bearer token.
 | Print/PDF export | N/A | Not implemented. |
 | Report generation | N/A | Not implemented. |
 | V1 RSF full fidelity | Low | V1 binary fallback parses sectors/points but not fonts/strokes/colors. |
-| Typed visual fields round-trip | Medium | `decode_visual_from_fields` / the typed encode path are exercised only implicitly via `to_be.rsf` loading. No dedicated test asserts a typed-field save→load→original-engine round trip. |
+| Typed visual fields round-trip | Medium | `decode_visual_from_fields` / the typed encode path are exercised only implicitly via user-supplied-file loading. No dedicated test asserts a typed-field save→load→original-engine round trip. |
 | Canvas pan interactively (real mouse) | Low | Covered by a programmatic test; no QTest-driven space+drag sequence. |
 
 ---

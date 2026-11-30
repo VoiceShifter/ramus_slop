@@ -42,11 +42,11 @@ The `python3 -m slop_ramus.…` forms below work without installing.
 python3 -m slop_ramus.editor
 
 # Editor with a model open
-python3 -m slop_ramus.editor to_be.rsf
+python3 -m slop_ramus.editor model.rsf
 python3 -m slop_ramus.editor "~/Projects/ramus/dest/doc/en/Enterprise activity.rsf"
 
 # Read-only viewer
-python3 -m slop_ramus.viewer to_be.rsf
+python3 -m slop_ramus.viewer model.rsf
 ```
 
 All three model formats open in both apps and are auto-detected:

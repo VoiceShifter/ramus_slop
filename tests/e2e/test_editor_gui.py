@@ -1857,7 +1857,7 @@ def test_shaft_slide_moves_endpoint_along_geometric_face(
        ACTUAL face it sits on, not the face the port metadata claims.
 
        Original files can end an arrow on the TOP edge with a LEFT port
-       side (segment 234 in to_be.rsf). The slide's face_slide_range used
+       side (segment 234 in a user-supplied model). The slide's face_slide_range used
        the port metadata, saw LEFT, decided the face was vertical, and
        since the slide axis was horizontal it PINNED the endpoint —
        keeping the old face-centre position and inserting an elbow back
@@ -1874,7 +1874,7 @@ def test_shaft_slide_moves_endpoint_along_geometric_face(
 
     # Rebuild the arrow: endpoint on the TOP face at x=140, LEFT port
     # metadata, vertical approach from above — the exact geometry from
-    # to_be.rsf segment 234 that triggered the bug.
+    # segment 234 of the user-supplied model that triggered the bug.
     seg.start_port = Port(
         side=PortSide.LEFT,
         connection_type=ConnectionType.FUNCTION,
