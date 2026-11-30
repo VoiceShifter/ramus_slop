@@ -39,6 +39,7 @@ TOOLBAR_ICONS: dict[str, str] = {
     "drill_down": "go-down",
     "diagnostics": "tools-wizard",
     "overlaps": "overlaps",
+    "model_tree": "view-list-tree",
     "settings": "zoom-fit-best",
 }
 

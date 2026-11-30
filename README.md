@@ -91,6 +91,7 @@ Keyboard:
 | `Ctrl+D` / `Ctrl+Down` / `Ctrl+Up` | decompose / drill down / go up |
 | `Ctrl+E` | FIPS 183 + ICOM diagnostics for this level |
 | `Ctrl+Shift+O` | outline every object that overlaps another in red |
+| `Ctrl+Shift+M` | show/hide the model tree (left dock: every level, click to open) |
 | `Ctrl+Shift+[` / `Ctrl+Shift+]` / `Ctrl+Shift+D` | detach arrow start / end / both |
 
 File menu also has **Export PNG/SVG** (current level) and **Export All Levels**,

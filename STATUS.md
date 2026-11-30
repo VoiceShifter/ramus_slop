@@ -189,7 +189,7 @@ button or *File → MCP Server…*); each enable mints a fresh bearer token.
 | Function status (WORK/TBD/etc.) | Low | Metamodel has `status` field; not editable in GUI, not rendered. |
 | Function owner (responsible person) | Low | Original has FunctionOwnerPlugin; not in our metamodel. |
 | Function type (operation/external/data store) | Medium | Original distinguishes box types; we render all as standard IDEF0 boxes. |
-| Model tree (hierarchical tree view) | Medium | Original has a tree panel with drag-and-drop re-parenting. |
+| ~~Model tree~~ | ✅ | **Implemented.** Left dock (`slop_ramus/model_tree.py`): one row per level, nested by decomposition, showing node index and activity name; a click opens that level and the highlighted row follows drill-down/go-up, edits, undo and file loads. The current level is opened so its own decompositions are visible. Toggle with the toolbar button or *View → Model Tree* (`Ctrl+Shift+M`). Drag-and-drop re-parenting is **not** implemented. |
 | Context diagram master (A-0 wizard) | Low | Original has ContextMasterDialog. |
 | Parallel model creation | Low | Original has CreateParalelDialog. |
 

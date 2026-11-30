@@ -17,3 +17,4 @@ Icons included:
   view-refresh                                  — select tool
   tools-wizard                                  — diagnostics
   object-ungroup                                — show overlaps
+  view-list-tree                                — model tree toggle

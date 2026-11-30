@@ -66,6 +66,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QDialog,
+    QDockWidget,
     QDoubleSpinBox,
     QFileDialog,
     QFrame,
@@ -111,6 +112,7 @@ from slop_ramus.dialogs import (
     ArrowPropertiesDialog,
 )
 from slop_ramus.logs import configure as configure_logging
+from slop_ramus.model_tree import ModelTree
 from slop_ramus.persistence import (
     load_json,
     load_rsf_with_archive,
@@ -3401,6 +3403,32 @@ class EditorWindow(QMainWindow):
         self.setCentralWidget(central)
         self._build_settings_drawer(central)
 
+        # Model tree: every level in one panel, dockable and toggleable.
+        from slop_ramus.icons import icon as bundled_icon
+
+        self.model_tree = ModelTree(self)
+        self._tree_dock = QDockWidget("Model", self)
+        self._tree_dock.setObjectName("modelTreeDock")
+        self._tree_dock.setAllowedAreas(
+            Qt.DockWidgetArea.LeftDockWidgetArea
+            | Qt.DockWidgetArea.RightDockWidgetArea
+        )
+        self._tree_dock.setWidget(self.model_tree)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self._tree_dock)
+        self._tree_action = QAction("Model &Tree", self)
+        self._tree_action.setShortcut("Ctrl+Shift+M")
+        self._tree_action.setCheckable(True)
+        self._tree_action.setChecked(True)
+        self._tree_action.setToolTip("Model tree (Ctrl+Shift+M)")
+        self._tree_action.setStatusTip("Model tree (Ctrl+Shift+M)")
+        tree_icon = bundled_icon("model_tree")
+        if tree_icon is not None:
+            self._tree_action.setIcon(tree_icon)
+        self._tree_action.toggled.connect(self._tree_dock.setVisible)
+        self._tree_dock.visibilityChanged.connect(self._tree_action.setChecked)
+        self.model_tree.diagramActivated.connect(self.open_diagram)
+        self.model_tree.rebuild()
+
         # Space key tracking for pan: use an application-level event
         # filter so space works regardless of which child has focus.
 
@@ -3418,6 +3446,7 @@ class EditorWindow(QMainWindow):
             QTimer.singleShot(0, self._autostart_mcp)
         # Keep the overlap outlines live: recompute whenever the model edits.
         self.modelChanged.connect(self._refresh_overlaps)
+        self.modelChanged.connect(self.model_tree.rebuild)
         # Bumped on every document change so the canvas can reuse its
         # pre-rendered sheet until something actually changes.
         self._content_revision = 0
@@ -3541,6 +3570,7 @@ class EditorWindow(QMainWindow):
         # context; the original opens its decomposition).
         view = _default_view(diagram)
         self._crumbs = [diagram] if view is diagram else [diagram, view]
+        self.model_tree.rebuild()
         self._path = path
         self._fmt = fmt
         self._selected_id = None
@@ -3851,15 +3881,43 @@ class EditorWindow(QMainWindow):
         if child is None:
             return
         self._crumbs.append(child)
+        self.model_tree.sync_active()
         self._selected_id = None
         self.properties.setPlainText("")
         self.canvas.update()
         self._update_status()
 
+    def open_diagram(self, diagram_id: str) -> None:
+        """Show the level with this id (the model tree drives this)."""
+        path = self._path_to(self._root, diagram_id)
+        if path is None:
+            return
+        self._crumbs = path
+        self._selected_id = None
+        self.properties.setPlainText("")
+        self.canvas.update()
+        self._update_status()
+        self.model_tree.sync_active()
+
+    @staticmethod
+    def _path_to(diagram: Diagram, diagram_id: str) -> list[Diagram] | None:
+        """Breadcrumb path from ``diagram`` down to ``diagram_id``."""
+        if diagram.id == diagram_id:
+            return [diagram]
+        for child in diagram.child_diagrams:
+            sub = EditorWindow._path_to(child, diagram_id)
+            if sub is not None:
+                return [diagram, *sub]
+        return None
+
+    def root_diagram(self) -> Diagram:
+        return self._root
+
     def go_up(self) -> None:
         """Navigate to the parent diagram."""
         if len(self._crumbs) > 1:
             self._crumbs.pop()
+            self.model_tree.sync_active()
             self._selected_id = None
             self.properties.setPlainText("")
             self.canvas.update()
@@ -4047,6 +4105,7 @@ class EditorWindow(QMainWindow):
         add("Drill Down", self.drill_down, "drill_down")
         tb.addSeparator()
         add("Diagnostics", self.run_diagnostics, "diagnostics")
+        tb.addAction(self._tree_action)
 
         # Settings button pinned to the rightmost end of the toolbar.
         spacer = QWidget(tb)
@@ -4404,6 +4463,7 @@ class EditorWindow(QMainWindow):
         self._action(
             view_menu, "Show &Overlaps", "Ctrl+Shift+O", lambda: self.toggle_overlaps()
         )
+        view_menu.addAction(self._tree_action)
 
     def _action(
         self, menu: Any, text: str, shortcut: str, handler: Any
