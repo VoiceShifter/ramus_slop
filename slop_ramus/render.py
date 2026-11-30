@@ -120,6 +120,28 @@ class SheetMetrics:
     client_h: float
 
 
+def frame_edges(painter: Any, width: float) -> tuple[float, float]:
+    """Logical x of the frame's left and right rules, snapped to device pixels.
+
+    Ramus draws the frame in device space. Our painters are scaled, so a rule
+    at ``x=0`` lands on the very edge (one solid column) while a rule at
+    ``x=w-1`` lands part-way between columns and is split across two of them,
+    which reads as a thinner border on the right. Snapping both rules to the
+    centre of the outermost device column keeps the two sides identical; the
+    caller must draw them with a 1px cosmetic pen.
+    """
+    transform = painter.transform()
+    scale_x = transform.m11() or 1.0
+    offset = transform.dx()
+    # Snap to the nearest column centre. floor(x + 0.5) keeps a centred sheet
+    # on column 0 even when the offset is a hair below zero, which it is: a
+    # sheet fitted to the viewport computes offset = 0 +/- 1e-13, and a plain
+    # floor() sends the left rule to column -1, i.e. off the image.
+    left_dev = math.floor(offset + 0.5) + 0.5
+    right_dev = math.floor(offset + scale_x * width - 0.5) + 0.5
+    return (left_dev - offset) / scale_x, (right_dev - offset) / scale_x
+
+
 def sheet_metrics(width: float, height: float) -> SheetMetrics:
     """Compute sheet geometry exactly as MovingArea does."""
     header_h = height / 5.0 * TOP_FRACTION
@@ -287,15 +309,19 @@ def _paint_header(
     painter.setFont(font)
     fm = painter.fontMetrics()
 
+    # One device pixel, like the original's Graphics2D hairline, so the frame
+    # keeps the same weight at every zoom.
     pen = QPen(QColor(BLACK))
     pen.setWidth(1)
+    pen.setCosmetic(True)
     painter.setPen(pen)
     painter.setBrush(Qt.BrushStyle.NoBrush)
 
     # Outer frame + the two full-height side rules
-    painter.drawRect(QRectF(0.0, 0.0, w - 1.0, h - 1.0))
-    painter.drawLine(QPointF(0.0, 0.0), QPointF(0.0, h))
-    painter.drawLine(QPointF(w - 1.0, 0.0), QPointF(w - 1.0, h))
+    fx0, fx1 = frame_edges(painter, w)
+    painter.drawRect(QRectF(fx0, 0.0, fx1 - fx0, h - 1.0))
+    painter.drawLine(QPointF(fx0, 0.0), QPointF(fx0, h))
+    painter.drawLine(QPointF(fx1, 0.0), QPointF(fx1, h))
 
     # Right-hand CONTEXT column
     div = max(1, int((w / h) * 0.65))
@@ -484,12 +510,14 @@ def _paint_footer(
 
     pen = QPen(QColor(BLACK))
     pen.setWidth(1)
+    pen.setCosmetic(True)
     painter.setPen(pen)
     painter.setBrush(Qt.BrushStyle.NoBrush)
 
-    painter.drawRect(QRectF(0.0, y0, w - 1.0, h - 1.0))
-    painter.drawLine(QPointF(0.0, y0), QPointF(0.0, y0 + h - 1.0))
-    painter.drawLine(QPointF(w - 1.0, y0), QPointF(w - 1.0, y0 + h - 1.0))
+    fx0, fx1 = frame_edges(painter, w)
+    painter.drawRect(QRectF(fx0, y0, fx1 - fx0, h - 1.0))
+    painter.drawLine(QPointF(fx0, y0), QPointF(fx0, y0 + h - 1.0))
+    painter.drawLine(QPointF(fx1, y0), QPointF(fx1, y0 + h - 1.0))
 
     x = w / 5.0
     painter.drawLine(QPointF(x, y0), QPointF(x, y0 + h - 1.0))
@@ -861,13 +889,14 @@ def paint_sheet(
     # left and right borders stop at the header and the sheet looks unbounded.
     pen = QPen(QColor(BLACK))
     pen.setWidth(1)
+    pen.setCosmetic(True)
     painter.setPen(pen)
+    fx0, fx1 = frame_edges(painter, w)
     painter.drawLine(
-        QPointF(0.0, m.client_y), QPointF(0.0, m.client_y + m.client_h)
+        QPointF(fx0, m.client_y), QPointF(fx0, m.client_y + m.client_h)
     )
     painter.drawLine(
-        QPointF(w - 1.0, m.client_y),
-        QPointF(w - 1.0, m.client_y + m.client_h),
+        QPointF(fx1, m.client_y), QPointF(fx1, m.client_y + m.client_h)
     )
 
     # 3. Content (client-area relative -> offset by the header height)

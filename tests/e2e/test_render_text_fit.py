@@ -716,3 +716,12 @@ def test_frame_side_rules_span_the_client_area(qapp) -> None:
 
     # The client interior stays blank, so this is a border and not a fill bug.
     assert not is_ink(width // 2, int(metrics.client_y + metrics.client_h / 2))
+
+    # Both sides must be exactly one pixel wide. A rule that lands between
+    # device columns is split across two of them and reads as a thinner
+    # border on that side, which is how the frame looked before snapping.
+    y = int(metrics.client_y + metrics.client_h / 2)
+    assert is_ink(0, y) and not is_ink(1, y), "left frame rule is not 1px wide"
+    assert is_ink(width - 1, y) and not is_ink(width - 2, y), (
+        "right frame rule is not 1px wide"
+    )
