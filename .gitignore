@@ -1,4 +1,6 @@
 *.md
+# ...but the project README is part of the source tree.
+!README.md
 *.pyc
 *.patch
 

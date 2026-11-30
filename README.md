@@ -1,0 +1,222 @@
+# slop_ramus
+
+A Python rewrite of [Ramus](https://github.com/Vitaliy-Yakovchuk/ramus), the Java
+IDEF0/DFD modeller — plus an **MCP server** so an LLM can read, edit, validate and
+export the same diagrams you have open.
+
+Work in progress. `STATUS.md` is the authoritative inventory (what exists, what is
+missing for parity, test coverage).
+
+---
+
+## Requirements
+
+- **Python 3.12+**
+- **PySide6** (the GUI and the sheet renderer)
+- `jsonschema`, `defusedxml` (`.idef0.json` validation, safe `.rsf` parsing)
+- For the MCP servers only: `mcp`, `pydantic`, `starlette`, `uvicorn`
+
+## Install
+
+```bash
+cd slop_ramus
+python3 -m pip install -e .          # editor + viewer
+python3 -m pip install -e '.[mcp]'   # also the MCP servers
+python3 -m pip install -e '.[dev]'   # also pytest
+```
+
+That gives you three entry points:
+
+| Command | What it starts |
+|---|---|
+| `slop-ramus [model]` | the editor |
+| `slop-ramus-viewer [model]` | the read-only viewer |
+| `slop-ramus-mcp` | the headless stdio MCP server |
+
+The `python3 -m slop_ramus.…` forms below work without installing.
+
+## Launch
+
+```bash
+# Editor, empty
+python3 -m slop_ramus.editor
+
+# Editor with a model open
+python3 -m slop_ramus.editor to_be.rsf
+python3 -m slop_ramus.editor "~/Projects/ramus/dest/doc/en/Enterprise activity.rsf"
+
+# Read-only viewer
+python3 -m slop_ramus.viewer to_be.rsf
+```
+
+All three model formats open in both apps and are auto-detected:
+
+| Format | What it is |
+|---|---|
+| `.rsf` | legacy Ramus ZIP archive — read, and saved back **merge-style** (tables this app does not manage stay byte-identical) |
+| `.idef0.json` | native format, full hierarchy, JSON Schema 2020-12 validated |
+| doc JSON | the flat single-level format the MCP tools write |
+
+A single-box root opens as the **A-0 context** sheet; decompose a box to get `A0`,
+`A1`, … below it.
+
+## Editing
+
+Mouse:
+
+| Gesture | Effect |
+|---|---|
+| Double-click empty canvas | add a box there |
+| Drag a box | move it (arrows follow) |
+| Box corner/edge handles | resize (minimum 60×40) |
+| Drag from a box's orange port dot | draw an arrow; release on another box or near the sheet edge |
+| Press inside the 20 px sheet border | spawn a boundary arrow without changing tool |
+| Drag an arrow's shaft | slide that segment perpendicular to itself |
+| **Ctrl**+drag a shaft | insert a break point there |
+| Shift+drag a shaft | always grab the shaft, never the endpoint |
+| Drag an arrow's tip square | detach that end and re-attach it elsewhere |
+| Drag an arrow's label | move the label; bottom-right handle resizes it |
+| Double-click a box, arrow or label | open its properties / rename |
+| Right-click | context menu: detach arrow ends, delete, add box |
+| Wheel / **Ctrl**+`+` / **Ctrl**+`-` / **Ctrl**+`0` | zoom, zoom, zoom, fit |
+| Middle-drag or **Space**+drag | pan |
+
+Keyboard:
+
+| Keys | Effect |
+|---|---|
+| `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` | open / save / save as |
+| `Ctrl+Z` / `Ctrl+Y` | undo / redo (one step per edit) |
+| `Ctrl+N` | add a box at the next staircase slot |
+| `F2` / `Del` | edit / delete the selection (deleting a box removes its arrows) |
+| `Ctrl+D` / `Ctrl+Down` / `Ctrl+Up` | decompose / drill down / go up |
+| `Ctrl+E` | FIPS 183 + ICOM diagnostics for this level |
+| `Ctrl+Shift+O` | outline every object that overlaps another in red |
+| `Ctrl+Shift+[` / `Ctrl+Shift+]` / `Ctrl+Shift+D` | detach arrow start / end / both |
+
+File menu also has **Export PNG/SVG** (current level) and **Export All Levels**,
+which writes one file per diagram named by node index.
+
+## MCP servers
+
+There are two, for two different situations.
+
+### 1. Live server — attaches to the open editor (recommended)
+
+Enable it in the app: toolbar **MCP server** button, or **File → MCP Server…**.
+Nothing listens until you do.
+
+- **Port** defaults to `8765` and is remembered; `0` picks a free one.
+- **Token** is generated once and **persisted**, so the client configuration you
+  paste works on every later launch. Located at
+  `~/.config/slop_ramus/mcp.json` (mode `0600` inside a `0700` directory;
+  `%APPDATA%` on Windows, `~/Library/Application Support` on macOS).
+  **New token…** rotates it.
+- **Start automatically when the editor opens** keeps the listener up with the
+  window, so you never touch the agent config again.
+- **Copy configuration** gives you the exact JSON to paste:
+
+```json
+{
+  "mcpServers": {
+    "ramus": {
+      "type": "http",
+      "url": "http://127.0.0.1:8765/mcp",
+      "headers": { "Authorization": "Bearer <the token from the dialog>" }
+    }
+  }
+}
+```
+
+Environment overrides (nothing secret is written to disk when they are used):
+`RAMUS_MCP_TOKEN`, `RAMUS_MCP_PORT`, `RAMUS_MCP_CONFIG_DIR`.
+
+**24 tools**, read-only unless you tick *Allow edits*:
+
+- **read**: `get_guide`, `get_model`, `get_diagram`, `get_selection`, `find`,
+  `validate`, `find_overlaps`, `render_svg`, `export_diagram`, `export_model`,
+  `wait_for_change`
+- **write**: `add_activity`, `set_activity`, `delete_activity`, `add_arrow`,
+  `set_arrow`, `move_arrow`, `move_arrow_label`, `delete_arrow`,
+  `detach_arrow_end`, `decompose_activity`, `set_view`, `undo`, `redo`
+
+Plus resources `ramus://guide`, `ramus://model`, `ramus://model/svg` and a
+`model-review` prompt.
+
+**The server documents itself** — you do not need IDEF0 instructions in your
+agent configuration. The `initialize` handshake carries a short brief and the
+`get_guide` tool (or the `ramus://guide` resource) returns the full guide: ICOM
+sides, coordinates, the node scheme, FIPS 183 rules and per-tool recipes.
+
+**Concurrency.** Every mutation must echo the `revision` it read from
+`get_model`; a stale revision is refused, so two clients cannot clobber each
+other and the user's own edits always win. Edits land in the window immediately
+and are undoable there — nothing is written to disk until you save.
+
+**Security.** Loopback only, `Host` allow-list, browser `Origin` headers
+refused, constant-time bearer check, 256 KB body cap. No shell and no file
+system access; `export_*` write only to a path you pass explicitly.
+
+### 2. Stdio server — headless, file-based
+
+For agents that cannot speak HTTP, or for scripting without a GUI:
+
+```bash
+python3 -u -m slop_ramus.mcp.server
+```
+
+Eight tools (`create_diagram`, `inspect_diagram`, `add_activity`,
+`set_activity_properties`, `add_arrow`, `set_arrow_properties`,
+`delete_element`, `export_diagram`) that operate on a document JSON file named
+by each call. Register it in an MCP client:
+
+```json
+{
+  "mcpServers": {
+    "ramus": {
+      "command": "python3",
+      "args": ["-u", "-m", "slop_ramus.mcp.server"]
+    }
+  }
+}
+```
+
+## Tests
+
+```bash
+python3 -m pytest tests/unit -q                  # ~0.4 s
+python3 -m pytest tests/e2e/test_mcp_live.py -q  # live MCP, ~7 s
+python3 -m pytest tests/e2e/test_editor_gui.py -q
+python3 -m pytest tests/e2e -q \
+  --ignore=tests/e2e/test_adversarial_m1_challenger2.py   # ~70 s
+```
+
+`tests/e2e/test_adversarial_m1_challenger2.py` is a multiprocess/sleep stress
+suite that takes several minutes; run it deliberately.
+
+Headless machines: set `QT_QPA_PLATFORM=offscreen` (the e2e fixtures do it for
+you). If a display is needed for a real window, an X server is required —
+`xvfb-run -a` works on a normal Linux box.
+
+Set `SLOP_RAMUS_LOG=INFO` (or `DEBUG`) for diagnostics on stderr; the default is
+`WARNING`.
+
+## Layout
+
+```
+slop_ramus/
+├── core/         domain engine, no GUI: metamodel, Manhattan router, ICOM
+│                 balance, decomposition, visual geometry, overlap detection
+├── persistence/  .idef0.json, legacy .rsf (merge-save), XML tables, ByteA
+├── render.py     IDEF0 sheet renderer (title blocks, boxes, arrows, labels)
+├── viewer.py     read-only viewer
+├── editor.py     editor: tools, undo, dialogs, layout, diagnostics
+├── dialogs.py    property dialogs
+├── icons/        bundled Breeze icons (LGPL-3.0-or-later)
+├── mcp/          stdio server, live server, transport, settings, guide
+└── logs.py       logging setup (`SLOP_RAMUS_LOG`)
+```
+
+Behaviour that other software still reads (`.rsf` files) is pinned to the
+upstream spelling and layout; see the conventions table at the top of
+`STATUS.md` before "fixing" any identifier a linter flags.
