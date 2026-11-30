@@ -1464,6 +1464,14 @@ class EditorCanvas(QWidget):
         self._panning: bool = False
         self._pan_start: tuple[float, float] | None = None
         self._space_held: bool = False
+        # Pre-rendered sheet. Repainting the whole diagram on every mouse-move
+        # during a drag costs O(boxes + arrows) per frame: at 60 boxes and 120
+        # arrows that measured 25 ms/frame (40 fps), which felt laggy. The
+        # sheet only changes when the document, zoom, pan or viewport does, so
+        # it is rendered once into an image and blitted; the interactive
+        # overlays are drawn on top.
+        self._backdrop: Any = None
+        self._backdrop_key: tuple[Any, ...] | None = None
 
     # -- coordinate mapping ------------------------------------------------
 
@@ -2045,21 +2053,65 @@ class EditorCanvas(QWidget):
 
     # -- painting ----------------------------------------------------------
 
+    def _sheet_backdrop(self) -> Any:
+        """The sheet (frame, boxes, arrows) rendered once into an image.
+
+        Re-rendered only when the document revision, the visible diagram, the
+        viewport, the zoom/pan or the line width changes - i.e. never during a
+        drag, which is what keeps dragging responsive.
+        """
+        diag = self._win.active_diagram()
+        scale, ox, oy = self._fit()
+        key = (
+            self._win.content_revision,
+            id(diag),
+            self.width(),
+            self.height(),
+            round(scale, 6),
+            round(ox, 3),
+            round(oy, 3),
+            float(self._win.line_width),
+        )
+        if self._backdrop is not None and self._backdrop_key == key:
+            return self._backdrop
+
+        from PySide6.QtGui import QImage
+
+        # Render at the device pixel ratio, otherwise the sheet is resampled
+        # and looks soft on a scaled (HiDPI) display.
+        dpr = float(self.devicePixelRatioF()) or 1.0
+        image = QImage(
+            int(self.width() * dpr),
+            int(self.height() * dpr),
+            QImage.Format.Format_ARGB32_Premultiplied,
+        )
+        image.setDevicePixelRatio(dpr)
+        image.fill(QColor(SHEET_BG))
+        painter = QPainter(image)
+        try:
+            painter.translate(ox, oy)
+            painter.scale(scale, scale)
+            _paint_scene(
+                painter,
+                diagram_to_doc(diag, line_width=self._win.line_width),
+                diag.width,
+                diag.height,
+            )
+        finally:
+            painter.end()
+        self._backdrop = image
+        self._backdrop_key = key
+        return image
+
     def paintEvent(self, _event: QPaintEvent) -> None:
         diag = self._win.active_diagram()
         painter = QPainter(self)
-        # The original fills the whole moving area with the sheet cream,
-        # not just the sheet itself.
-        painter.fillRect(0, 0, self.width(), self.height(), QColor(SHEET_BG))
+        # Blit the cached sheet, then draw the interactive overlays in sheet
+        # coordinates on top of it.
+        painter.drawImage(0, 0, self._sheet_backdrop())
         scale, ox, oy = self._fit()
         painter.translate(ox, oy)
         painter.scale(scale, scale)
-        _paint_scene(
-            painter,
-            diagram_to_doc(diag, line_width=self._win.line_width),
-            diag.width,
-            diag.height,
-        )
         dy = client_offset(diag.width, diag.height)
 
         # Overlap outlines: every object that collides with another gets a
@@ -3250,6 +3302,10 @@ class EditorWindow(QMainWindow):
             QTimer.singleShot(0, self._autostart_mcp)
         # Keep the overlap outlines live: recompute whenever the model edits.
         self.modelChanged.connect(self._refresh_overlaps)
+        # Bumped on every document change so the canvas can reuse its
+        # pre-rendered sheet until something actually changes.
+        self._content_revision = 0
+        self.modelChanged.connect(self._bump_content_revision)
 
         self._build_toolbar()
         self._build_menus()
@@ -3908,6 +3964,14 @@ class EditorWindow(QMainWindow):
     def overlap_report(self) -> Any:
         """Cached overlap report for the active level (None when disabled)."""
         return self._overlap_report if self._show_overlaps else None
+
+    @property
+    def content_revision(self) -> int:
+        """Monotonic counter of document changes (for render caches)."""
+        return self._content_revision
+
+    def _bump_content_revision(self) -> None:
+        self._content_revision += 1
 
     def _refresh_overlaps(self) -> None:
         """Recompute the active level's overlaps when highlighting is on."""

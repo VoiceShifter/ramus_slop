@@ -2834,3 +2834,105 @@ def test_overlap_outlines_are_painted_red(qapp) -> None:
                 red += 1
     assert red > 50, f"expected red overlap outlines, found {red} red pixels"
 
+def test_canvas_reuses_rendered_sheet_between_frames(qapp, monkeypatch) -> None:
+    """The sheet (frame, boxes, arrows) must be rendered once, not per frame.
+
+    Re-rendering it on every mouse-move is what made dragging a box feel
+    laggy: at 60 boxes / 120 arrows a full paint measured ~25 ms (40 fps).
+    The canvas now caches the rendered sheet and only redraws the interactive
+    overlays - selection, drag ghost, arrow preview.
+    """
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    import slop_ramus.editor as editor_module
+
+    win = _overlap_window(qapp)
+    canvas = win.canvas
+
+    renders: list[int] = []
+    real = editor_module._paint_scene
+
+    def counting(painter, doc, *args, **kwargs):
+        renders.append(1)
+        return real(painter, doc, *args, **kwargs)
+
+    monkeypatch.setattr(editor_module, "_paint_scene", counting)
+
+    canvas.grab()
+    assert len(renders) == 1, "first paint must render the sheet"
+
+    canvas.grab()
+    assert len(renders) == 1, "an unchanged canvas must reuse the rendered sheet"
+
+    # Selection is an overlay: it must not force a sheet re-render.
+    win.select("b1")
+    canvas.grab()
+    assert len(renders) == 1, "selection change re-rendered the sheet"
+
+    # A drag only moves the ghost preview until the mouse is released.
+    box = win.active_diagram().find_activity("b3")
+    assert box is not None
+    p1 = canvas.map_to_widget(box.bounds.center.x, box.bounds.center.y)
+    QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=QPoint(int(p1.x()), int(p1.y())))
+    qapp.processEvents()
+    for step in range(1, 6):
+        QTest.mouseMove(canvas, QPoint(int(p1.x() + step * 4), int(p1.y() + step * 2)))
+        qapp.processEvents()
+        canvas.grab()
+    assert len(renders) == 1, f"dragging re-rendered the sheet {len(renders) - 1} times"
+    QTest.mouseRelease(
+        canvas, Qt.MouseButton.LeftButton,
+        pos=QPoint(int(p1.x() + 20), int(p1.y() + 10)),
+    )
+
+    # A document change must invalidate it.
+    before = len(renders)
+    win.push_command(
+        editor_module.AddBoxCommand(
+            win.active_diagram(),
+            editor_module.ActivityBox(
+                "new", "A9", "New", editor_module.FRectangle(600, 400, 120, 60)
+            ),
+        )
+    )
+    canvas.grab()
+    assert len(renders) == before + 1, "a document change must re-render the sheet"
+
+    # So must zoom, pan and the arrow line width.
+    before = len(renders)
+    win.zoom_in()
+    canvas.grab()
+    assert len(renders) == before + 1, "zoom must re-render the sheet"
+
+    before = len(renders)
+    win.pan_by(30, 0)
+    canvas.grab()
+    assert len(renders) == before + 1, "pan must re-render the sheet"
+
+    before = len(renders)
+    win.set_line_width(3.0)
+    canvas.grab()
+    assert len(renders) == before + 1, "line width must re-render the sheet"
+
+
+def test_canvas_sheet_cache_keeps_the_diagram_visible(qapp, monkeypatch) -> None:
+    """Caching must not lose ink: the sheet is still fully drawn after hits."""
+    win = _overlap_window(qapp)
+    canvas = win.canvas
+
+    def dark_pixels(image) -> int:
+        return sum(
+            1
+            for x in range(0, image.width(), 3)
+            for y in range(0, image.height(), 3)
+            if image.pixelColor(x, y).red() < 120
+        )
+
+    first = canvas.grab().toImage()
+    second = canvas.grab().toImage()  # cache hit path
+    assert dark_pixels(first) > 200, "expected the sheet's ink"
+    assert dark_pixels(second) == dark_pixels(first), (
+        "the cached repaint lost ink compared with the first paint"
+    )
+
