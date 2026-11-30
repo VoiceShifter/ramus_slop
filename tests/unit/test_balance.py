@@ -266,7 +266,9 @@ def test_tunneled_arrow_exclusion():
 
     box_a1 = make_box("box_1", "Production")
     child = Diagram(id="c", title="C", node_index="A0", parent_activity_id="box_0", activities=[box_a1])
-    # Tunneled Input stub on child boundary (hard tunnel)
+    # Soft tunnel on the child boundary. Ramus' isTunnelSoft only excludes
+    # SOFT/SIMPLE_SOFT from boundary accounting - HARD (0) is the stored
+    # default of an ordinary sector border, so it stays in the boundary.
     child.segments = [
         ArrowSegment(
             id="c1",
@@ -275,7 +277,7 @@ def test_tunneled_arrow_exclusion():
             start_port=Port(
                 side=PortSide.LEFT,
                 connection_type=ConnectionType.BORDER,
-                tunnel_type=TunnelType.HARD,
+                tunnel_type=TunnelType.SOFT,
             ),
             end_port=Port(side=PortSide.LEFT, connection_type=ConnectionType.FUNCTION, activity_id="box_1"),
         ),

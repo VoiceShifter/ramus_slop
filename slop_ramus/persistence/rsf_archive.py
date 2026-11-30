@@ -1254,15 +1254,15 @@ class RSFMetamodelMapper:
         ft = int(b.get("FUNCTION_TYPE", -1) if b.get("FUNCTION_TYPE") is not None else -1)
         fid = b.get("FUNCTION", -1)
         cid = b.get("CROSSPOINT", -1)
-        tt = int(b.get("TUNNEL_SOFT", 0) if b.get("TUNNEL_SOFT") is not None else 0)
-
-        tunnel_map = {
-            0: TunnelType.NONE,
-            1: TunnelType.SOFT,
-            2: TunnelType.HARD,
-            3: TunnelType.SIMPLE_SOFT,
-        }
-        tunnel = tunnel_map.get(tt, TunnelType.NONE)
+        # Stored exactly as Ramus' Crosspoint constants: HARD=0, SOFT=1,
+        # NONE=2, SIMPLE_SOFT=3. The value is the raw sector-border field, not
+        # the drawn state - see core.tunnels for the display rules.
+        raw_tunnel = b.get("TUNNEL_SOFT")
+        tunnel = TunnelType.NONE
+        if raw_tunnel is not None:
+            tt = int(raw_tunnel)
+            if tt in (0, 1, 2, 3):
+                tunnel = TunnelType(tt)
 
         if fid != -1 and ft != -1:
             return Port(

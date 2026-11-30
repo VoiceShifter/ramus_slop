@@ -1164,9 +1164,11 @@ class TestScenario3OrderFulfillmentFeedbackLoops:
         p_out = ArrowSegment(id="arr_p2", stream_id="s_ship", stream_name="Shipped Goods",
                              start_port=Port(side=PortSide.RIGHT, connection_type=ConnectionType.FUNCTION, activity_id="act_0"),
                              end_port=Port(side=PortSide.RIGHT, connection_type=ConnectionType.BORDER))
+        # A soft tunnel: Ramus' isTunnelSoft keeps HARD (0, the stored default
+        # of an ordinary sector border) inside boundary accounting.
         p_hard = ArrowSegment(id="arr_p3", stream_id="s_pol", stream_name="Corporate Credit Policy",
                               start_port=Port(side=PortSide.TOP, connection_type=ConnectionType.BORDER),
-                              end_port=Port(side=PortSide.TOP, connection_type=ConnectionType.FUNCTION, activity_id="act_0", tunnel_type=TunnelType.HARD))
+                              end_port=Port(side=PortSide.TOP, connection_type=ConnectionType.FUNCTION, activity_id="act_0", tunnel_type=TunnelType.SOFT))
         diag_p = Diagram(id="d_ctx", title="Context", node_index="A-0", activities=[p_box], segments=[p_in, p_out, p_hard])
 
         c1 = ActivityBox(id="act_1", node_number="A1", name="Receive Order", bounds=FRectangle(100, 100, 120, 70))

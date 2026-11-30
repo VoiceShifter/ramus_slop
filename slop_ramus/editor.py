@@ -105,6 +105,7 @@ from slop_ramus.core.router import (
     prune_collinear_points,
     route_arrow,
 )
+from slop_ramus.core.tunnels import effective_tunnel_type
 from slop_ramus.dialogs import (
     ActivityPropertiesDialog,
     ArrowPropertiesDialog,
@@ -335,6 +336,15 @@ def diagram_to_doc(
                 # and the face it sits on to orient the brackets.
                 "start_tunnel": s.start_port.tunnel_type.name.lower(),
                 "end_tunnel": s.end_port.tunnel_type.name.lower(),
+                # The stored field is not what Ramus draws: real files store 0
+                # (= HARD) as the ordinary default. The renderer brackets an
+                # end based on these.
+                "start_tunnel_drawn": effective_tunnel_type(
+                    diag, s, True
+                ).name.lower(),
+                "end_tunnel_drawn": effective_tunnel_type(
+                    diag, s, False
+                ).name.lower(),
                 "start_side": _side_name(s.start_port.side),
                 "end_side": _side_name(s.end_port.side),
                 "color": s.color,

@@ -628,7 +628,9 @@ def _paint_tunnels(
         ("start_tunnel", "start_side", pts[0]),
         ("end_tunnel", "end_side", pts[-1]),
     ):
-        name = str(arr.get(type_key) or "none").lower()
+        name = str(
+            arr.get(type_key + "_drawn") or arr.get(type_key) or "none"
+        ).lower()
         if name == "none":
             continue
         try:

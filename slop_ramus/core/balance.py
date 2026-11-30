@@ -11,8 +11,9 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
-from slop_ramus.core.enums import ConnectionType, PortSide, TunnelType
+from slop_ramus.core.enums import ConnectionType, PortSide
 from slop_ramus.core.metamodel import ActivityBox, Crosspoint, Diagram
+from slop_ramus.core.tunnels import is_soft_tunnel
 
 
 def port_side_to_str(side: PortSide | int | str) -> str:
@@ -223,7 +224,7 @@ def validate_icom_balance(
         if (
             s.start_port
             and s.start_port.activity_id == target_box.id
-            and s.start_port.tunnel_type == TunnelType.NONE
+            and not is_soft_tunnel(parent_diagram, s, True)
         ):
             parent_boundary_list.append(
                 (stream_name, port_side_to_str(s.start_port.side))
@@ -233,7 +234,7 @@ def validate_icom_balance(
         if (
             s.end_port
             and s.end_port.activity_id == target_box.id
-            and s.end_port.tunnel_type == TunnelType.NONE
+            and not is_soft_tunnel(parent_diagram, s, False)
         ):
             parent_boundary_list.append(
                 (stream_name, port_side_to_str(s.end_port.side))
@@ -254,7 +255,7 @@ def validate_icom_balance(
         if (
             s.start_port
             and s.start_port.connection_type == ConnectionType.BORDER
-            and s.start_port.tunnel_type == TunnelType.NONE
+            and not is_soft_tunnel(child_diagram, s, True)
         ):
             start_is_border = True
             start_side_str = port_side_to_str(s.start_port.side)
@@ -264,7 +265,7 @@ def validate_icom_balance(
         if (
             s.end_port
             and s.end_port.connection_type == ConnectionType.BORDER
-            and s.end_port.tunnel_type == TunnelType.NONE
+            and not is_soft_tunnel(child_diagram, s, False)
         ):
             end_side_str = port_side_to_str(s.end_port.side)
             # Avoid duplicate registration when start_port and end_port share
