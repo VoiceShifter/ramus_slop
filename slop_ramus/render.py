@@ -840,8 +840,8 @@ def paint_sheet(
     document's own ``line_width`` key is used (falling back to 1.0), so a
     saved model keeps the thickness it was drawn with.
     """
-    from PySide6.QtCore import Qt
-    from PySide6.QtGui import QColor
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QColor, QPen
 
     w = _num(width if width is not None else doc.get("width"), SHEET_W)
     h = _num(height if height is not None else doc.get("height"), SHEET_H)
@@ -853,7 +853,24 @@ def paint_sheet(
     )
     painter.setBrush(Qt.BrushStyle.NoBrush)
 
-    # 2. Content (client-area relative -> offset by the header height)
+    # 2. Client-area side rules. MovingArea draws these explicitly in device
+    # space:
+    #     g.drawLine(0, 0, 0, CLIENT_HEIGHT);
+    #     g.drawLine(CLIENT_WIDTH - 1, 0, CLIENT_WIDTH - 1, CLIENT_HEIGHT);
+    # The title blocks only draw their own bands, so without these the frame's
+    # left and right borders stop at the header and the sheet looks unbounded.
+    pen = QPen(QColor(BLACK))
+    pen.setWidth(1)
+    painter.setPen(pen)
+    painter.drawLine(
+        QPointF(0.0, m.client_y), QPointF(0.0, m.client_y + m.client_h)
+    )
+    painter.drawLine(
+        QPointF(w - 1.0, m.client_y),
+        QPointF(w - 1.0, m.client_y + m.client_h),
+    )
+
+    # 3. Content (client-area relative -> offset by the header height)
     for act in doc.get("activities", []):
         _paint_activity(painter, act, m.client_y)
     # Arrow stroke width: explicit argument first, then the document's own

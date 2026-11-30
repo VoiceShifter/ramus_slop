@@ -683,3 +683,36 @@ def test_arrow_bend_radius_is_clamped_on_short_legs(qapp) -> None:
     assert wide.tangent_in.x == pytest.approx(100.0 - ARROW_ROTATE_WIDTH)
     assert wide.tangent_out.y == pytest.approx(ARROW_ROTATE_WIDTH)
 
+
+
+def test_frame_side_rules_span_the_client_area(qapp) -> None:
+    """The sheet frame's left and right borders must cross the client area.
+
+    MovingArea draws them explicitly (``g.drawLine(0, 0, 0, CLIENT_HEIGHT)``
+    and the same at ``CLIENT_WIDTH - 1``). The title blocks only draw their
+    own bands, so without them the frame stops at the header and the sheet
+    looks unbounded - which is exactly how it looked before.
+    """
+    width, height = 1000, 700
+    image = QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(0xFFFFFFFF)
+    painter = QPainter(image)
+    try:
+        paint_sheet(painter, {"activities": [], "arrows": []}, width, height)
+    finally:
+        painter.end()
+
+    metrics = sheet_metrics(width, height)
+
+    def is_ink(x: int, y: int) -> bool:
+        return image.pixelColor(x, y).red() < 120
+
+    # Sample the whole client band, not just its middle: a border that stops
+    # short or that is only drawn by the title blocks shows up here.
+    for step in range(1, 10):
+        y = int(metrics.client_y + metrics.client_h * step / 10.0)
+        assert is_ink(0, y), f"left frame border missing at y={y}"
+        assert is_ink(width - 1, y), f"right frame border missing at y={y}"
+
+    # The client interior stays blank, so this is a border and not a fill bug.
+    assert not is_ink(width // 2, int(metrics.client_y + metrics.client_h / 2))
