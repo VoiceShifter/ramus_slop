@@ -209,6 +209,23 @@ button or *File → MCP Server…*); each enable mints a fresh bearer token.
 | ~~DFD support — slice 4: ports, strips and balance~~ | ✅ | Ports are the rectangle faces (see slice 2). Border strips follow `MovingArea.getBorderType`: on an IDEF0 level a sector may START only from left/top/bottom and END only at the right; DFD/DFDS levels allow every strip both ways, and endpoint drags use the rule of the tip being dragged. `canAddOnContext` is enforced (a single-box IDEF0 context refuses a second process box; DFD/DFDS do not). FIPS 183 / ICOM rules are skipped for DFD levels (`NOT_IDEF0_LEVEL`) and MCP `validate` omits the ICOM balance there. |
 | ~~DFDS (role-based)~~ | ✅ | A `dfds` level draws `DFDS_ROLE` functions as rounded rectangles (`DFDSRole.paint`, 4 px radius); other functions and the whole IDEF0/DFD behaviour are unchanged. Verified by pixel diff: only the corners change, and a plain function renders identically on either notation. |
 
+### DFD/DFDS audit against the Java source
+
+Each rule below was read from the named class and is covered by a test.
+
+| Rule | Source | Where it lives |
+|------|--------|----------------|
+| Process = rounded rectangle, 20px radius; leaf tick 15px in the top-left; node code bottom-right | `DFDFunction.paint` | `render._paint_activity` |
+| `DFDFunctionEllipse` is dead code (nothing instantiates it) | grep of `new DFDFunctionEllipse` | ellipse rendering removed |
+| Ports are rectangle edges (`getX`/`getY` return the box side) | `IDEF0Object.getX/getY` | `project_onto_face` |
+| External = rectangle + rules 2px inside top/left; code 3px in, left-aligned | `dfd/visual/External.paint` | `render._paint_activity` |
+| Data store = rectangle, column `code_width+1` (20 when no code), code left/centre | `dfd/visual/DataStore.paint` | `render._data_store_divider` |
+| New data store is half height | `MovingArea.createFunctionalObject` | `add_box_staircase` |
+| DFDS role = rounded 4px; DFDS function = plain rectangle | `DFDSRole.paint`, `DFDSFunction.paint` | `render._paint_activity` |
+| Border strips are directional per phase; DFD/DFDS allow all four both ways; endpoint drags follow the dragged tip | `MovingArea.getBorderType` | `EditorCanvas._border_strip_at`, `_finish_endpoint_drag` |
+| A single-box IDEF0 context refuses another process box; DFD/DFDS do not | `MovingArea.canAddOnContext` | `EditorWindow.can_add_box` |
+| Attachment highlight = trapezoid (`min/2` inset) over the face under the cursor | `IDEF0Object.getTrianglePath`, `paintTringle` | `_side_trapezoid`, `paintEvent` |
+
 ### DFDS detail
 
 | Feature | Status | Notes |
