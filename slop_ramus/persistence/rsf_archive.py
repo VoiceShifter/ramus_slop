@@ -92,15 +92,12 @@ Q_QUALIFIERS = 2
 Q_ATTRIBUTES = 3
 Q_ICONS = 4
 Q_EVAL_DEPENDENCES = 5
-Q_SECTORS = 6
-Q_STREAMS = 7
 Q_BASE_FUNCTIONS = 8
 Q_MODEL_TREE = 9
 Q_REPORTS = 10
 Q_CHARTS = 11
 Q_CHART_SETS = 12
 Q_CHART_LINKS = 13
-Q_USER_MODEL_DEFAULT = 14
 
 # Legacy Attribute IDs
 ATTR_HIERARCHICAL = 1
@@ -1379,7 +1376,12 @@ class RSFMetamodelMapper:
         # Update metadata timestamps
         now_ms = int(time.time() * 1000)
         archive._metadata["CurrentTimeMillis"] = str(now_ms)
-        archive._metadata["CurrentDateTime"] = datetime.now().strftime("%a %b %d %H:%M:%S %Z %Y")
+        # Ramus writes a naive LOCAL timestamp in this exact layout; adding a
+        # timezone would change the bytes, and the original's parser expects
+        # this shape, so the naive call is deliberate.
+        archive._metadata["CurrentDateTime"] = datetime.now().strftime(  # noqa: DTZ005
+            "%a %b %d %H:%M:%S %Z %Y"
+        )
 
         # Attribute/qualifier IDs: resolve by name from this archive
         # (falls back to legacy defaults for blank archives).
@@ -1391,6 +1393,17 @@ class RSFMetamodelMapper:
 
         # Retrieve tables
         elem_table = archive.get_table("data/elements.xml")
+
+        # Each element's stored row type, captured before the rebuild. An
+        # element this app did not create must keep the qualifier the original
+        # gave it, and one it did keep the type it was last saved with.
+        existing_quals: dict[int, int] = {}
+        if elem_table is not None:
+            for row in elem_table.rows:
+                eid = row.get("ELEMENT_ID")
+                qid = row.get("QUALIFIER_ID")
+                if eid is not None and qid is not None:
+                    existing_quals[int(eid)] = int(qid)
         text_table = archive.get_table("data/Core/attribute_texts.xml")
         rect_table = archive.get_table("data/IDEF0/attribute_rectangles.xml")
         color_table = archive.get_table("data/IDEF0/attribute_colors.xml")
@@ -1414,6 +1427,14 @@ class RSFMetamodelMapper:
             if model_id.isdigit():
                 return int(model_id)
             return _stable_element_id(kind, model_id)
+
+        def _qualifier(eid: int, default: int) -> int:
+            """An element keeps its stored row type; new rows take the default.
+
+            Qualifier ids are archive-specific (F_SECTORS, F_STREAMS, ...), so
+            they are resolved by name and never assumed.
+            """
+            return existing_quals.get(eid, default)
 
         diag_eid = int(diagram.id) if diagram.id.isdigit() else 3
         owned_ids: set[int] = {diag_eid}
@@ -1511,7 +1532,7 @@ class RSFMetamodelMapper:
             elem_table.rows.append({
                 "ELEMENT_ID": diag_eid,
                 "ELEMENT_NAME": diagram.title,
-                "QUALIFIER_ID": ids["F_BASE_FUNCTIONS"],
+                "QUALIFIER_ID": _qualifier(diag_eid, ids["F_BASE_FUNCTIONS"]),
                 "CREATED_BRANCH_ID": ACTIVE_BRANCH_ID,
                 "REMOVED_BRANCH_ID": DELETED_BRANCH_MAX,
             })
@@ -1559,6 +1580,14 @@ class RSFMetamodelMapper:
                 # parent activity's element id is already allocated here.
                 d_owner_eid = act_eid_map.get(str(d.parent_activity_id), diag_eid)
             owner_eids.append(d_owner_eid)
+            # Ramus stores a diagram's functions under one qualifier, and which
+            # one differs per archive; new boxes follow their siblings.
+            activity_qual = ids["F_BASE_FUNCTIONS"]
+            for known in d.activities:
+                known_eid = _model_eid("activity", known.id)
+                if known_eid in existing_quals:
+                    activity_qual = existing_quals[known_eid]
+                    break
             prev_act_eid = -1
             for act in d.activities:
                 eid = _model_eid("activity", act.id)
@@ -1567,7 +1596,7 @@ class RSFMetamodelMapper:
                     elem_table.rows.append({
                         "ELEMENT_ID": eid,
                         "ELEMENT_NAME": act.name,
-                        "QUALIFIER_ID": Q_USER_MODEL_DEFAULT,
+                        "QUALIFIER_ID": _qualifier(eid, activity_qual),
                         "CREATED_BRANCH_ID": ACTIVE_BRANCH_ID,
                         "REMOVED_BRANCH_ID": DELETED_BRANCH_MAX,
                     })
@@ -1652,7 +1681,7 @@ class RSFMetamodelMapper:
                     elem_table.rows.append({
                         "ELEMENT_ID": sid,
                         "ELEMENT_NAME": st.name,
-                        "QUALIFIER_ID": ids["F_STREAMS"],
+                        "QUALIFIER_ID": _qualifier(sid, ids["F_STREAMS"]),
                         "CREATED_BRANCH_ID": ACTIVE_BRANCH_ID,
                         "REMOVED_BRANCH_ID": DELETED_BRANCH_MAX,
                     })
@@ -1674,7 +1703,7 @@ class RSFMetamodelMapper:
                     elem_table.rows.append({
                         "ELEMENT_ID": sid,
                         "ELEMENT_NAME": seg.stream_name,
-                        "QUALIFIER_ID": Q_SECTORS,
+                        "QUALIFIER_ID": _qualifier(sid, ids["F_SECTORS"]),
                         "CREATED_BRANCH_ID": ACTIVE_BRANCH_ID,
                         "REMOVED_BRANCH_ID": DELETED_BRANCH_MAX,
                     })

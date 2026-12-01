@@ -14,8 +14,6 @@ from __future__ import annotations
 import zipfile
 from pathlib import Path
 
-import pytest
-
 from slop_ramus.core.enums import ConnectionType, PortSide
 from slop_ramus.core.geometry import FRectangle, Point
 from slop_ramus.core.metamodel import ActivityBox, ArrowSegment, Diagram, Port
@@ -24,6 +22,7 @@ from slop_ramus.persistence import (
     save_rsf,
 )
 from slop_ramus.persistence.rsf_archive import PropertiesCodec
+from tests.conftest import ramus_sample_rsf
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -48,15 +47,14 @@ ORIGINAL_OPEN_TABLES = [
 
 
 def test_saved_file_preserves_original_structure(tmp_path: Path) -> None:
-    if not (PROJECT_ROOT / "as_is.rsf").exists():
-        pytest.skip("as_is.rsf not on disk")
     """A load+save round trip keeps every file of the original archive and
     re-serializes only the tables the save manages."""
-    diagram, archive = load_rsf_with_archive(PROJECT_ROOT / "as_is.rsf")
+    source = ramus_sample_rsf()
+    diagram, archive = load_rsf_with_archive(source)
     out = tmp_path / "roundtrip.rsf"
     save_rsf(diagram, out, original_archive=archive)
 
-    orig = zipfile.ZipFile(PROJECT_ROOT / "as_is.rsf")
+    orig = zipfile.ZipFile(source)
     saved = zipfile.ZipFile(out)
 
     orig_names = set(orig.namelist())
@@ -65,23 +63,11 @@ def test_saved_file_preserves_original_structure(tmp_path: Path) -> None:
         f"files lost on save: {sorted(orig_names - saved_names)}"
     )
 
-    # Everything except the managed tables + metadata/sequences must be
-    # byte-identical - including qualifiers, attributes,
-    # qualifiers_attributes, user files and properties/idef0.xml.
-    managed = {
-        "data/elements.xml",
-        "data/Core/attribute_texts.xml",
-        "data/Core/attribute_other_elements.xml",
-        "data/Core/attribute_hierarchicals.xml",
-        "data/IDEF0/attribute_rectangles.xml",
-        "data/IDEF0/attribute_colors.xml",
-        "data/IDEF0/attribute_fonts.xml",
-        "data/IDEF0/attribute_sectors.xml",
-        "data/IDEF0/attribute_sector_borders.xml",
-        "data/IDEF0/attribute_sector_points.xml",
-        "data/IDEF0/attribute_sector_properties.xml",
-        "data/IDEF0/attribute_visual_datas.xml",
-        "data/IDEF0/attribute_model_preferences.xml",
+    # Everything the writer did not rewrite - qualifiers, attributes,
+    # qualifiers_attributes, user files, properties/idef0.xml - must be
+    # byte-identical. The list comes from the archive itself, so adding a
+    # managed table cannot silently weaken this assertion again.
+    managed = set(archive._dirty_tables) | {
         "data/application_metadata.xml",
         "data/sequences.xml",
     }
@@ -101,54 +87,77 @@ def test_saved_file_preserves_original_structure(tmp_path: Path) -> None:
 
 
 def test_saved_file_has_original_open_tables(tmp_path: Path) -> None:
-    if not (PROJECT_ROOT / "as_is.rsf").exists():
-        pytest.skip("as_is.rsf not on disk")
-    """Every table the original's open path loads exists after our save."""
-    diagram, archive = load_rsf_with_archive(PROJECT_ROOT / "as_is.rsf")
+    """Every table the original's open path loads survives the save.
+
+    Only tables the sample actually had are required: a file that never
+    carried ``branches.xml`` cannot lose it, and demanding it would make this
+    test specific to one hand-picked archive.
+    """
+    source = ramus_sample_rsf()
+    diagram, archive = load_rsf_with_archive(source)
     out = tmp_path / "roundtrip.rsf"
     save_rsf(diagram, out, original_archive=archive)
 
+    source_names = set(zipfile.ZipFile(source).namelist())
     names = set(zipfile.ZipFile(out).namelist())
     for table in ORIGINAL_OPEN_TABLES:
-        assert table in names, f"{table} is missing from the saved file"
+        if table in source_names:
+            assert table in names, f"{table} is missing from the saved file"
 
 
 def test_saved_file_keeps_unmodelled_elements(tmp_path: Path) -> None:
-    if not (PROJECT_ROOT / "as_is.rsf").exists():
-        pytest.skip("as_is.rsf not on disk")
-    """Elements this model does not own (the model tree root, other
-    qualifiers) survive the merge - only owned rows are replaced."""
-    from slop_ramus.persistence import open_rsf
+    """Elements this model does not own survive the merge untouched.
 
-    diagram, archive = load_rsf_with_archive(PROJECT_ROOT / "as_is.rsf")
+    Ownership is computed from the model itself - which element ids it writes -
+    instead of assuming a qualifier id. Qualifier ids differ per archive
+    (``F_SECTORS`` is 6 in one file and 5 in another), and ``QUALIFIER_ID`` 9
+    is the model tree in one sample and the diagram's own qualifier in another.
+    """
+    from slop_ramus.persistence import open_rsf
+    from slop_ramus.persistence.rsf_archive import _stable_element_id
+
+    source = ramus_sample_rsf()
+    diagram, archive = load_rsf_with_archive(source)
     out = tmp_path / "merged.rsf"
     save_rsf(diagram, out, original_archive=archive)
 
-    orig_table = open_rsf(PROJECT_ROOT / "as_is.rsf").get_table(
-        "data/elements.xml"
-    )
-    saved_table = open_rsf(out).get_table("data/elements.xml")
-    assert orig_table is not None and saved_table is not None
-    orig_rows = orig_table.rows
-    saved_rows = saved_table.rows
+    owned: set[int] = {int(diagram.id)} if diagram.id.isdigit() else {3}
+    for d in diagram.all_diagrams():
+        for act in d.activities:
+            owned.add(int(act.id) if act.id.isdigit() else _stable_element_id("activity", act.id))
+        for st in d.streams:
+            if st.id.isdigit():
+                owned.add(int(st.id))
+            elif st.legacy_id:
+                owned.add(int(st.legacy_id))
+            else:
+                owned.add(_stable_element_id("stream", st.id))
+        for seg in d.segments:
+            owned.add(int(seg.id) if seg.id.isdigit() else _stable_element_id("sector", seg.id))
 
-    model_tree = [r for r in orig_rows if r["QUALIFIER_ID"] == 9]
-    assert model_tree, "premise: the original file has a model tree element"
-    saved_tree = [r for r in saved_rows if r["QUALIFIER_ID"] == 9]
-    assert saved_tree == model_tree
+    orig_rows = open_rsf(source).get_table("data/elements.xml").rows
+    saved_rows = open_rsf(out).get_table("data/elements.xml").rows
+    orig_by_id = {r["ELEMENT_ID"]: r for r in orig_rows}
+    saved_by_id = {r["ELEMENT_ID"]: r for r in saved_rows}
 
-    # No element qualifier disappears.
-    assert {r["QUALIFIER_ID"] for r in orig_rows} == {
-        r["QUALIFIER_ID"] for r in saved_rows
-    }
+    foreign = {eid: row for eid, row in orig_by_id.items() if eid not in owned}
+    assert foreign, "premise: the sample holds elements this model does not own"
+    for eid, row in foreign.items():
+        assert saved_by_id.get(eid) == row, f"unowned element {eid} was rewritten"
 
+    # Nothing evaporates either, owned or not.
+    assert not (set(orig_by_id) - set(saved_by_id))
 
-_QAPP = None  # holds the QApplication for this module's lifetime
+    # And no element changes row type: that was the qualifier bug.
+    retyped = [
+        eid
+        for eid in orig_by_id.keys() & saved_by_id.keys()
+        if orig_by_id[eid]["QUALIFIER_ID"] != saved_by_id[eid]["QUALIFIER_ID"]
+    ]
+    assert not retyped, f"elements changed qualifier on save: {sorted(retyped)[:8]}"
 
 
 def test_editor_save_keeps_original_archive(tmp_path: Path) -> None:
-    if not (PROJECT_ROOT / "as_is.rsf").exists():
-        pytest.skip("as_is.rsf not on disk")
     """The editor holds the loaded archive and passes it on save, so its
     .rsf output keeps the original's structure."""
     import os
@@ -165,7 +174,7 @@ def test_editor_save_keeps_original_archive(tmp_path: Path) -> None:
     global _QAPP
     if QApplication.instance() is None:
         _QAPP = QApplication([])
-    src = PROJECT_ROOT / "as_is.rsf"
+    src = ramus_sample_rsf()
     dst = tmp_path / "edited.rsf"
     win = EditorWindow(str(src))
     assert win._rsf_archive is not None

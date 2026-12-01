@@ -40,7 +40,9 @@ from slop_ramus.core.metamodel import (
     Stream,
 )
 
-__all__ = [
+# Grouped by section (Enums / Geometry / Metamodel) to mirror the
+# import order above, so this is deliberately not alphabetical.
+__all__ = [  # noqa: RUF022
     # Enums
     "PortSide",
     "ConnectionType",

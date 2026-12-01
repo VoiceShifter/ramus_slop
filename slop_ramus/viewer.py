@@ -76,7 +76,9 @@ def load_document(path: str) -> dict[str, Any]:
         raise ValueError(f"{path}: not a valid model file ({e})") from e
 
     if not isinstance(data, dict):
-        raise ValueError(f"{path}: not a valid model file")
+        # The file parsed; its *content* is not a model, which ValueError
+        # describes better than TypeError.
+        raise ValueError(f"{path}: not a valid model file")  # noqa: TRY004
 
     if "model" in data or "schema_version" in data:
         # native .idef0.json (open the A0 working view like the original)
@@ -406,7 +408,7 @@ class ViewerWindow(QMainWindow):
             png_path = path if fmt in ("png", "both") else None
             svg_path = path if fmt in ("svg", "both") else None
             render_doc(self._doc, fmt, png_path, svg_path, CANVAS_WIDTH, CANVAS_HEIGHT)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - shown to the user, not swallowed
             QMessageBox.critical(self, "Export error", f"Failed to export {path}:\n{e}")
             return False
         self.statusBar().showMessage(f"Exported {path}")

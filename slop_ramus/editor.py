@@ -2048,7 +2048,8 @@ class EditorCanvas(QWidget):
                 diagram_width=diag.width,
                 diagram_height=diag.height,
             )
-        except Exception:
+        except Exception:  # any routing failure falls back
+            log.debug('router failed; using a plain elbow', exc_info=True)
             return ensure_manhattan([start_pt, end_pt])
 
     def _finish_endpoint_drag(self, p: Point) -> None:
@@ -2132,7 +2133,8 @@ class EditorCanvas(QWidget):
                 diagram_width=diag.width,
                 diagram_height=diag.height,
             )
-        except Exception:
+        except Exception:  # any routing failure falls back
+            log.debug('re-route failed; using a plain elbow', exc_info=True)
             points = ensure_manhattan([start_pt, end_pt])
 
         old_crosspoint = None
@@ -3209,7 +3211,8 @@ class EditorCanvas(QWidget):
                         diagram_width=diag.width,
                         diagram_height=diag.height,
                     )
-                except Exception:
+                except Exception:  # any routing failure falls back
+                    log.debug('junction re-route failed; using a plain elbow', exc_info=True)
                     ordered = ensure_manhattan([start_pt, end_pt])
                 new_seg = ArrowSegment(
                     id=f"s{self._win.next_id()}",
@@ -3303,7 +3306,8 @@ class EditorCanvas(QWidget):
                 diagram_width=diag.width,
                 diagram_height=diag.height,
             )
-        except Exception:
+        except Exception:  # any routing failure falls back
+            log.debug('route failed; using a right-angle polyline', exc_info=True)
             if math.isclose(start_pt.x, end_pt.x, abs_tol=1e-6) or math.isclose(
                 start_pt.y, end_pt.y, abs_tol=1e-6
             ):
@@ -4904,7 +4908,7 @@ class EditorWindow(QMainWindow):
             self.statusBar().showMessage(
                 f"Exported {len(exported)} diagram(s) to {base_dir}"
             )
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - shown to the user, not swallowed
             QMessageBox.critical(
                 self, "Export error", f"Failed to export levels: {e}"
             )
@@ -4933,7 +4937,7 @@ class EditorWindow(QMainWindow):
                 self.active_diagram().width,
                 self.active_diagram().height,
             )
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - shown to the user, not swallowed
             QMessageBox.critical(self, "Export error", f"Failed to export {path}:\n{e}")
             return
         self.statusBar().showMessage(f"Exported {path}")

@@ -17,6 +17,7 @@ creations unnecessary.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -32,3 +33,32 @@ def qapp_session():
 
     app = QApplication.instance()
     yield app if app is not None else QApplication([])
+
+
+def ramus_sample_rsf() -> Path:
+    """A ``.rsf`` archive written by the original Ramus, or skip.
+
+    A handful of compatibility tests pin the load/merge-save behaviour against a
+    file the original application produced - its qualifiers, attributes,
+    qualifiers_attributes, plugins and attached files are exactly what a
+    synthetic archive cannot reproduce. No such sample is distributed, so:
+
+      * point ``RAMUS_SAMPLE_RSF`` at a real archive, or
+      * drop ``as_is.rsf`` next to ``pyproject.toml``.
+
+    Without either, those tests skip with a message saying so instead of failing
+    or silently vanishing from the coverage report.
+    """
+    explicit = os.environ.get("RAMUS_SAMPLE_RSF")
+    if explicit:
+        path = Path(explicit).expanduser()
+        if path.is_file():
+            return path
+        pytest.skip(f"RAMUS_SAMPLE_RSF is not a file: {path}")
+    default = Path(__file__).resolve().parents[1] / "as_is.rsf"
+    if default.is_file():
+        return default
+    pytest.skip(
+        "no original-Ramus sample: set RAMUS_SAMPLE_RSF=/path/to/model.rsf "
+        "or put as_is.rsf beside pyproject.toml"
+    )

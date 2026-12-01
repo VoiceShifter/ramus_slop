@@ -45,7 +45,8 @@ from slop_ramus.persistence.rsf_xml import (
     serialize_rsf_table,
 )
 
-__all__ = [
+# Grouped by section (codec / tables / models), not alphabetical.
+__all__ = [  # noqa: RUF022
     # ByteA Codec
     "ByteACodec",
     "encode_bytea",

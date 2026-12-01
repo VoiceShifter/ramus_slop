@@ -15,6 +15,7 @@ Zero GUI dependencies. Pure Python 3.12+ standard library.
 
 from __future__ import annotations
 
+import itertools
 import math
 from dataclasses import dataclass
 from enum import StrEnum
@@ -216,10 +217,9 @@ def point_at_fraction(points: list[Point], fraction: float) -> Point:
         return points[0]
 
     remaining = max(0.0, min(1.0, fraction)) * sum(
-        math.hypot(b.x - a.x, b.y - a.y)
-        for a, b in zip(points, points[1:], strict=False)
+        math.hypot(b.x - a.x, b.y - a.y) for a, b in itertools.pairwise(points)
     )
-    for a, b in zip(points, points[1:], strict=False):
+    for a, b in itertools.pairwise(points):
         seg = math.hypot(b.x - a.x, b.y - a.y)
         if seg >= remaining:
             if seg <= 0.0:
@@ -634,9 +634,7 @@ def compute_corner_arc(
     """
     l1 = p_corner.distance_to(p_prev)
     l2 = p_corner.distance_to(p_next)
-    r = min(radius, l1 / 2.0, l2 / 2.0)
-    if r < 1e-4:
-        r = 1e-4
+    r = max(min(radius, l1 / 2.0, l2 / 2.0), 1e-4)
 
     # Unit vectors pointing away from the corner
     u1x = (p_prev.x - p_corner.x) / l1

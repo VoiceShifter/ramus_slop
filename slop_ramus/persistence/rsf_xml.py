@@ -138,7 +138,9 @@ def parse_rsf_date(val: str | datetime) -> datetime:
     s = re.sub(r"\s+", " ", s)
     for fmt in _DATE_PATTERNS:
         try:
-            return datetime.strptime(s, fmt)
+            # Ramus stores naive local timestamps; parsing them as aware
+            # would shift every date by the reader's offset on round-trip.
+            return datetime.strptime(s, fmt)  # noqa: DTZ007
         except ValueError:
             continue
     raise ValueError(f"Unable to parse date string: {val!r}")
@@ -244,7 +246,9 @@ class RSFTable:
     ) -> None:
         self.name = name
         self.prefix = prefix
-        self.generate_time = generate_time or datetime.now().strftime("%a %b %d %H:%M:%S UTC %Y")
+        self.generate_time = generate_time or datetime.now().strftime(  # noqa: DTZ005
+            "%a %b %d %H:%M:%S UTC %Y"
+        )
         self.fields: list[RSFField] = list(fields or [])
         self._fields_by_id: dict[int, RSFField] = {f.id: f for f in self.fields}
         self._fields_by_name: dict[str, RSFField] = {f.name.lower(): f for f in self.fields}

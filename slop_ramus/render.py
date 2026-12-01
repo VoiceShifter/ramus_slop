@@ -1009,9 +1009,7 @@ def paint_sheet(
     m = sheet_metrics(w, h)
     # 1. Sheet background: the original's pale cream (the canvas must never
     # show the desktop theme)
-    painter.fillRect(
-        0, 0, int(math.ceil(w)), int(math.ceil(h)), QColor(SHEET_BG)
-    )
+    painter.fillRect(0, 0, math.ceil(w), math.ceil(h), QColor(SHEET_BG))
     painter.setBrush(Qt.BrushStyle.NoBrush)
 
     # 2. Client-area side rules. MovingArea draws these explicitly in device
@@ -1050,7 +1048,9 @@ def paint_sheet(
         )
 
     # 3. Title blocks
-    today = date.today().isoformat()
+    # A title block carries a local calendar date, the same one Ramus prints;
+    # a tz-aware date would show a different day near midnight.
+    today = date.today().isoformat()  # noqa: DTZ011
     meta = doc.get("metadata") or {}
     _paint_header(
         painter,

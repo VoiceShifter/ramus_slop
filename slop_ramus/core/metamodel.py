@@ -553,13 +553,11 @@ class Diagram:
         for seg in self.segments:
             is_b_start = seg.start_port.connection_type == ConnectionType.BORDER
             is_b_end = seg.end_port.connection_type == ConnectionType.BORDER
-            if is_b_start:
-                if side is None or seg.start_port.side == side:
-                    res.append(seg)
-                    continue
-            if is_b_end:
-                if side is None or seg.end_port.side == side:
-                    res.append(seg)
+            if is_b_start and (side is None or seg.start_port.side == side):
+                res.append(seg)
+                continue
+            if is_b_end and (side is None or seg.end_port.side == side):
+                res.append(seg)
         return res
 
     def activity_segments(

@@ -12,8 +12,6 @@ import json
 import struct
 from pathlib import Path
 
-import pytest
-
 from slop_ramus.core.enums import ConnectionType, PortSide
 from slop_ramus.core.geometry import FRectangle, Point
 from slop_ramus.core.metamodel import ActivityBox, ArrowSegment, Diagram, Port
@@ -23,6 +21,7 @@ from slop_ramus.persistence.rsf_archive import (
     decode_visual_attributes,
     encode_visual_attributes,
 )
+from tests.conftest import ramus_sample_rsf
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -122,10 +121,8 @@ def test_rsf_round_trip(tmp_path: Path) -> None:
 
 
 def test_rsf_loads_original_fonts() -> None:
-    if not (PROJECT_ROOT / "as_is.rsf").exists():
-        pytest.skip("as_is.rsf (original Ramus sample) not on disk")
     """The real original-Ramus archive stores Dialog/9 fonts on its boxes."""
-    root = load_rsf(PROJECT_ROOT / "as_is.rsf")
+    root = load_rsf(ramus_sample_rsf())
     diag = root.find_diagram("5")
     assert diag is not None  # the A0 decomposition of the real model
     box = next(a for a in diag.activities if a.name.startswith("Принятие"))
