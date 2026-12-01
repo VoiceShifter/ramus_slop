@@ -279,7 +279,10 @@ class DecomposeDialog(QDialog):
         layout.addLayout(form)
         layout.addWidget(hint)
         layout.addWidget(buttons)
-        self._type_combo.setFocus()
+        # The title field, not the combo: a focused QComboBox swallows Return to
+        # open its popup, so the dialog could not be accepted from the keyboard.
+        self._title_edit.setFocus()
+        self._title_edit.selectAll()
 
     def decomposition_type(self) -> DiagramType:
         return DiagramType.from_str(str(self._type_combo.currentData()))

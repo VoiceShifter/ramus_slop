@@ -160,6 +160,24 @@ def test_decompose_dialog_is_seeded_from_the_box(qapp) -> None:
         dialog.deleteLater()
 
 
+def test_the_decompose_prompt_answers_enter(qapp) -> None:
+    """Return must accept the prompt: a focused combo used to swallow it."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from slop_ramus.dialogs import DecomposeDialog
+
+    box = ActivityBox("a1", "A1", "One", FRectangle(100, 100, 160, 80))
+    dialog = DecomposeDialog(None, box, "A1 level")
+    try:
+        dialog.show()
+        assert dialog.focusWidget() is dialog._title_edit
+        QTest.keyClick(dialog, Qt.Key.Key_Return)
+        assert dialog.result() == DecomposeDialog.DialogCode.Accepted
+    finally:
+        dialog.deleteLater()
+
+
 def test_decompose_prompt_creates_the_level_as_chosen(window, monkeypatch) -> None:
     diag = window.active_diagram()
     diag.add_activity(ActivityBox("a1", "A1", "One", FRectangle(100, 100, 160, 80)))
