@@ -636,6 +636,7 @@ def _paint_activity(
     act: dict[str, Any],
     dy: float,
     dfd: bool = False,
+    dfds: bool = False,
 ) -> None:
     """Draw one function box exactly like IDEF0Object.paint.
 
@@ -647,19 +648,26 @@ def _paint_activity(
     from PySide6.QtCore import QPointF, QRectF, Qt
     from PySide6.QtGui import QColor, QFont, QPen
 
+    from slop_ramus.core.enums import FunctionType
+
     x = _num(act.get("x"), 100.0)
     y = _num(act.get("y"), 100.0) + dy
     w = _num(act.get("width"), 160.0)
     h = _num(act.get("height"), 80.0)
     rect = QRectF(x, y, w, h)
 
-    is_dfd_process = dfd and _function_type(act).is_process
+    function_kind = _function_type(act)
+    is_dfd_process = dfd and function_kind.is_process
+    is_dfds_role = dfds and function_kind is FunctionType.DFDS_ROLE
     painter.setBrush(QColor(str(act.get("background_color", WHITE))))
     border_pen = QPen(QColor(BLACK), 1.0)
     border_pen.setCosmetic(True)
     painter.setPen(border_pen)
     if is_dfd_process:
         painter.drawEllipse(rect)
+    elif is_dfds_role:
+        # DFDSRole.paint: a rounded rectangle, 4px radius.
+        painter.drawRoundedRect(rect, 4.0, 4.0)
     else:
         painter.drawRect(rect)
 
@@ -668,8 +676,6 @@ def _paint_activity(
     # edges (dfd/visual/External.paint); a data store is a box divided by a
     # vertical line whose left column holds the node code
     # (dfd/visual/DataStore.paint). Process rows (0-4) are plain boxes.
-    from slop_ramus.core.enums import FunctionType
-
     function_type = _function_type(act)
     if function_type is FunctionType.EXTERNAL_REFERENCE:
         inset = 2.0
@@ -1097,9 +1103,11 @@ def paint_sheet(
     )
 
     # 3. Content (client-area relative -> offset by the header height)
-    dfd = str(doc.get("decomposition_type", "idef0")).lower() == "dfd"
+    notation = str(doc.get("decomposition_type", "idef0")).lower()
     for act in doc.get("activities", []):
-        _paint_activity(painter, act, m.client_y, dfd=dfd)
+        _paint_activity(
+            painter, act, m.client_y, dfd=notation == "dfd", dfds=notation == "dfds"
+        )
     # Arrow stroke width: explicit argument first, then the document's own
     # setting, then the original's 1px hairline.
     for arr in doc.get("arrows", []):

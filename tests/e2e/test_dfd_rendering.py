@@ -226,3 +226,45 @@ def test_dfd_flow_enters_any_side_without_icom_flipping(qapp, monkeypatch) -> No
     finally:
         win.set_mode("select")
         win.mcp.stop()
+
+
+def test_dfds_roles_are_rounded_rectangles(qapp) -> None:
+    """DFDSRole.paint draws a rounded rectangle; plain DFDS functions do not."""
+    from slop_ramus.render import paint_sheet
+
+    def render(notation: str, function_type: str) -> QImage:
+        doc = {
+            "decomposition_type": notation,
+            "activities": [
+                {
+                    "name": "R", "x": 100.0, "y": 100.0, "width": 160.0,
+                    "height": 90.0, "node_number": "R1",
+                    "function_type": function_type,
+                }
+            ],
+            "arrows": [],
+        }
+        image = QImage(800, 400, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(0xFFFFFFFF)
+        painter = QPainter(image)
+        try:
+            paint_sheet(painter, doc, 800, 400)
+        finally:
+            painter.end()
+        return image
+
+    role_dfds = render("dfds", "dfds_role")
+    role_idef0 = render("idef0", "dfds_role")
+    differences = [
+        (x, y)
+        for x in range(800)
+        for y in range(400)
+        if role_dfds.pixelColor(x, y) != role_idef0.pixelColor(x, y)
+    ]
+    assert differences, "a DFDS role should differ from a square box"
+    # Only the corners change.
+    xs = [p[0] for p in differences]
+    assert min(xs) >= 100 and max(xs) <= 261, "rounding leaked beyond the corners"
+
+    # A non-role function is unaffected by the notation.
+    assert render("dfds", "process") == render("idef0", "process")

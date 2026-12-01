@@ -204,9 +204,18 @@ button or *File → MCP Server…*); each enable mints a fresh bearer token.
 |---------|----------|-------|
 | ~~DFD support — slice 1: decomposition type~~ | ✅ | **Implemented.** `DiagramType` (`idef0`/`dfd`/`dfds`) on `ActivityBox` and `Diagram`; read from `attribute_decomposition_types.TYPE` and written back (the table is marked dirty explicitly — without that the rows were written in memory and silently dropped). A decomposed level inherits its parent function's type (`decompose_activity`). Carried by the document JSON and the live MCP (`get_model` reports it, `set_activity` accepts it). Verified: DFD round-trips through a blank archive and through the Enterprise merge path; 330 unit/RSF/MCP tests pass. **No visual change yet** — a DFD level still draws IDEF0 rectangles until slice 2. |
 | ~~DFD support — slice 2: processes as ellipses~~ | ✅ | **Implemented.** On a DFD level a process is drawn as an ellipse (`DFDFunctionEllipse.paint`): background fill, outline, name fitted to the inscribed rectangle, the diagonal "not decomposed" stroke for leaves, node code right-aligned. Externals and data stores keep their rectangles, as in Ramus. `ellipse_point()` solves the outline (the same parametric `getX`/`getY`), and hit-testing follows the ellipse so a click in a bounding-box corner no longer grabs the process. **Not yet:** arrows still attach at the four cardinal points rather than anywhere on the arc (our ports are four-sided), resize handles still sit on the bounding box, and no UI creates a DFD level — set `decomposition_type` through MCP/JSON. |
-| DFD support — slice 3: data stores and externals | ⬜ | Ramus `DataStore`/`DFDObject`: the open-ended store symbol and the external-agent rectangle, i.e. `Function.TYPE_DATA_STORE`/`TYPE_EXTERNAL_REFERENCE` drawn differently (their types already round-trip). |
-| DFD support — slice 4: DFD ports and balance | ⬜ | DFD has no ICOM sides; validation must not apply FIPS 183 rules to a DFD level. Ties into `core/balance.py` and the diagnostics engine. |
-| DFDS (role-based) | ⬜ | `DFDSFunction`, `DFDSObject`, `DFDSRole`, `DFDSMovingLabel`. Same layering as DFD; only worth doing after DFD works. |
+| ~~DFD support — slice 3: data stores and externals~~ | ✅ | Already drawn as Ramus does (`DataStore.paint`: rectangle with a code column; `External.paint`: rectangle with a second rule along the top/left). They stay rectangles on a DFD level, as in the original. |
+| ~~DFD support — slice 4: DFD ports and balance~~ | ✅ | On a DFD level flows are created from the two clicked pins (`_create_dfd_arrow`): either end may be on any side, so the IDEF0 "RIGHT means output" flip is bypassed, and a border end uses the strip actually released over. `ellipse_arc_point` puts both ends on the arc. FIPS 183 / ICOM rules are skipped for DFD levels (`NOT_IDEF0_LEVEL`) and MCP `validate` omits the ICOM balance there. |
+| ~~DFDS (role-based)~~ | ✅ | A `dfds` level draws `DFDS_ROLE` functions as rounded rectangles (`DFDSRole.paint`, 4 px radius); other functions and the whole IDEF0/DFD behaviour are unchanged. Verified by pixel diff: only the corners change, and a plain function renders identically on either notation. |
+
+### DFDS detail
+
+| Feature | Status | Notes |
+|---------|--------|-------|
+| Level notation | ✅ | `set_level_type` / dialog / `decomposition_type` round-trip for `dfds` too. |
+| Role boxes | ✅ | Rounded rectangle for `dfds_role`. |
+| Role labels (`DFDSMovingLabel`) | ⬜ | Not implemented: DFDS name labels with short/long names. |
+| DFDS objects (`DFDSObject`) | ⬜ | Not implemented: the DFDS object symbol. |
 
 ### Other original Ramus subsystems (not started)
 
