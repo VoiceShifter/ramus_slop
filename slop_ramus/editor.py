@@ -624,17 +624,6 @@ def compute_resize_handles(b: FRectangle) -> dict[str, Point]:
     }
 
 
-def _inside_ellipse(bounds: FRectangle, p: Point) -> bool:
-    """True when ``p`` falls inside the ellipse inscribed in ``bounds``."""
-    rx = bounds.width / 2.0
-    ry = bounds.height / 2.0
-    if rx <= 0.0 or ry <= 0.0:
-        return False
-    nx = (p.x - (bounds.x + rx)) / rx
-    ny = (p.y - (bounds.y + ry)) / ry
-    return nx * nx + ny * ny <= 1.0
-
-
 def compute_port_hotspots(b: FRectangle) -> dict[PortSide, Point]:
     """Center coordinates of the 4 ICOM port connection faces."""
     return {
@@ -660,36 +649,6 @@ def project_onto_face(p: Point, b: FRectangle, side: PortSide) -> Point:
     if side == PortSide.LEFT:
         return Point(b.left, min(max(p.y, b.top), b.bottom))
     return Point(b.right, min(max(p.y, b.top), b.bottom))
-
-
-def ellipse_arc_point(b: FRectangle, side: PortSide, p: Point) -> Point:
-    """Where an arrow meets an ellipse, near ``p``, on the given side.
-
-    Ramus stores the sector endpoint on the ellipse itself
-    (``DFDFunctionEllipse.getX``/``getY``), so an arrow can leave anywhere on
-    the arc instead of from the four cardinal points of the bounding box.
-    """
-    import math
-
-    cx = b.x + b.width / 2.0
-    cy = b.y + b.height / 2.0
-    rx = b.width / 2.0
-    ry = b.height / 2.0
-    if rx <= 0.0 or ry <= 0.0:
-        return project_onto_face(p, b, side)
-
-    if side in (PortSide.LEFT, PortSide.RIGHT):
-        y = min(max(p.y, b.top), b.bottom)
-        ny = (y - cy) / ry
-        root = math.sqrt(max(0.0, 1.0 - ny * ny))
-        x = cx + (-rx * root if side is PortSide.LEFT else rx * root)
-        return Point(x, y)
-
-    x = min(max(p.x, b.left), b.right)
-    nx = (x - cx) / rx
-    root = math.sqrt(max(0.0, 1.0 - nx * nx))
-    y = cy + (-ry * root if side is PortSide.TOP else ry * root)
-    return Point(x, y)
 
 
 def find_nearest_port_hotspot(
@@ -1703,14 +1662,10 @@ class EditorCanvas(QWidget):
 
     def _activity_at(self, p: Point) -> ActivityBox | None:
         diag = self._win.active_diagram()
-        on_dfd = diag.decomposition_type is DiagramType.DFD
         for box in reversed(diag.activities):
-            if on_dfd and box.function_type.is_process:
-                # A DFD process is an ellipse: the corners of its bounding
-                # box are outside the shape, so a click there must not grab it.
-                if _inside_ellipse(box.bounds, p):
-                    return box
-            elif box.bounds.contains_point(p):
+            # Every shape keeps a rectangular hit area: Ramus' DFDFunction is
+            # a rounded rectangle but does not override MovingFunction.contain.
+            if box.bounds.contains_point(p):
                 return box
         return None
 
@@ -1734,13 +1689,12 @@ class EditorCanvas(QWidget):
         return best
 
     def _attach_point(self, box: ActivityBox, side: PortSide, p: Point) -> Point:
-        """Where an arrow meets ``box``: its outline, whatever the shape is."""
-        diag = self._win.active_diagram()
-        if (
-            diag.decomposition_type is DiagramType.DFD
-            and box.function_type.is_process
-        ):
-            return ellipse_arc_point(box.bounds, side, p)
+        """Where an arrow meets ``box``, clamped to the given face.
+
+        Every shape Ramus draws (box, rounded box, external, data store) keeps
+        a rectangular port model: ``IDEF0Object.getX/getY`` return the
+        rectangle edge and ``DFDFunction`` does not override them.
+        """
         return project_onto_face(p, box.bounds, side)
 
     def _hotspot_at(self, p: Point) -> tuple[ActivityBox, PortSide, Point] | None:
@@ -1812,18 +1766,36 @@ class EditorCanvas(QWidget):
         """True if p grabs the label's bottom-right resize handle."""
         return p.distance_to(Point(bounds.right, bounds.bottom)) <= HANDLE_RADIUS
 
-    def _border_strip_at(self, p: Point) -> PortSide | None:
-        """The border strip containing p, if any (arrow spawn zones)."""
+    def _border_strip_at(
+        self, p: Point, ending: bool = False
+    ) -> PortSide | None:
+        """The border strip containing p, if any (arrow spawn zones).
+
+        Ramus (MovingArea.getBorderType) makes the strips directional on an
+        IDEF0 level: a sector may START only from the left/top/bottom border
+        (inputs, controls, mechanisms come in) and END only at the right one
+        (outputs leave). DFD and DFDS levels allow every strip in both
+        directions.
+        """
         diag = self._win.active_diagram()
         client_h = sheet_metrics(diag.width, diag.height).client_h
+        strip: PortSide | None = None
         if p.x <= BORDER_STRIP:
-            return PortSide.LEFT
-        if p.y <= BORDER_STRIP:
-            return PortSide.TOP
-        if p.y >= client_h - BORDER_STRIP:
-            return PortSide.BOTTOM
-        if p.x >= diag.width - BORDER_STRIP:
-            return PortSide.RIGHT
+            strip = PortSide.LEFT
+        elif p.y <= BORDER_STRIP:
+            strip = PortSide.TOP
+        elif p.y >= client_h - BORDER_STRIP:
+            strip = PortSide.BOTTOM
+        elif p.x >= diag.width - BORDER_STRIP:
+            strip = PortSide.RIGHT
+        if strip is None:
+            return None
+        if diag.decomposition_type is not DiagramType.IDEF0:
+            return strip
+        if ending and strip is PortSide.RIGHT:
+            return strip
+        if not ending and strip in (PortSide.LEFT, PortSide.TOP, PortSide.BOTTOM):
+            return strip
         return None
 
     def _waypoint_at(self, p: Point, seg: ArrowSegment) -> int | None:
@@ -2032,7 +2004,7 @@ class EditorCanvas(QWidget):
         return prune_collinear_points(pts)
 
     def _drop_target_at(
-        self, p: Point
+        self, p: Point, ending: bool = True
     ) -> tuple[ActivityBox | None, PortSide, Point] | None:
         """Attachment target under point p: (box or None, side, point).
 
@@ -2052,7 +2024,7 @@ class EditorCanvas(QWidget):
                 # (the original Ramus lets you position the arrow entry point
                 # anywhere along the face).
                 return box, side, self._attach_point(box, side, p)
-        strip = self._border_strip_at(p)
+        strip = self._border_strip_at(p, ending=ending)
         if strip is not None:
             diag = self._win.active_diagram()
             client_h = sheet_metrics(diag.width, diag.height).client_h
@@ -2194,7 +2166,10 @@ class EditorCanvas(QWidget):
         if seg is None or not seg.points:
             return
 
-        tgt = self._drop_target_at(p)
+        # START_POINT_CHANGING follows the start rule, END_POINT_CHANGING the
+        # end rule (MovingArea.getBorderType), so the strip depends on which
+        # tip is being dragged.
+        tgt = self._drop_target_at(p, ending=(which == "end"))
         if tgt is None:
             # Released on another arrow's shaft? Join the two at a junction
             # (the original's "point on another sector" path).
@@ -2900,7 +2875,8 @@ class EditorCanvas(QWidget):
             return
 
         # 4. Border strip -> spawn an arrow from the boundary directly
-        #     (no mode change), like the original's border zones.
+        #     (no mode change), like the original's border zones. This is the
+        #     START of a sector, so Romaus' direction rule applies.
         strip = self._border_strip_at(p)
         if strip is not None:
             self._state = "border_arrow"
@@ -3236,7 +3212,7 @@ class EditorCanvas(QWidget):
         """
         diag = self._win.active_diagram()
         # ``src_pt`` is already the attachment point (the caller resolved it
-        # through _attach_point, which follows the ellipse on a DFD level).
+        # through _attach_point, which clamps to the box face).
         # Recomputing the face centre here silently undid that.
 
         # DFD has no ICOM sides: a flow may leave and enter any side, and the
@@ -3429,7 +3405,7 @@ class EditorCanvas(QWidget):
         """Create a DFD flow: from the grabbed side to the released side.
 
         Ramus' DFD sectors are plain data flows - the direction is the order
-        of the two clicks, and either end may sit on any side of the ellipse.
+        of the two clicks, and either end may sit on any side of the box.
         """
         diag = self._win.active_diagram()
         if tgt_box is not None and tgt_side is not None:
@@ -3454,7 +3430,7 @@ class EditorCanvas(QWidget):
 
         # Released on the sheet border: end the flow on the strip that was
         # released over, not on the IDEF0-matching one.
-        strip = self._border_strip_at(release)
+        strip = self._border_strip_at(release, ending=True)
         if strip is None:
             return
         self._spawn_segment(
@@ -3954,6 +3930,9 @@ class EditorWindow(QMainWindow):
     def add_box_at(self, x: float, y: float) -> None:
         """Add an activity box centered near (x, y)."""
         diag = self.active_diagram()
+        if not self.can_add_box(diag):
+            self._refuse_box_add()
+            return
         if self._snap:
             x, y = snap_to_grid(x), snap_to_grid(y)
         box = ActivityBox(
@@ -4206,6 +4185,32 @@ class EditorWindow(QMainWindow):
         self.properties.setPlainText("")
         self.canvas.update()
         self._update_status()
+
+    def can_add_box(self, diag: Diagram) -> bool:
+        """Ramus' canAddOnContext: an IDEF0 context takes no second box.
+
+        MovingArea.canAddOnContext allows any box while the level is DFD or
+        DFDS, and on the base (context) function it refuses once one of the
+        existing boxes is a *process* - the context is a single function box.
+        Externals/data stores are still allowed while none is a process.
+        """
+        if diag is not self._root:
+            return True
+        if diag.decomposition_type is not DiagramType.IDEF0:
+            return True
+        # Our root doubles as the working level for a single-level model, so
+        # only the genuine context case is refused: exactly one process box.
+        return not (
+            len(diag.activities) == 1
+            and diag.activities[0].function_type.is_process
+        )
+
+    def _refuse_box_add(self) -> None:
+        self.statusBar().showMessage(
+            "An IDEF0 context holds a single function box; switch the level to "
+            "DFD (Diagram > Level notation) or edit a decomposition level.",
+            6000,
+        )
 
     def set_level_type(self, value: DiagramType) -> None:
         """Draw the level on screen as IDEF0, DFD or DFDS (one undo step).
@@ -4937,6 +4942,9 @@ class EditorWindow(QMainWindow):
         60x40 resize minimum this editor enforces.
         """
         diag = self.active_diagram()
+        if not self.can_add_box(diag):
+            self._refuse_box_add()
+            return
         n = len(diag.activities)
         width = STAIR_BOX_W
         height = STAIR_BOX_H

@@ -60,10 +60,12 @@ All three model formats open in both apps and are auto-detected:
 A single-box root opens as the **A-0 context** sheet; decompose a box to get `A0`,
 `A1`, … below it.
 
-A level can be drawn as **IDEF0**, **DFD** or **DFDS** (the activity dialog's *Shows as
-level*, or MCP `set_level_type`). On a DFD level processes are ellipses, arrows meet the
-arc and may enter any side, and FIPS 183 / ICOM checks are skipped. DFDS draws role
-boxes as rounded rectangles.
+A level can be drawn as **IDEF0**, **DFD** or **DFDS** - **Diagram → Level notation**
+(or the activity dialog's *Shows as level*, or MCP `set_level_type`). On a DFD level a
+process is a rounded rectangle, arrows may enter any side and every border strip works
+in both directions; FIPS 183 / ICOM checks are skipped. DFDS draws role boxes with small
+rounded corners. Externals keep their double top/left rule and data stores their code
+column on every notation.
 
 ## Editing
 

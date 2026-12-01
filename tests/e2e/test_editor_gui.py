@@ -882,15 +882,28 @@ def test_editor_border_strip_control_arrow(qapp, tmp_e2e_dir, monkeypatch) -> No
 
 
 def test_editor_border_strip_output_arrow(qapp, tmp_e2e_dir, monkeypatch) -> None:
-    """Pressing in the RIGHT border strip and releasing on a box spawns an
-    output arrow FROM the box TO the RIGHT border."""
+    """An output starts at the box and ends on the RIGHT strip.
+
+    Ramus makes the strips directional (MovingArea.getBorderType): on an IDEF0
+    level a sector may start only from the left/top/bottom border and end only
+    at the right one, so pressing the right strip first is refused - the output
+    gesture is box -> strip.
+    """
     win = _loaded_window(qapp, tmp_e2e_dir, monkeypatch)
     canvas = win.canvas
     diag = win.active_diagram()
     n_segments = len(diag.segments)
 
-    _mouse(canvas, QEvent.Type.MouseButtonPress, 1090.0, 300.0)  # RIGHT strip
-    _mouse(canvas, QEvent.Type.MouseButtonRelease, 480.0, 300.0)  # Second BODY
+    # Output: grab the box's RIGHT hotspot in arrow mode, drop on the strip.
+    second = diag.activities[1]
+    hx = second.bounds.right - 1.0
+    hy = second.bounds.y + second.bounds.height / 2.0
+    win.set_mode("arrow")
+    _mouse(canvas, QEvent.Type.MouseButtonPress, hx, hy)
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, hx, hy)
+    _mouse(canvas, QEvent.Type.MouseButtonPress, 1090.0, 300.0)   # RIGHT strip
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, 1090.0, 300.0)
+    win.set_mode("select")
 
     assert len(diag.segments) == n_segments + 1
     seg = diag.segments[-1]

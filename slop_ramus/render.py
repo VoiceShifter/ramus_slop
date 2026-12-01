@@ -664,7 +664,10 @@ def _paint_activity(
     border_pen.setCosmetic(True)
     painter.setPen(border_pen)
     if is_dfd_process:
-        painter.drawEllipse(rect)
+        # DFDFunction.paint: a rounded rectangle, 20px corner radius. The
+        # DFDFunctionEllipse class exists in Ramus but nothing instantiates
+        # it, so an ellipse was never the real DFD shape.
+        painter.drawRoundedRect(rect, 20.0, 20.0)
     elif is_dfds_role:
         # DFDSRole.paint: a rounded rectangle, 4px radius.
         painter.drawRoundedRect(rect, 4.0, 4.0)
@@ -672,13 +675,19 @@ def _paint_activity(
         painter.drawRect(rect)
 
     # Non-process rows, exactly as Ramus draws them: an external reference is
-    # a plain rectangle (`DFDObject extends IDEF0Object` with no overrides -
-    # there is no External class despite what an earlier comment here said);
-    # a data store is a box divided by a vertical line whose left column holds
-    # the node code (dfd/visual/DataStore.paint). Process rows (0-4) are plain
-    # boxes too.
+    # a rectangle with a second rule 2px inside its top and left edges
+    # (dfd/visual/External.paint); a data store is a box divided by a vertical
+    # line whose left column holds the node code (dfd/visual/DataStore.paint).
     function_type = _function_type(act)
-    if function_type is FunctionType.DATA_STORE:
+    if function_type is FunctionType.EXTERNAL_REFERENCE:
+        inset = 2.0
+        painter.drawLine(
+            QPointF(x + inset, y + inset), QPointF(x + inset, y + h)
+        )
+        painter.drawLine(
+            QPointF(x + inset, y + inset), QPointF(x + w, y + inset)
+        )
+    elif function_type is FunctionType.DATA_STORE:
         divider = _data_store_divider(painter, act, w)
         painter.drawLine(QPointF(x + divider, y), QPointF(x + divider, y + h))
 
@@ -697,14 +706,7 @@ def _paint_activity(
     from PySide6.QtGui import QFontMetrics
 
     code_h = QFontMetrics(probe).height() * 0.7 if node else 0.0
-    if is_dfd_process:
-        # A rectangle inscribed in the ellipse: the corners of the box would
-        # fall outside the outline. The same 1/sqrt(2) factor the original's
-        # text fitter ends up using.
-        inset_x = w * (1.0 - 0.7071) / 2.0
-        inset_y = h * (1.0 - 0.7071) / 2.0
-    else:
-        inset_x = inset_y = BOX_TEXT_MARGIN
+    inset_x = inset_y = BOX_TEXT_MARGIN
     text_rect = QRectF(
         x + inset_x,
         y + inset_y,
@@ -765,11 +767,9 @@ def _paint_activity(
     if not act.get("decomposition_id"):
         painter.setPen(QPen(QColor(BLACK), 1.0))
         if is_dfd_process:
-            # DFDFunctionEllipse: a leaf process carries a diagonal stroke
-            # across its lower-left, "not decomposed further".
-            start = ellipse_point(rect, PortSide.LEFT, 0.4)
-            end = ellipse_point(rect, PortSide.TOP, 0.4)
-            painter.drawLine(start, end)
+            # DFDFunction.paint: a leaf process carries a 15px diagonal in its
+            # top-left corner, "not decomposed further".
+            painter.drawLine(QPointF(x + 15.0, y), QPointF(x, y + 15.0))
         else:
             # Diagonal tick in the top-left corner.
             tick = 4.0

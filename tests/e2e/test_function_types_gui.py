@@ -176,19 +176,13 @@ def test_process_boxes_have_no_extra_rules(qapp) -> None:
     assert not _ink(image, 102.0, 140.0), "plain boxes have no inner rule"
 
 
-def test_external_reference_is_a_plain_rectangle(qapp) -> None:
-    """DFDObject extends IDEF0Object with no overrides.
-
-    There is no External class in Ramus, so there are no inner rules: the
-    earlier version of this test asserted a double rule that the original
-    never draws.
-    """
+def test_external_reference_draws_the_inner_top_left_rules(qapp) -> None:
+    """dfd/visual/External.paint: a second rule 2 px inside top and left."""
     image = _sheet([_box(function_type="external_reference")])
 
-    assert _ink(image, 100.0, 140.0), "missing the left edge"
-    assert _ink(image, 160.0, 100.0), "missing the top edge"
-    assert not _ink(image, 102.0, 140.0), "no inner vertical rule"
-    assert not _ink(image, 160.0, 102.0), "no inner horizontal rule"
+    assert _ink(image, 102.0, 140.0), "missing the inner vertical rule"
+    assert _ink(image, 160.0, 102.0), "missing the inner horizontal rule"
+    assert not _ink(image, 108.0, 140.0), "the rule must be only 2 px in"
 
 
 def test_data_store_draws_a_vertical_divider(qapp) -> None:

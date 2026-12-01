@@ -7,7 +7,7 @@ from PySide6.QtGui import QImage, QPainter
 from PySide6.QtWidgets import QApplication
 
 from slop_ramus.core.enums import DiagramType, PortSide
-from slop_ramus.render import ellipse_point, paint_sheet
+from slop_ramus.render import paint_sheet, sheet_metrics
 
 
 @pytest.fixture
@@ -49,23 +49,23 @@ def _edge(image: QImage, x: int, y: int) -> bool:
     return image.pixelColor(x, y).red() < 128
 
 
-def test_ellipse_point_sits_on_the_outline(qapp) -> None:
-    from PySide6.QtCore import QRectF
-
-    rect = QRectF(100.0, 50.0, 200.0, 100.0)
-    left = ellipse_point(rect, PortSide.LEFT, 0.5)
-    top = ellipse_point(rect, PortSide.TOP, 0.5)
-    assert (left.x(), left.y()) == pytest.approx((100.0, 100.0))
-    assert (top.x(), top.y()) == pytest.approx((200.0, 50.0))
-
-
-def test_dfd_process_is_drawn_as_an_ellipse(qapp) -> None:
+def test_dfd_process_is_a_rounded_rectangle(qapp) -> None:
     image = _render("dfd")
-    # client area offset: 555/5*TOP_FRACTION ~ 66.6
-    top, left = 100 + 67, 100
-    # The bounding-box corner is outside the ellipse, the mid-left edge is on it.
-    assert not _edge(image, left + 3, top + 3), "corner should be empty for an ellipse"
-    assert _edge(image, left, top + 60), "left arc should be drawn"
+    top = int(sheet_metrics(800.0, 555.0).client_y) + 100
+    left = 100
+
+    def near(x0: int, y0: int, radius: int = 2) -> bool:
+        return any(
+            _edge(image, x, y)
+            for x in range(x0 - radius, x0 + radius + 1)
+            for y in range(y0 - radius, y0 + radius + 1)
+        )
+
+    # DFDFunction.paint rounds with a 20px radius: the exact corner is bare,
+    # the edges are drawn.
+    assert not near(left, top, 1), "corner is rounded away"
+    assert near(left, top + 60), "left edge should be drawn"
+    assert near(left + 80, top), "top edge should be drawn"
 
 
 def test_idef0_process_is_still_a_rectangle(qapp) -> None:
@@ -83,98 +83,17 @@ def test_idef0_process_is_still_a_rectangle(qapp) -> None:
 def test_leaf_process_carries_the_diagonal(qapp) -> None:
     leaf = _render("dfd", decomposed=False)
     parent = _render("dfd", decomposed=True)
-    box = (100, 100, 200, 120)
-    # Sample the upper-left diagonal region the leaf stroke occupies.
-    xs = [(x, y) for x in range(box[0] + 20, box[0] + 70, 2)
-          for y in range(box[1] + 70, box[1] + 100, 2)]
+    top = int(sheet_metrics(800.0, 555.0).client_y) + 100
+    # DFDFunction.paint: the leaf stroke runs from (x+15, y) to (x, y+15).
+    xs = [
+        (x, y)
+        for x in range(100, 118)
+        for y in range(top, top + 18)
+        if abs((x - 100) + (y - top) - 15) <= 2
+    ]
     leaf_ink = sum(1 for x, y in xs if _edge(leaf, x, y))
     parent_ink = sum(1 for x, y in xs if _edge(parent, x, y))
     assert leaf_ink > parent_ink, (leaf_ink, parent_ink)
-
-
-def test_click_inside_the_ellipse_hits_but_the_corner_does_not(qapp, monkeypatch) -> None:
-    """Hit-testing follows the shape, so a corner click misses the process."""
-    from PySide6.QtWidgets import QMessageBox
-
-    from slop_ramus.core.geometry import FRectangle, Point
-    from slop_ramus.core.metamodel import ActivityBox
-    from slop_ramus.editor import EditorWindow
-
-    monkeypatch.setattr(
-        QMessageBox, "critical", staticmethod(lambda *a, **k: QMessageBox.StandardButton.Ok)
-    )
-    win = EditorWindow()
-    try:
-        diag = win.active_diagram()
-        diag.decomposition_type = DiagramType.DFD
-        diag.add_activity(
-            ActivityBox("p1", "1", "Validate order", FRectangle(100, 100, 200, 120))
-        )
-        win.modelChanged.emit()
-
-        canvas = win.canvas
-        assert canvas._activity_at(Point(200.0, 160.0)) is not None, "centre should hit"
-        assert canvas._activity_at(Point(105.0, 105.0)) is None, "corner is outside the ellipse"
-    finally:
-        win.mcp.stop()
-
-
-def test_arc_point_lies_on_the_ellipse(qapp) -> None:
-    """Arrows meet the arc at the drop position, not the face centre."""
-    from slop_ramus.core.geometry import FRectangle, Point
-    from slop_ramus.editor import ellipse_arc_point
-
-    b = FRectangle(100.0, 100.0, 200.0, 120.0)
-    cx, cy, rx, ry = 200.0, 160.0, 100.0, 60.0
-    for side, drop in (
-        (PortSide.LEFT, Point(0.0, 130.0)),
-        (PortSide.RIGHT, Point(400.0, 190.0)),
-        (PortSide.TOP, Point(150.0, 0.0)),
-        (PortSide.BOTTOM, Point(260.0, 400.0)),
-    ):
-        p = ellipse_arc_point(b, side, drop)
-        nx = (p.x - cx) / rx
-        ny = (p.y - cy) / ry
-        assert abs(nx * nx + ny * ny - 1.0) < 1e-6, (side, p)
-        # The along-side coordinate follows the drop, so it is not the
-        # cardinal point of the bounding box.
-        if side in (PortSide.LEFT, PortSide.RIGHT):
-            assert p.y != cy
-        else:
-            assert p.x != cx
-
-
-def test_arrow_attaches_on_the_arc_of_a_dfd_process(qapp, monkeypatch) -> None:
-    from PySide6.QtWidgets import QMessageBox
-
-    from slop_ramus.core.geometry import FRectangle, Point
-    from slop_ramus.core.metamodel import ActivityBox
-    from slop_ramus.editor import EditorWindow
-
-    monkeypatch.setattr(
-        QMessageBox,
-        "critical",
-        staticmethod(lambda *a, **k: QMessageBox.StandardButton.Ok),
-    )
-    win = EditorWindow()
-    try:
-        diag = win.active_diagram()
-        diag.decomposition_type = DiagramType.DFD
-        diag.add_activity(
-            ActivityBox("p1", "1", "Validate order", FRectangle(100, 100, 200, 120))
-        )
-        canvas = win.canvas
-        box = diag.activities[0]
-
-        point = canvas._attach_point(box, PortSide.RIGHT, Point(400.0, 200.0))
-
-        nx = (point.x - 200.0) / 100.0
-        ny = (point.y - 160.0) / 60.0
-        assert abs(nx * nx + ny * ny - 1.0) < 1e-6, "attachment is off the arc"
-        assert point.y == pytest.approx(200.0), "drop position should be kept"
-        assert point.x == pytest.approx(274.54, abs=0.1)
-    finally:
-        win.mcp.stop()
 
 
 def test_dfd_flow_enters_any_side_without_icom_flipping(qapp, monkeypatch) -> None:
@@ -270,35 +189,65 @@ def test_dfds_roles_are_rounded_rectangles(qapp) -> None:
     assert render("dfds", "process") == render("idef0", "process")
 
 
-def test_external_references_stay_plain_rectangles(qapp) -> None:
-    """DFDObject extends IDEF0Object with no overrides - no double rule.
 
-    An earlier version drew a second rule along the top/left edges, which the
-    original never does.
-    """
+
+def test_externals_draw_the_inner_top_left_rules(qapp) -> None:
+    """dfd/visual/External.paint: a second rule 2px inside top and left."""
     from slop_ramus.render import paint_sheet
 
-    def render(notation: str, function_type: str) -> QImage:
-        doc = {
-            "decomposition_type": notation,
-            "activities": [
-                {
-                    "name": "Customer", "x": 100.0, "y": 100.0, "width": 160.0,
-                    "height": 90.0, "node_number": "E",
-                    "function_type": function_type,
-                }
-            ],
-            "arrows": [],
-        }
-        image = QImage(800, 400, QImage.Format.Format_ARGB32_Premultiplied)
-        image.fill(0xFFFFFFFF)
-        painter = QPainter(image)
-        try:
-            paint_sheet(painter, doc, 800, 400)
-        finally:
-            painter.end()
-        return image
+    doc = {
+        "decomposition_type": "dfd",
+        "activities": [
+            {
+                "name": "Customer", "x": 100.0, "y": 100.0, "width": 160.0,
+                "height": 90.0, "node_number": "E",
+                "function_type": "external_reference",
+            }
+        ],
+        "arrows": [],
+    }
+    image = QImage(800, 400, QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(0xFFFFFFFF)
+    painter = QPainter(image)
+    try:
+        paint_sheet(painter, doc, 800, 400)
+    finally:
+        painter.end()
 
-    external = render("dfd", "external_reference")
-    plain_box = render("idef0", "process")
-    assert external == plain_box, "an external should look like a plain box"
+    # Client area starts below the title block (sheet height 400 -> 48px).
+    top = 48 + 100
+    assert _edge(image, 102, top + 40), "missing the inner vertical rule"
+    assert _edge(image, 180, top + 2), "missing the inner horizontal rule"
+    assert not _edge(image, 108, top + 40), "the rule must sit only 2px in"
+
+
+def test_idef0_border_strips_are_directional(qapp, monkeypatch) -> None:
+    """A sector starts left/top/bottom and ends right on an IDEF0 level."""
+    from PySide6.QtWidgets import QMessageBox
+
+    from slop_ramus.core.geometry import Point
+    from slop_ramus.editor import EditorWindow
+
+    monkeypatch.setattr(
+        QMessageBox, "critical", staticmethod(lambda *a, **k: QMessageBox.StandardButton.Ok)
+    )
+    win = EditorWindow()
+    try:
+        canvas = win.canvas
+        diag = win.active_diagram()
+        from slop_ramus.render import sheet_metrics
+
+        client_h = sheet_metrics(diag.width, diag.height).client_h
+        right = Point(diag.width - 5, client_h / 2)
+
+        assert canvas._border_strip_at(Point(5, 100)) is PortSide.LEFT
+        assert canvas._border_strip_at(right) is None, "cannot start at the right"
+        assert canvas._border_strip_at(right, ending=True) is PortSide.RIGHT
+        assert canvas._border_strip_at(Point(5, 100), ending=True) is None
+
+        # A DFD level allows every strip in both directions.
+        diag.decomposition_type = DiagramType.DFD
+        assert canvas._border_strip_at(right) is PortSide.RIGHT
+        assert canvas._border_strip_at(Point(5, 100), ending=True) is PortSide.LEFT
+    finally:
+        win.mcp.stop()
