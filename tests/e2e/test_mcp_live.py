@@ -1160,3 +1160,59 @@ def test_undecompose_activity_removes_the_level_and_undoes(model_window) -> None
 
     model_window.undo()
     assert model_window.active_diagram().find_activity("b1").decomposition_id is not None
+
+
+def test_move_activities_moves_several_boxes_in_one_step(model_window) -> None:
+    diag = model_window.active_diagram()
+    first = diag.find_activity("b1")
+    second = diag.find_activity("b2")
+    assert first is not None and second is not None
+    before = ((first.bounds.x, first.bounds.y), (second.bounds.x, second.bounds.y))
+
+    result = call(
+        model_window.mcp,
+        "move_activities",
+        activity_ids=["b1", "b2"],
+        dx=25,
+        dy=-10,
+    )
+
+    assert result["moved"] == 2
+    assert (first.bounds.x, first.bounds.y) == (before[0][0] + 25, before[0][1] - 10)
+    assert (second.bounds.x, second.bounds.y) == (before[1][0] + 25, before[1][1] - 10)
+
+    model_window.undo()
+    assert (first.bounds.x, first.bounds.y) == before[0]
+    assert (second.bounds.x, second.bounds.y) == before[1]
+
+
+def test_move_activities_rejects_an_unknown_id(model_window) -> None:
+    with pytest.raises(ValueError, match="Unknown activity"):
+        call(model_window.mcp, "move_activities", activity_ids=["nope"], dx=10)
+
+
+def test_rename_stream_renames_every_branch(model_window) -> None:
+    from slop_ramus.core.enums import ConnectionType, PortSide
+    from slop_ramus.core.geometry import Point
+    from slop_ramus.core.metamodel import ArrowSegment, Port
+
+    diag = model_window.active_diagram()
+    for i in range(2):
+        diag.add_segment(
+            ArrowSegment(
+                f"dup{i}", f"dupst{i}", "Flow",
+                Port(PortSide.RIGHT, ConnectionType.FUNCTION, activity_id="b1"),
+                Port(PortSide.LEFT, ConnectionType.FUNCTION, activity_id="b2"),
+                points=[Point(260.0, 150.0 + i * 20), Point(500.0, 150.0 + i * 20)],
+                text="Flow",
+            )
+        )
+    model_window.modelChanged.emit()
+
+    result = call(model_window.mcp, "rename_stream", old="Flow", new="Order")
+
+    assert result["renamed"] == 3  # the fixture arrow plus the two added
+    assert all(s.stream_name == "Order" for s in diag.segments)
+
+    model_window.undo()
+    assert all(s.stream_name == "Flow" for s in diag.segments)

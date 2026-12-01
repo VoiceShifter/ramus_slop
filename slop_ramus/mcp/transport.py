@@ -478,6 +478,39 @@ def build_app(
                 "fit_boxes", expected_revision=expected_revision, node=node
             )
 
+        @server.tool(annotations=write)
+        async def move_activities(
+            expected_revision: Revision,
+            activity_ids: list[str],
+            dx: float = 0.0,
+            dy: float = 0.0,
+            node: str = "",
+        ) -> Result:
+            """Move several boxes by the same offset, as ONE undoable step."""
+            return await call(
+                "move_activities",
+                expected_revision=expected_revision,
+                activity_ids=activity_ids, dx=dx, dy=dy, node=node,
+            )
+
+        @server.tool(annotations=write)
+        async def rename_stream(
+            expected_revision: Revision,
+            old: str,
+            new: str,
+            node: str = "",
+        ) -> Result:
+            """Rename every arrow that carries a stream name, in one step.
+
+            Matches on the stream name or the label text, so renaming a stream
+            once keeps all of its branches consistent - the bulk equivalent of
+            set_arrow per arrow.
+            """
+            return await call(
+                "rename_stream",
+                expected_revision=expected_revision, old=old, new=new, node=node,
+            )
+
         @server.tool(annotations=read)
         async def list_owners() -> Result:
             """The model's owner list (Ramus' "Manpower" qualifier).

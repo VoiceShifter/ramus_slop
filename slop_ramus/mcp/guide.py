@@ -91,6 +91,8 @@ Levels: `A-0` context (one box) -> `A0` -> `A1`..`A6` -> `A11`...
                                                             restyle every arrow, one undo step
     fit_boxes {node?}                                       grow boxes that cannot hold their name
     undecompose_activity {activity_id}                      drop a level, keep the box
+    move_activities {activity_ids, dx, dy}                  bulk move, one undo step
+    rename_stream {old, new, node?}                         rename every branch of a stream
     undo / redo · set_view {node?, select?, zoom?, pan?, fit?}
 
 `segment:n` slides one leg perpendicular to its own run, so the route stays

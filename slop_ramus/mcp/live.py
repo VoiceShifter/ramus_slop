@@ -1239,6 +1239,57 @@ class LiveMcpServer(QObject):
             )
             result["arrow_id"] = seg.id
 
+        elif operation == "move_activities":
+            from slop_ramus.editor import CompositeCommand, MoveBoxCommand
+
+            target = self._resolve(editor, str(args.get("node", "")))
+            dx = float(args.get("dx", 0.0))
+            dy = float(args.get("dy", 0.0))
+            ids = [str(a) for a in (args.get("activity_ids") or [])]
+            if not ids:
+                raise ValueError("activity_ids must list at least one id.")
+            if dx == 0.0 and dy == 0.0:
+                raise ValueError("dx and dy are both zero.")
+            commands = []
+            for activity_id in ids:
+                box = target.find_activity(activity_id)
+                if box is None:
+                    raise ValueError(f"Unknown activity {activity_id!r}.")
+                commands.append(
+                    MoveBoxCommand(
+                        target, box, box.bounds.x + dx, box.bounds.y + dy
+                    )
+                )
+            editor.push_command(
+                CompositeCommand(commands) if len(commands) > 1 else commands[0]
+            )
+            result["node"] = target.node_index
+            result["moved"] = len(commands)
+
+        elif operation == "rename_stream":
+            from slop_ramus.editor import ArrowPropertiesCommand, CompositeCommand
+
+            target = self._resolve(editor, str(args.get("node", "")))
+            old_name = str(args.get("old", ""))
+            new_name = str(args.get("new", ""))
+            if not old_name or not new_name:
+                raise ValueError("Both 'old' and 'new' are required.")
+            commands = []
+            for seg in target.segments:
+                if seg.stream_name != old_name and seg.text != old_name:
+                    continue
+                values = editor._arrow_property_values(seg)
+                updated = dict(values)
+                updated["stream_name"] = new_name
+                updated["text"] = new_name
+                commands.append(ArrowPropertiesCommand(seg, values, updated))
+            if commands:
+                editor.push_command(
+                    CompositeCommand(commands) if len(commands) > 1 else commands[0]
+                )
+            result["node"] = target.node_index
+            result["renamed"] = len(commands)
+
         elif operation == "apply_label_style":
             from slop_ramus.editor import ArrowPropertiesCommand, CompositeCommand
 
