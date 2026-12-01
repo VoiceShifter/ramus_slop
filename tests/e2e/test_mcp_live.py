@@ -1058,3 +1058,73 @@ def test_validate_skips_idef0_rules_on_a_dfd_level(model_window) -> None:
     assert entry["valid"] is True
     assert [i["code"] for i in entry["issues"]] == ["NOT_IDEF0_LEVEL"]
     assert "icom_balance" not in entry
+
+
+# ---------------------------------------------------------------------------
+# Bulk/structure tools
+# ---------------------------------------------------------------------------
+
+
+def test_list_levels_is_a_cheap_hierarchy(model_window) -> None:
+    result = call(model_window.mcp, "list_levels")
+    assert result["count"] >= 1
+    first = result["levels"][0]
+    assert set(first) == {
+        "node", "type", "title", "parent_activity_id", "activities", "arrows",
+    }
+    assert first["type"] == "idef0"
+
+
+def test_apply_label_style_restyles_all_arrows_in_one_step(model_window) -> None:
+    diag = model_window.active_diagram()
+    before = [(s.text_alignment, s.transparent_label) for s in diag.segments]
+
+    result = call(
+        model_window.mcp,
+        "apply_label_style",
+        text_alignment="center",
+        transparent_label=True,
+    )
+
+    assert result["changed"] == len(diag.segments)
+    assert all(
+        s.text_alignment == "center" and s.transparent_label
+        for s in diag.segments
+    )
+
+    model_window.undo()
+    assert [(s.text_alignment, s.transparent_label) for s in diag.segments] == before
+
+
+def test_apply_label_style_needs_a_field(model_window) -> None:
+    with pytest.raises(ValueError, match="Nothing to apply"):
+        call(model_window.mcp, "apply_label_style")
+
+
+def test_fit_boxes_grows_what_does_not_fit(model_window) -> None:
+    from slop_ramus.core.geometry import FRectangle
+    from slop_ramus.core.metamodel import ActivityBox
+
+    cramped = ActivityBox(
+        "tight", "A9", "A very long activity name", FRectangle(600, 400, 80, 30)
+    )
+    model_window.active_diagram().add_activity(cramped)
+    model_window.modelChanged.emit()
+
+    result = call(model_window.mcp, "fit_boxes")
+
+    assert result["changed"] == 1
+    assert cramped.bounds.height > 30.0
+    model_window.undo()
+    assert cramped.bounds.height == 30.0
+
+
+def test_set_activity_accepts_status(model_window) -> None:
+    call(model_window.mcp, "set_activity", activity_id="b1", status="draft")
+    box = model_window.active_diagram().find_activity("b1")
+    assert box is not None
+    assert box.status == "draft"
+    snap = call(model_window.mcp, "get_diagram", node="A0")
+    activity = next(a for a in snap["activities"] if a["id"] == "b1")
+    assert activity["status"] == "draft"
+    assert "owner_id" in activity

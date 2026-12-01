@@ -64,7 +64,7 @@ FIPS 183 checks: 3–6 boxes per level, every box needs a Control and an Output,
 and a child level must conserve its parent's boundary arrows.
 
 ## Read
-`get_model` (revision + whole hierarchy) · `get_diagram(node)` ·
+`get_model` (revision + whole hierarchy) · `list_levels` (hierarchy only) · `get_diagram(node)` ·
 `get_selection` · `find(q)` · `find_overlaps` · `validate` · `render_svg` ·
 `wait_for_change(since_revision)`.
 
@@ -87,6 +87,9 @@ Levels: `A-0` context (one box) -> `A0` -> `A1`..`A6` -> `A11`...
     delete_activity / delete_arrow
     decompose_activity {activity_id, title?}   returns the new node index
     set_level_type {node, level_type: idef0|dfd|dfds}       notation of a level
+    apply_label_style {node?, transparent_label?, text_alignment?, font*, color?, stroke_style?}
+                                                            restyle every arrow, one undo step
+    fit_boxes {node?}                                       grow boxes that cannot hold their name
     undo / redo · set_view {node?, select?, zoom?, pan?, fit?}
 
 `segment:n` slides one leg perpendicular to its own run, so the route stays

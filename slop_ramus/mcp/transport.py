@@ -259,6 +259,7 @@ def build_app(
             font_style: str = "",
             function_type: str = "",
             decomposition_type: str = "",
+            status: str = "",
         ) -> Result:
             """Edit an activity box. Empty strings / negative numbers keep the
             current value, so one call can change one field or many.
@@ -274,6 +275,7 @@ def build_app(
                 foreground_color=foreground_color,
                 font_name=font_name, font_size=font_size, font_style=font_style,
                 function_type=function_type, decomposition_type=decomposition_type,
+                status=status,
             )
 
         @server.tool(annotations=write)
@@ -430,6 +432,49 @@ def build_app(
                 "detach_arrow_end",
                 expected_revision=expected_revision, arrow_id=arrow_id,
                 end=end, node=node,
+            )
+
+        @server.tool(annotations=read)
+        async def list_levels() -> Result:
+            """Every level of the model: node index, notation, title, parent.
+
+            Cheaper than `get_model` when all you need is the hierarchy - it
+            carries no geometry, so it stays small on a big model.
+            """
+            return await call("list_levels")
+
+        @server.tool(annotations=write)
+        async def apply_label_style(
+            expected_revision: Revision,
+            node: str = "",
+            transparent_label: bool | None = None,
+            text_alignment: Literal["", "left", "center", "right"] = "",
+            font_name: str = "",
+            font_size: Annotated[int, Field(strict=True, ge=0, le=72)] = 0,
+            font_style: str = "",
+            color: str = "",
+            stroke_style: Annotated[int, Field(strict=True, ge=-1, le=20)] = -1,
+        ) -> Result:
+            """Restyle every arrow on one level, as ONE undoable step.
+
+            Only the fields you pass change; arrows already matching are
+            skipped and the result reports how many were touched. Bulk
+            equivalent of calling set_arrow per arrow.
+            """
+            return await call(
+                "apply_label_style",
+                expected_revision=expected_revision, node=node,
+                transparent_label=transparent_label,
+                text_alignment=text_alignment, font_name=font_name,
+                font_size=font_size, font_style=font_style, color=color,
+                stroke_style=stroke_style,
+            )
+
+        @server.tool(annotations=write)
+        async def fit_boxes(expected_revision: Revision, node: str = "") -> Result:
+            """Grow every box that cannot hold its name, as one undoable step."""
+            return await call(
+                "fit_boxes", expected_revision=expected_revision, node=node
             )
 
         @server.tool(annotations=write)

@@ -1148,6 +1148,7 @@ class _StubActivityDialog:
             "font_style": "bold",
             "function_type": FunctionType.OPERATION,
             "decomposition_type": DiagramType.DFD,
+            "status": "draft",
         }
 
 

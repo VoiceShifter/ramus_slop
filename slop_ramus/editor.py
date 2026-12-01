@@ -1017,6 +1017,7 @@ class ActivityPropertiesCommand(GUICommand):
         "font_style",
         "function_type",
         "decomposition_type",
+        "status",
     )
 
     def __init__(
@@ -1036,6 +1037,7 @@ class ActivityPropertiesCommand(GUICommand):
         self.box.font_style = values["font_style"]
         self.box.function_type = values["function_type"]
         self.box.decomposition_type = values["decomposition_type"]
+        self.box.status = values["status"]
 
     def execute(self) -> None:
         self._apply(self.new)
@@ -3906,6 +3908,7 @@ class EditorWindow(QMainWindow):
                 "font_style": box.font_style,
                 "function_type": box.function_type,
                 "decomposition_type": box.decomposition_type,
+                "status": box.status,
             }
             dlg = ActivityPropertiesDialog(self, box)
             if dlg.exec() == QDialog.DialogCode.Accepted:

@@ -38,6 +38,7 @@ from slop_ramus.core.decomposition import PART_SPACE, decompose_activity
 from slop_ramus.core.enums import (
     ConnectionType,
     DiagramType,
+    FunctionStatus,
     FunctionType,
     PortSide,
     TunnelType,
@@ -62,6 +63,7 @@ ACTIVITY_FIELDS = (
     "font_style",
     "function_type",
     "decomposition_type",
+    "status",
 )
 ARROW_FIELDS = (
     "text",
@@ -381,6 +383,7 @@ class LiveMcpServer(QObject):
                 raise ValueError("The editor is closed.")
             if operation in {
                 "get_model",
+                "list_levels",
                 "get_diagram",
                 "get_selection",
                 "find",
@@ -443,6 +446,7 @@ class LiveMcpServer(QObject):
             "font_size": box.font_size,
             "font_style": box.font_style,
             "status": box.status,
+            "owner_id": box.owner_id,
             # Ramus F_TYPE: "process" for an ordinary box, "external_reference"
             # or "data_store" for the rows that are never decomposed.
             "function_type": box.function_type.name.lower(),
@@ -550,6 +554,19 @@ class LiveMcpServer(QObject):
                 },
                 "diagrams": self._hierarchy(editor._root),
             }
+
+        if operation == "list_levels":
+            levels = []
+            for d in editor._root.all_diagrams():
+                levels.append({
+                    "node": d.node_index,
+                    "type": d.decomposition_type.name.lower(),
+                    "title": d.title,
+                    "parent_activity_id": d.parent_activity_id,
+                    "activities": len(d.activities),
+                    "arrows": len(d.segments),
+                })
+            return {"levels": levels, "count": len(levels)}
 
         if operation == "get_diagram":
             return self._diagram(self._resolve(editor, str(args.get("node", ""))))
@@ -927,7 +944,7 @@ class LiveMcpServer(QObject):
             old = {f: getattr(box, f) for f in ACTIVITY_FIELDS}
             new = dict(old)
             for field in ACTIVITY_FIELDS:
-                if field in ("function_type", "decomposition_type"):
+                if field in ("function_type", "decomposition_type", "status"):
                     continue
                 value = args.get(field)
                 if value in (None, "", -1, 0) and field != "name":
@@ -943,6 +960,8 @@ class LiveMcpServer(QObject):
                 new["decomposition_type"] = DiagramType.from_str(
                     args["decomposition_type"]
                 )
+            if args.get("status") not in (None, ""):
+                new["status"] = FunctionStatus.from_str(args["status"]).ramus_name
             commands: list[Any] = []
             if any(old[f] != new[f] for f in ACTIVITY_FIELDS):
                 commands.append(ActivityPropertiesCommand(box, old, new))
@@ -1176,6 +1195,45 @@ class LiveMcpServer(QObject):
                 DetachEndpointCommand(diag, seg, str(args.get("end", "end")))
             )
             result["arrow_id"] = seg.id
+
+        elif operation == "apply_label_style":
+            from slop_ramus.editor import ArrowPropertiesCommand, CompositeCommand
+
+            target = self._resolve(editor, str(args.get("node", "")))
+            style: dict[str, Any] = {}
+            for key in ("transparent_label", "color", "font_name", "font_size",
+                        "font_style", "stroke_style"):
+                if args.get(key) is not None and args.get(key) != "":
+                    style[key] = args[key]
+            if args.get("text_alignment"):
+                style["text_alignment"] = str(args["text_alignment"])
+            if not style:
+                raise ValueError("Nothing to apply: pass at least one style field.")
+            commands = []
+            for seg in target.segments:
+                old = editor._arrow_property_values(seg)
+                new = dict(old)
+                new.update(style)
+                if any(new[k] != old[k] for k in old):
+                    commands.append(ArrowPropertiesCommand(seg, old, new))
+            if commands:
+                editor.push_command(
+                    CompositeCommand(commands) if len(commands) > 1 else commands[0]
+                )
+            result["node"] = target.node_index
+            result["changed"] = len(commands)
+
+        elif operation == "fit_boxes":
+            from slop_ramus.editor import AutoscaleBlocksCommand, fit_box_to_text
+
+            target = self._resolve(editor, str(args.get("node", "")))
+            boxes = [
+                b for b in target.activities if fit_box_to_text(b) != b.bounds
+            ]
+            if boxes:
+                editor.push_command(AutoscaleBlocksCommand(target, boxes))
+            result["node"] = target.node_index
+            result["changed"] = len(boxes)
 
         elif operation == "set_level_type":
             from slop_ramus.editor import SetLevelTypeCommand
