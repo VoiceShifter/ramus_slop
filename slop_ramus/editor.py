@@ -4257,11 +4257,12 @@ class EditorWindow(QMainWindow):
         drawer = QFrame(parent)
         drawer.setObjectName("settingsDrawer")
         drawer.setFrameShape(QFrame.Shape.StyledPanel)
-        drawer.setStyleSheet(
-            "QFrame#settingsDrawer {"
-            " background-color: palette(window);"
-            " border-left: 1px solid palette(mid); }"
-        )
+        from slop_ramus.palette import drawer_stylesheet
+
+        # Background AND text colour are explicit: a stylesheet-ed parent
+        # otherwise leaves child labels/check boxes on the style's default
+        # foreground, which is black-on-black in a dark theme.
+        drawer.setStyleSheet(drawer_stylesheet(self.palette()))
         drawer.setFixedWidth(300)
 
         layout = QVBoxLayout(drawer)
@@ -4283,7 +4284,7 @@ class EditorWindow(QMainWindow):
             drawer,
         )
         hint.setWordWrap(True)
-        hint.setStyleSheet("color: palette(dark);")
+        hint.setProperty("role", "hint")
         layout.addWidget(hint)
 
         # Arrow stroke width: thicker lines are easier to grab while editing,
@@ -4309,7 +4310,7 @@ class EditorWindow(QMainWindow):
             drawer,
         )
         width_hint.setWordWrap(True)
-        width_hint.setStyleSheet("color: palette(dark);")
+        width_hint.setProperty("role", "hint")
         layout.addWidget(width_hint)
 
         # Defaults for arrows drawn from now on. Each applies at creation
@@ -4371,7 +4372,7 @@ class EditorWindow(QMainWindow):
             drawer,
         )
         new_hint.setWordWrap(True)
-        new_hint.setStyleSheet("color: palette(dark);")
+        new_hint.setProperty("role", "hint")
         layout.addWidget(new_hint)
 
         # Reformat the level that is open, using the values above.
@@ -4403,7 +4404,7 @@ class EditorWindow(QMainWindow):
             drawer,
         )
         apply_hint.setWordWrap(True)
-        apply_hint.setStyleSheet("color: palette(dark);")
+        apply_hint.setProperty("role", "hint")
         layout.addWidget(apply_hint)
 
         layout.addStretch(1)
