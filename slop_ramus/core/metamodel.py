@@ -12,6 +12,7 @@ from typing import Any
 from slop_ramus.core.enums import (
     ConnectionType,
     CrosspointType,
+    FunctionStatus,
     FunctionType,
     PortSide,
     TunnelType,
@@ -367,7 +368,10 @@ class ActivityBox:
     name: str
     bounds: FRectangle
     decomposition_id: str | None = None
-    status: str = "WORK"
+    # Ramus' Status.STATUS_NAMES, stored by name.
+    status: str = "working"
+    owner_id: str | None = None
+    owner: str = ""
     background_color: str = "#FFFFFF"
     foreground_color: str = "#000000"
     font_name: str = "Arial"
@@ -379,6 +383,10 @@ class ActivityBox:
     function_type: FunctionType = FunctionType.PROCESS
 
     def __post_init__(self) -> None:
+        # Normalise the status name (files carry work/draft/recomended/...).
+        object.__setattr__(
+            self, "status", FunctionStatus.from_str(self.status).ramus_name
+        )
         if not isinstance(self.function_type, FunctionType):
             object.__setattr__(
                 self, "function_type", FunctionType.from_str(self.function_type)
@@ -401,6 +409,8 @@ class ActivityBox:
             "bounds": self.bounds.to_dict(),
             "decomposition_id": self.decomposition_id,
             "status": self.status,
+            "owner_id": self.owner_id,
+            "owner": self.owner,
             "background_color": self.background_color,
             "foreground_color": self.foreground_color,
             "font_name": self.font_name,
@@ -419,7 +429,9 @@ class ActivityBox:
             name=str(data["name"]),
             bounds=FRectangle.from_dict(data["bounds"]),
             decomposition_id=data.get("decomposition_id"),
-            status=str(data.get("status", "WORK")),
+            status=str(data.get("status", "working")),
+            owner_id=data.get("owner_id"),
+            owner=str(data.get("owner", "")),
             background_color=str(data.get("background_color", "#FFFFFF")),
             foreground_color=str(data.get("foreground_color", "#000000")),
             font_name=str(data.get("font_name", "Arial")),

@@ -274,3 +274,43 @@ class FunctionType(IntEnum):
         if v in cls.__members__:
             return cls[v]
         raise ValueError(f"Unknown FunctionType representation: {value!r}")
+
+
+class FunctionStatus(IntEnum):
+    """Status of an activity (Ramus' ``Status.STATUS_NAMES``).
+
+    Names are Ramus' own - including ``recomended`` - because they are what
+    rounds through ``attribute_statuses``. The .rsf stores an integer.
+    """
+
+    WORKING = 0
+    DRAFT = 1
+    RECOMMENDED = 2
+    PUBLICATION = 3
+    OTHER = 4
+
+    @property
+    def ramus_name(self) -> str:
+        return ("working", "draft", "recomended", "publication", "other")[int(self)]
+
+    @property
+    def label(self) -> str:
+        return ("Working", "Draft", "Recommended", "Publication", "Other")[int(self)]
+
+    @classmethod
+    def from_str(cls, value: "str | int") -> "FunctionStatus":
+        if isinstance(value, int):
+            try:
+                return cls(value)
+            except ValueError:
+                return cls.WORKING
+        v = str(value).strip().lower()
+        return {
+            "working": cls.WORKING, "work": cls.WORKING, "0": cls.WORKING,
+            "draft": cls.DRAFT, "1": cls.DRAFT,
+            "recomended": cls.RECOMMENDED, "recommended": cls.RECOMMENDED,
+            "2": cls.RECOMMENDED,
+            "publication": cls.PUBLICATION, "published": cls.PUBLICATION,
+            "3": cls.PUBLICATION,
+            "other": cls.OTHER, "4": cls.OTHER, "": cls.WORKING,
+        }.get(v, cls.WORKING)

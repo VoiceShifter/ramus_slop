@@ -24,6 +24,7 @@ import defusedxml.ElementTree as ET
 from slop_ramus.core.enums import (
     ConnectionType,
     CrosspointType,
+    FunctionStatus,
     FunctionType,
     PortSide,
     TunnelType,
@@ -882,6 +883,31 @@ def _stable_element_id(kind: str, model_id: str) -> int:
     return uuid.uuid5(uuid.NAMESPACE_OID, f"{kind}:{model_id}").int & 0x7FFFFFFF
 
 
+def _element_name(elements, eid):
+    """Name of the element with this id, or '' when there is none."""
+    if eid is None:
+        return ""
+    for row in elements:
+        if str(row.get("ELEMENT_ID")) == str(eid):
+            return str(row.get("ELEMENT_NAME") or "")
+    return ""
+
+
+def _status_of(statuses, eid):
+    for row in statuses:
+        if str(row.get("ELEMENT_ID")) == str(eid):
+            return FunctionStatus.from_str(int(row.get("TYPE") or 0)).ramus_name
+    return FunctionStatus.WORKING.ramus_name
+
+
+def _owner_id_of(owners, eid):
+    for row in owners:
+        if str(row.get("ELEMENT_ID")) == str(eid):
+            oid = row.get("OUNER_ID")
+            return None if oid in (None, -1, 0) else str(oid)
+    return None
+
+
 def _function_type_of(rows: list[dict[str, Any]], element_id: Any) -> FunctionType:
     """Ramus' F_TYPE for one function element (default TYPE_PROCESS).
 
@@ -949,6 +975,10 @@ class RSFMetamodelMapper:
 
         type_table = archive.get_table("data/IDEF0/attribute_function_types.xml")
         func_types = type_table.rows if type_table else []
+        status_table = archive.get_table("data/IDEF0/attribute_statuses.xml")
+        statuses = status_table.rows if status_table else []
+        owner_table = archive.get_table("data/IDEF0/attribute_function_ouners.xml")
+        owners = owner_table.rows if owner_table else []
         elements = elem_table.rows if elem_table else []
         texts = text_table.rows if text_table else []
         rects = rect_table.rows if rect_table else []
@@ -1073,6 +1103,9 @@ class RSFMetamodelMapper:
                 font_size=font_size,
                 font_style=font_style,
                 function_type=_function_type_of(func_types, eid),
+                status=_status_of(statuses, eid),
+                owner_id=_owner_id_of(owners, eid),
+                owner=_element_name(elements, _owner_id_of(owners, eid)),
             )
             diagram.add_activity(act)
 
@@ -1416,6 +1449,15 @@ class RSFMetamodelMapper:
         hier_table = archive.get_table("data/Core/attribute_hierarchicals.xml")
         pref_table = archive.get_table("data/IDEF0/attribute_model_preferences.xml")
         vis_table = archive.get_table("data/IDEF0/attribute_visual_datas.xml")
+        status_table = archive.get_table("data/IDEF0/attribute_statuses.xml")
+        owner_table = archive.get_table("data/IDEF0/attribute_function_ouners.xml")
+        # The owner attribute id differs between archives; prefer the value
+        # the file itself uses, then the resolved name, then the constant.
+        owner_attr_id = ids.get("Attribute.IDEF0.OunerId")
+        if owner_attr_id is None and owner_table is not None and owner_table.rows:
+            owner_attr_id = owner_table.rows[0].get("ATTRIBUTE_ID")
+        if owner_attr_id is None:
+            owner_attr_id = ATTR_OUNER_ID
 
         type_table = archive.get_table("data/IDEF0/attribute_function_types.xml")
 
@@ -1513,7 +1555,7 @@ class RSFMetamodelMapper:
         rewritten = [
             elem_table, text_table, rect_table, color_table, font_table,
             sector_table, border_table, point_table, prop_table,
-            other_table, hier_table, vis_table,
+            other_table, hier_table, vis_table, status_table, owner_table,
         ]
         if types_change:
             rewritten.append(type_table)
@@ -1625,6 +1667,22 @@ class RSFMetamodelMapper:
                         "WIDTH": act.bounds.width,
                         "X": act.bounds.x,
                         "Y": act.bounds.y,
+                        "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                    })
+                if status_table is not None:
+                    status = FunctionStatus.from_str(act.status)
+                    status_table.rows.append({
+                        "ATTRIBUTE_ID": ids["F_STATUS"],
+                        "ELEMENT_ID": eid,
+                        "OTHER_NAME": act.status if status is FunctionStatus.OTHER else "",
+                        "TYPE": int(status),
+                        "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                    })
+                if owner_table is not None and act.owner_id not in (None, ""):
+                    owner_table.rows.append({
+                        "ATTRIBUTE_ID": owner_attr_id,
+                        "ELEMENT_ID": eid,
+                        "OUNER_ID": int(act.owner_id),
                         "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
                     })
                 if color_table is not None:
@@ -2021,6 +2079,15 @@ class RSFMetamodelMapper:
             ("BRANCH_ID", "BIGINT"),
         ]))
 
+        archive.set_table("data/IDEF0/attribute_statuses.xml", mk_tbl("attribute_statuses", [
+            ("ATTRIBUTE_ID", "BIGINT"), ("ELEMENT_ID", "BIGINT"),
+            ("OTHER_NAME", "CLOB"), ("TYPE", "INTEGER"),
+            ("VALUE_BRANCH_ID", "BIGINT"),
+        ]))
+        archive.set_table("data/IDEF0/attribute_function_ouners.xml", mk_tbl("attribute_function_ouners", [
+            ("ATTRIBUTE_ID", "BIGINT"), ("ELEMENT_ID", "BIGINT"),
+            ("OUNER_ID", "BIGINT"), ("VALUE_BRANCH_ID", "BIGINT"),
+        ]))
         return archive
 
 
