@@ -109,3 +109,108 @@ def test_dfd_tools_follow_the_level_when_navigating(window) -> None:
 
     window.go_up()
     assert [a.isVisible() for a in window._dfd_actions] == [False, False]
+
+
+# ---------------------------------------------------------------------------
+# The decompose prompt (Ramus' context master dialog)
+# ---------------------------------------------------------------------------
+
+
+def _stub_decompose(monkeypatch, chosen: DiagramType, accept: bool = True,
+                    title: str = "") -> dict:
+    """Replace the modal prompt with a scripted answer."""
+    from PySide6.QtWidgets import QDialog
+
+    seen: dict = {}
+
+    class _Scripted:
+        def __init__(self, parent, activity, level_label) -> None:
+            # The dialog is seeded from the box, so record what it would show.
+            seen["seeded"] = activity.decomposition_type
+            seen["label"] = level_label
+            self.activity = activity
+
+        def exec(self) -> int:
+            return int(
+                QDialog.DialogCode.Accepted if accept else QDialog.DialogCode.Rejected
+            )
+
+        def decomposition_type(self) -> DiagramType:
+            return chosen
+
+        def title(self) -> str:
+            return title
+
+    monkeypatch.setattr("slop_ramus.editor.DecomposeDialog", _Scripted, raising=True)
+    return seen
+
+
+def test_decompose_dialog_is_seeded_from_the_box(qapp) -> None:
+    from slop_ramus.dialogs import DecomposeDialog
+
+    box = ActivityBox(
+        "a1", "A1", "One", FRectangle(100, 100, 160, 80),
+        decomposition_type=DiagramType.DFDS,
+    )
+    dialog = DecomposeDialog(None, box, "A1 level")
+    try:
+        assert dialog.decomposition_type() is DiagramType.DFDS
+        assert dialog.title() == "One"
+    finally:
+        dialog.deleteLater()
+
+
+def test_decompose_prompt_creates_the_level_as_chosen(window, monkeypatch) -> None:
+    diag = window.active_diagram()
+    diag.add_activity(ActivityBox("a1", "A1", "One", FRectangle(100, 100, 160, 80)))
+    window.modelChanged.emit()
+    window.select("a1")
+    seen = _stub_decompose(monkeypatch, DiagramType.DFD, title="Detail level")
+
+    window.decompose_selected()
+
+    box = diag.find_activity("a1")
+    assert box is not None and box.decomposition_id is not None
+    child = diag.find_diagram(box.decomposition_id)
+    assert child is not None
+    assert child.decomposition_type is DiagramType.DFD
+    assert box.decomposition_type is DiagramType.DFD
+    assert child.title == "Detail level"
+    assert seen["seeded"] is DiagramType.IDEF0, "the prompt is seeded from the box"
+
+
+def test_cancelling_the_prompt_creates_nothing(window, monkeypatch) -> None:
+    diag = window.active_diagram()
+    diag.add_activity(ActivityBox("a1", "A1", "One", FRectangle(100, 100, 160, 80)))
+    window.modelChanged.emit()
+    window.select("a1")
+    _stub_decompose(monkeypatch, DiagramType.DFD, accept=False)
+
+    window.decompose_selected()
+
+    box = diag.find_activity("a1")
+    assert box is not None
+    assert box.decomposition_id is None
+    assert diag.child_diagrams == []
+
+
+def test_the_notation_choice_is_one_undo_step(window, monkeypatch) -> None:
+    diag = window.active_diagram()
+    diag.add_activity(ActivityBox("a1", "A1", "One", FRectangle(100, 100, 160, 80)))
+    window.modelChanged.emit()
+    window.select("a1")
+    _stub_decompose(monkeypatch, DiagramType.DFDS)
+
+    window.decompose_selected()
+    box = diag.find_activity("a1")
+    assert box is not None and box.decomposition_type is DiagramType.DFDS
+
+    window.undo()
+
+    assert diag.child_diagrams == []
+    restored = diag.find_activity("a1")
+    assert restored is not None
+    assert restored.decomposition_id is None
+    assert restored.decomposition_type is DiagramType.IDEF0, (
+        "undo must restore the notation the box had before the prompt"
+    )

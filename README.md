@@ -61,11 +61,16 @@ A single-box root opens as the **A-0 context** sheet; decompose a box to get `A0
 `A1`, … below it.
 
 A level can be drawn as **IDEF0**, **DFD** or **DFDS** - **Diagram → Level notation**
-(or the activity dialog's *Shows as level*, or MCP `set_level_type`). On a DFD level a
-process is a rounded rectangle, arrows may enter any side and every border strip works
-in both directions; FIPS 183 / ICOM checks are skipped. DFDS draws role boxes with small
-rounded corners. Externals keep their double top/left rule and data stores their code
-column on every notation.
+(or the activity dialog's *Shows as level*, or MCP `set_level_type`). Decomposing asks
+for the notation first (`Ctrl+D`), preselected from the box, because that choice belongs
+to the level being created - the same question Ramus asks in its context master dialog.
+Unlike the original, it can also be changed afterwards, on a level that already has
+boxes.
+
+On a DFD level a process is a rounded rectangle, arrows may enter any side and every
+border strip works in both directions; FIPS 183 / ICOM checks are skipped. DFDS draws
+role boxes with small rounded corners. Externals keep their double top/left rule and
+data stores their code column on every notation.
 
 ## Editing
 
@@ -96,7 +101,7 @@ Keyboard:
 | `Ctrl+Z` / `Ctrl+Y` | undo / redo (one step per edit) |
 | `Ctrl+N` | add a box at the next staircase slot |
 | `F2` / `Del` | edit / delete the selection (deleting a box removes its arrows) |
-| `Ctrl+D` / `Ctrl+Down` / `Ctrl+Up` | decompose / drill down / go up |
+| `Ctrl+D` / `Ctrl+Down` / `Ctrl+Up` | decompose (asks for the level's notation and name) / drill down / go up |
 | `Ctrl+E` | FIPS 183 + ICOM diagnostics for this level |
 | *Diagrams → Add External Reference / Data Store* | create a box that is not a process (own outline, never decomposed) |
 | `Ctrl+Shift+O` | outline every object that overlaps another in red |

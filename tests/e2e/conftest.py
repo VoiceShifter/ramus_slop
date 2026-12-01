@@ -1298,6 +1298,39 @@ def _fixture_reference_icom_validator_alias() -> Callable[..., dict[str, Any]]:
 # ===========================================================================
 
 @pytest.fixture(autouse=True)
+def auto_accept_decompose(monkeypatch) -> None:
+    """Decomposing now asks for the level's notation; tests accept silently.
+
+    The real DecomposeDialog is modal - an unanswered prompt would block the
+    test until the suite times out. This stub accepts with the notation already
+    recorded on the box, which is what the dialog is seeded with, so existing
+    tests keep the behaviour they had. A test that wants the prompt itself
+    patches slop_ramus.editor.DecomposeDialog again.
+    """
+    from PySide6.QtWidgets import QDialog
+
+    from slop_ramus.core.enums import DiagramType
+
+    class _AcceptedDialog:
+        def __init__(self, parent: Any, activity: Any, level_label: str) -> None:
+            self.activity = activity
+            self.level_label = level_label
+
+        def exec(self) -> int:
+            return int(QDialog.DialogCode.Accepted)
+
+        def decomposition_type(self) -> DiagramType:
+            return self.activity.decomposition_type
+
+        def title(self) -> str:
+            return self.activity.name
+
+    monkeypatch.setattr(
+        "slop_ramus.editor.DecomposeDialog", _AcceptedDialog, raising=True
+    )
+
+
+@pytest.fixture(autouse=True)
 def isolated_mcp_settings(tmp_path, monkeypatch) -> Generator[Path, None, None]:
     """Point MCP settings at a per-test directory.
 

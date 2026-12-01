@@ -1443,14 +1443,15 @@ class LiveMcpServer(QObject):
                     "(Ramus skips them in addLevel)."
                 )
             title = str(args.get("title", "")) or None
-            if args.get("decomposition_type"):
-                # The notation lives on the decomposed function, so set it
-                # before the level exists and the child inherits it.
-                box.decomposition_type = DiagramType.from_str(
-                    str(args["decomposition_type"])
-                )
+            # The notation belongs to the decomposed function, so it travels
+            # with the command: setting it here was outside the undo step.
+            requested = (
+                DiagramType.from_str(str(args["decomposition_type"]))
+                if args.get("decomposition_type")
+                else None
+            )
             child = decompose_activity(diag, box.id, child_title=title)
-            editor.push_command(DecomposeCommand(diag, child, box))
+            editor.push_command(DecomposeCommand(diag, child, box, requested))
             result["node"] = child.node_index
             result["child_id"] = child.id
 

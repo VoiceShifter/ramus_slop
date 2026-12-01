@@ -117,6 +117,7 @@ from slop_ramus.core.tunnels import effective_tunnel_type
 from slop_ramus.dialogs import (
     ActivityPropertiesDialog,
     ArrowPropertiesDialog,
+    DecomposeDialog,
 )
 from slop_ramus.logs import configure as configure_logging
 from slop_ramus.model_tree import ModelTree
@@ -1437,12 +1438,31 @@ class SetLevelTypeCommand(GUICommand):
 
 
 class DecomposeCommand(GUICommand):
-    def __init__(self, parent: Diagram, child: Diagram, box: ActivityBox) -> None:
+    """Link a new level to its function, and record the level's notation.
+
+    The notation belongs to the decomposed function (Ramus applies it with
+    ``function.setDecompositionType`` just before the level is created), so it
+    is part of this command: one undo removes the level *and* restores the
+    notation the box had before the prompt.
+    """
+
+    def __init__(
+        self,
+        parent: Diagram,
+        child: Diagram,
+        box: ActivityBox,
+        decomposition_type: DiagramType | None = None,
+    ) -> None:
         self.parent = parent
         self.child = child
         self.box = box
+        self.old_type = box.decomposition_type
+        self.old_child_type = child.decomposition_type
+        self.new_type = decomposition_type or box.decomposition_type
 
     def execute(self) -> None:
+        self.box.decomposition_type = self.new_type
+        self.child.decomposition_type = self.new_type
         self.parent.add_child_diagram(self.child)
         self.box.decomposition_id = self.child.id
 
@@ -1451,6 +1471,8 @@ class DecomposeCommand(GUICommand):
             c for c in self.parent.child_diagrams if c.id != self.child.id
         ]
         self.box.decomposition_id = None
+        self.box.decomposition_type = self.old_type
+        self.child.decomposition_type = self.old_child_type
 
 
 class GUIUndoStack:
@@ -4257,8 +4279,17 @@ class EditorWindow(QMainWindow):
                 self.canvas.update()
                 self._update_status()
                 return
-        child = decompose_activity(diag, box.id)
-        self.push_command(DecomposeCommand(diag, child, box))
+        # Ramus asks before the level exists (MovingArea.down -> the context
+        # master dialog, whose answer is function.setDecompositionType); the
+        # prompt is seeded from the box so the common case is one Enter.
+        dlg = DecomposeDialog(self, box, f"A{len(diag.activities)} level")
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        title = dlg.title()
+        child = decompose_activity(diag, box.id, child_title=title or None)
+        self.push_command(
+            DecomposeCommand(diag, child, box, dlg.decomposition_type())
+        )
 
     def drill_down(self) -> None:
         """Open the decomposition of the selected activity."""

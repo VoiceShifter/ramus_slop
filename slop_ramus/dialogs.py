@@ -215,6 +215,80 @@ class ActivityPropertiesDialog(QDialog):
         }
 
 
+class DecomposeDialog(QDialog):
+    """Ask what a new level should be, before it exists.
+
+    Ramus asks the same question through ``ContextMasterDialog``: it carries
+    the three notation radios, is seeded with a diagram type, and its answer is
+    applied with ``function.setDecompositionType(...)`` right before the level
+    is created. ``MovingArea.down`` only shows that dialog while the function
+    has no children, which is why an existing level's notation cannot be
+    changed there - our Diagram > Level notation menu is the extension that can.
+    """
+
+    def __init__(
+        self, parent: QWidget | None, activity: ActivityBox, level_label: str
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Decompose")
+        self.setModal(True)
+        self._activity = activity
+
+        prompt = QLabel(
+            f"Create the decomposition of \u201c{activity.name}\u201d as:", self
+        )
+        prompt.setWordWrap(True)
+
+        self._type_combo = QComboBox(self)
+        for diagram_type in DiagramType:
+            self._type_combo.addItem(diagram_type.label, diagram_type.name.lower())
+        # Seeded with the notation recorded on the box, because that is what
+        # the new level inherits. Ramus seeds its dialog from the level being
+        # viewed; the two agree unless the box was changed on purpose.
+        self._type_combo.setCurrentIndex(
+            max(0, self._type_combo.findData(activity.decomposition_type.name.lower()))
+        )
+
+        self._title_edit = QLineEdit(self)
+        self._title_edit.setText(activity.name)
+        self._title_edit.setPlaceholderText(level_label)
+
+        hint = QLabel(
+            "IDEF0 levels get FIPS 183 / ICOM checks; DFD and DFDS levels do "
+            "not. The notation can also be changed later from "
+            "Diagram > Level notation.",
+            self,
+        )
+        hint.setWordWrap(True)
+        hint.setProperty("role", "hint")
+
+        form = QFormLayout()
+        form.addRow("Shows as level:", self._type_combo)
+        form.addRow("Level title:", self._title_edit)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel,
+            parent=self,
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(prompt)
+        layout.addLayout(form)
+        layout.addWidget(hint)
+        layout.addWidget(buttons)
+        self._type_combo.setFocus()
+
+    def decomposition_type(self) -> DiagramType:
+        return DiagramType.from_str(str(self._type_combo.currentData()))
+
+    def title(self) -> str:
+        """The child level's title, or '' to let decompose_activity decide."""
+        return self._title_edit.text().strip()
+
+
 class ArrowPropertiesDialog(QDialog):
     """Pop-up editor for an arrow and its label (original ArrowOptionstDialog)."""
 
