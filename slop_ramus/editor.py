@@ -3234,7 +3234,19 @@ class EditorCanvas(QWidget):
             from the bottom).
         """
         diag = self._win.active_diagram()
-        src_pt = compute_port_hotspots(src_box.bounds)[src_side]
+        # ``src_pt`` is already the attachment point (the caller resolved it
+        # through _attach_point, which follows the ellipse on a DFD level).
+        # Recomputing the face centre here silently undid that.
+
+        # DFD has no ICOM sides: a flow may leave and enter any side, and the
+        # drag decides the direction. Ramus creates the sector with the two
+        # clicked pins (DFDFunctionEllipse.mouseClicked), not by flipping the
+        # arrow around a RIGHT-means-output rule.
+        if diag.decomposition_type is DiagramType.DFD:
+            self._create_dfd_arrow(
+                src_box, src_side, src_pt, tgt_box, tgt_side, release
+            )
+            return
 
         if tgt_box is not None:
             assert tgt_side is not None
@@ -3402,6 +3414,60 @@ class EditorCanvas(QWidget):
 
         self._spawn_segment(
             diag, start_port, end_port, start_box, end_box, start_pt, end_pt
+        )
+
+    def _create_dfd_arrow(
+        self,
+        src_box: ActivityBox,
+        src_side: PortSide,
+        src_pt: Point,
+        tgt_box: ActivityBox | None,
+        tgt_side: PortSide | None,
+        release: Point,
+    ) -> None:
+        """Create a DFD flow: from the grabbed side to the released side.
+
+        Ramus' DFD sectors are plain data flows - the direction is the order
+        of the two clicks, and either end may sit on any side of the ellipse.
+        """
+        diag = self._win.active_diagram()
+        if tgt_box is not None and tgt_side is not None:
+            self._spawn_segment(
+                diag,
+                Port(
+                    side=src_side,
+                    connection_type=ConnectionType.FUNCTION,
+                    activity_id=src_box.id,
+                ),
+                Port(
+                    side=tgt_side,
+                    connection_type=ConnectionType.FUNCTION,
+                    activity_id=tgt_box.id,
+                ),
+                src_box,
+                tgt_box,
+                src_pt,
+                self._attach_point(tgt_box, tgt_side, release),
+            )
+            return
+
+        # Released on the sheet border: end the flow on the strip that was
+        # released over, not on the IDEF0-matching one.
+        strip = self._border_strip_at(release)
+        if strip is None:
+            return
+        self._spawn_segment(
+            diag,
+            Port(
+                side=src_side,
+                connection_type=ConnectionType.FUNCTION,
+                activity_id=src_box.id,
+            ),
+            Port(side=strip, connection_type=ConnectionType.BORDER),
+            src_box,
+            None,
+            src_pt,
+            self._border_point(strip, release, diag),
         )
 
     def _spawn_segment(

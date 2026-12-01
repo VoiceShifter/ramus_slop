@@ -175,3 +175,54 @@ def test_arrow_attaches_on_the_arc_of_a_dfd_process(qapp, monkeypatch) -> None:
         assert point.x == pytest.approx(274.54, abs=0.1)
     finally:
         win.mcp.stop()
+
+
+def test_dfd_flow_enters_any_side_without_icom_flipping(qapp, monkeypatch) -> None:
+    """On a DFD level a flow may enter the target's RIGHT side.
+
+    IDEF0 would flip the arrow around ("RIGHT means output"), which is wrong
+    for a data flow: Ramus creates the sector from the two clicked pins.
+    """
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QMessageBox
+
+    from slop_ramus.core.geometry import FRectangle, Point
+    from slop_ramus.core.metamodel import ActivityBox
+    from slop_ramus.editor import EditorWindow
+
+    monkeypatch.setattr(
+        QMessageBox,
+        "critical",
+        staticmethod(lambda *a, **k: QMessageBox.StandardButton.Ok),
+    )
+    win = EditorWindow()
+    try:
+        diag = win.active_diagram()
+        diag.decomposition_type = DiagramType.DFD
+        diag.add_activity(ActivityBox("p1", "1", "One", FRectangle(100, 100, 200, 120)))
+        diag.add_activity(ActivityBox("p2", "2", "Two", FRectangle(450, 100, 200, 120)))
+        win.modelChanged.emit()
+        canvas = win.canvas
+        win.set_mode("arrow")
+
+        # Leave One's right arc, then drop on Two's right arc.
+        start = canvas._attach_point(diag.activities[0], PortSide.RIGHT, Point(320.0, 200.0))
+        target = canvas._attach_point(diag.activities[1], PortSide.RIGHT, Point(680.0, 200.0))
+        for point in (start, target):
+            widget = canvas.map_to_widget(point.x, point.y)
+            QTest.mouseClick(
+                canvas,
+                Qt.MouseButton.LeftButton,
+                pos=QPoint(int(widget.x()), int(widget.y())),
+            )
+            QApplication.processEvents()
+
+        seg = diag.segments[-1]
+        assert seg.start_port.side is PortSide.RIGHT
+        assert seg.end_port.side is PortSide.RIGHT, "the flow was flipped by ICOM logic"
+        assert seg.start_port.activity_id == "p1"
+        assert seg.end_port.activity_id == "p2"
+    finally:
+        win.set_mode("select")
+        win.mcp.stop()
