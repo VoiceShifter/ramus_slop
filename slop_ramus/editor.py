@@ -93,6 +93,7 @@ from slop_ramus.core.decomposition import (
 from slop_ramus.core.enums import (
     ConnectionType,
     CrosspointType,
+    DiagramType,
     FunctionType,
     PortSide,
     TunnelType,
@@ -221,6 +222,9 @@ def doc_to_diagram(doc: dict[str, Any], diagram_id: str = "d_root") -> Diagram:
                 font_name=str(a.get("font_name", "Arial")),
                 font_size=_si(a.get("font_size"), 12),
                 font_style=str(a.get("font_style", "plain")),
+                decomposition_type=DiagramType.from_str(
+                    a.get("decomposition_type", "idef0")
+                ),
                 function_type=FunctionType.from_str(a.get("function_type", 1)),
             )
         )
@@ -334,6 +338,7 @@ def diagram_to_doc(
                 # drawn as ordinary IDEF0 boxes; external reference and data
                 # store get their own outline and are never decomposed.
                 "function_type": a.function_type.name.lower(),
+                "decomposition_type": a.decomposition_type.name.lower(),
             }
         )
     arrows = []

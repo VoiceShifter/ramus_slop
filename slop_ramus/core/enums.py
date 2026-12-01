@@ -314,3 +314,34 @@ class FunctionStatus(IntEnum):
             "3": cls.PUBLICATION,
             "other": cls.OTHER, "4": cls.OTHER, "": cls.WORKING,
         }.get(v, cls.WORKING)
+
+
+class DiagramType(IntEnum):
+    """Notation of a level (Ramus' ``MovingArea.DIAGRAM_TYPE_*``).
+
+    The type belongs to the *function* being decomposed - it decides how that
+    function's child level is drawn - so it is stored per activity and copied
+    onto the child diagram when the level is created or loaded.
+    """
+
+    IDEF0 = 0
+    DFD = 1
+    DFDS = 2
+
+    @property
+    def label(self) -> str:
+        return ("IDEF0", "DFD", "DFDS")[int(self)]
+
+    @classmethod
+    def from_str(cls, value: "str | int") -> "DiagramType":
+        if isinstance(value, int):
+            try:
+                return cls(value)
+            except ValueError:
+                return cls.IDEF0
+        v = str(value).strip().lower()
+        return {
+            "idef0": cls.IDEF0, "idef": cls.IDEF0, "0": cls.IDEF0, "": cls.IDEF0,
+            "dfd": cls.DFD, "1": cls.DFD,
+            "dfds": cls.DFDS, "role": cls.DFDS, "2": cls.DFDS,
+        }.get(v, cls.IDEF0)

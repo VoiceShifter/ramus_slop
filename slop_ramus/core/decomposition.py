@@ -320,6 +320,8 @@ def decompose_activity(
         title=title,
         node_index=node_idx,
         parent_activity_id=activity_id,
+        # The decomposed function decides how its level is drawn.
+        decomposition_type=parent_box.decomposition_type,
         width=child_width,
         height=child_height,
         activities=[],

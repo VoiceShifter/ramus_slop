@@ -12,6 +12,7 @@ from typing import Any
 from slop_ramus.core.enums import (
     ConnectionType,
     CrosspointType,
+    DiagramType,
     FunctionStatus,
     FunctionType,
     PortSide,
@@ -381,6 +382,8 @@ class ActivityBox:
     # EXTERNAL_REFERENCE up are not processes - they are never decomposed and
     # carry their own outline.
     function_type: FunctionType = FunctionType.PROCESS
+    # Notation this function's child level uses (Ramus' decomposition type).
+    decomposition_type: DiagramType = DiagramType.IDEF0
 
     def __post_init__(self) -> None:
         # Normalise the status name (files carry work/draft/recomended/...).
@@ -409,6 +412,7 @@ class ActivityBox:
             "bounds": self.bounds.to_dict(),
             "decomposition_id": self.decomposition_id,
             "status": self.status,
+            "decomposition_type": self.decomposition_type.name.lower(),
             "owner_id": self.owner_id,
             "owner": self.owner,
             "background_color": self.background_color,
@@ -430,6 +434,9 @@ class ActivityBox:
             bounds=FRectangle.from_dict(data["bounds"]),
             decomposition_id=data.get("decomposition_id"),
             status=str(data.get("status", "working")),
+            decomposition_type=DiagramType.from_str(
+                data.get("decomposition_type", "idef0")
+            ),
             owner_id=data.get("owner_id"),
             owner=str(data.get("owner", "")),
             background_color=str(data.get("background_color", "#FFFFFF")),
@@ -457,6 +464,9 @@ class Diagram:
     streams: list[Stream] = field(default_factory=list)
     child_diagrams: list[Diagram] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
+    # Notation this level is drawn in: the parent function's decomposition
+    # type for a child, IDEF0 for the root.
+    decomposition_type: DiagramType = DiagramType.IDEF0
 
     def find_diagram(self, diagram_id: str) -> Diagram | None:
         """Recursively search for a diagram by ID across this diagram and its decompositions."""

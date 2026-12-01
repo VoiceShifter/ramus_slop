@@ -37,6 +37,7 @@ from PySide6.QtWidgets import QApplication
 from slop_ramus.core.decomposition import PART_SPACE, decompose_activity
 from slop_ramus.core.enums import (
     ConnectionType,
+    DiagramType,
     FunctionType,
     PortSide,
     TunnelType,
@@ -60,6 +61,7 @@ ACTIVITY_FIELDS = (
     "font_size",
     "font_style",
     "function_type",
+    "decomposition_type",
 )
 ARROW_FIELDS = (
     "text",
@@ -445,6 +447,7 @@ class LiveMcpServer(QObject):
             # or "data_store" for the rows that are never decomposed.
             "function_type": box.function_type.name.lower(),
             "decomposition_id": box.decomposition_id,
+            "decomposition_type": box.decomposition_type.name.lower(),
         }
 
     def _arrow(self, diag: Any, seg: ArrowSegment) -> dict[str, Any]:
@@ -1059,6 +1062,10 @@ class LiveMcpServer(QObject):
                 new["font_size"] = int(args["font_size"])
             if args.get("font_style"):
                 new["font_style"] = str(args["font_style"])
+            if args.get("decomposition_type"):
+                new["decomposition_type"] = DiagramType.from_str(
+                    str(args["decomposition_type"])
+                )
             if args.get("alternative_text") is not None:
                 new["alternative_text"] = str(args["alternative_text"])
             if args.get("text_alignment"):

@@ -24,6 +24,7 @@ import defusedxml.ElementTree as ET
 from slop_ramus.core.enums import (
     ConnectionType,
     CrosspointType,
+    DiagramType,
     FunctionStatus,
     FunctionType,
     PortSide,
@@ -832,6 +833,7 @@ _CANON_ATTRS = {
     "F_BOUNDS": (25, "IDEF0", "FRectangle", False, True),
     "F_FONT": (26, "IDEF0", "Font", False, True),
     "F_STATUS": (27, "IDEF0", "Status", False, True),
+    "F_DECOMPOSITION_TYPE": (30, "IDEF0", "DecompositionType", False, True),
     "F_TYPE": (28, "IDEF0", "Type", False, True),
     "F_FUNCTION_SECTOR": (36, "Core", "OtherElement", False, True),
     "F_SECTOR_STREAM": (37, "Core", "OtherElement", False, True),
@@ -908,6 +910,14 @@ def _owner_id_of(owners, eid):
     return None
 
 
+def _decomposition_type_of(rows: list[dict[str, Any]], eid: Any) -> DiagramType:
+    """Notation this function's child level uses (default IDEF0)."""
+    for row in rows:
+        if str(row.get("ELEMENT_ID")) == str(eid):
+            return DiagramType.from_str(int(row.get("TYPE") or 0))
+    return DiagramType.IDEF0
+
+
 def _function_type_of(rows: list[dict[str, Any]], element_id: Any) -> FunctionType:
     """Ramus' F_TYPE for one function element (default TYPE_PROCESS).
 
@@ -979,6 +989,10 @@ class RSFMetamodelMapper:
         statuses = status_table.rows if status_table else []
         owner_table = archive.get_table("data/IDEF0/attribute_function_ouners.xml")
         owners = owner_table.rows if owner_table else []
+        decomp_table = archive.get_table(
+            "data/IDEF0/attribute_decomposition_types.xml"
+        )
+        decomps = decomp_table.rows if decomp_table else []
         elements = elem_table.rows if elem_table else []
         texts = text_table.rows if text_table else []
         rects = rect_table.rows if rect_table else []
@@ -1103,6 +1117,7 @@ class RSFMetamodelMapper:
                 font_size=font_size,
                 font_style=font_style,
                 function_type=_function_type_of(func_types, eid),
+                decomposition_type=_decomposition_type_of(decomps, eid),
                 status=_status_of(statuses, eid),
                 owner_id=_owner_id_of(owners, eid),
                 owner=_element_name(elements, _owner_id_of(owners, eid)),
@@ -1303,6 +1318,8 @@ class RSFMetamodelMapper:
                 continue
             child = cls.load_diagram(archive, diagram_id=str(act.id), _visited=visited)
             child.parent_activity_id = act.id
+            # The parent function decides how its level is drawn.
+            child.decomposition_type = act.decomposition_type
             child.node_index = derive_child_node_index(
                 diagram.node_index, act.node_number
             )
@@ -1451,6 +1468,12 @@ class RSFMetamodelMapper:
         vis_table = archive.get_table("data/IDEF0/attribute_visual_datas.xml")
         status_table = archive.get_table("data/IDEF0/attribute_statuses.xml")
         owner_table = archive.get_table("data/IDEF0/attribute_function_ouners.xml")
+        decomp_table = archive.get_table(
+            "data/IDEF0/attribute_decomposition_types.xml"
+        )
+        decomp_attr_id = ids.get("F_DECOMPOSITION_TYPE")
+        if decomp_attr_id is None and decomp_table is not None and decomp_table.rows:
+            decomp_attr_id = decomp_table.rows[0].get("ATTRIBUTE_ID")
         # The owner attribute id differs between archives; prefer the value
         # the file itself uses, then the resolved name, then the constant.
         owner_attr_id = ids.get("Attribute.IDEF0.OunerId")
@@ -1531,6 +1554,15 @@ class RSFMetamodelMapper:
             "data/IDEF0/attribute_visual_datas.xml",
             "data/IDEF0/attribute_model_preferences.xml",
         ]
+        # Per-activity extras: without this they are written in memory and
+        # silently dropped, because to_bytes only serialises dirty tables.
+        for extra in (
+            "data/IDEF0/attribute_statuses.xml",
+            "data/IDEF0/attribute_function_ouners.xml",
+            "data/IDEF0/attribute_decomposition_types.xml",
+        ):
+            if archive.get_table(extra) is not None:
+                managed_paths.append(extra)
         if types_change:
             managed_paths.append("data/IDEF0/attribute_function_types.xml")
         for managed_path in managed_paths:
@@ -1556,6 +1588,7 @@ class RSFMetamodelMapper:
             elem_table, text_table, rect_table, color_table, font_table,
             sector_table, border_table, point_table, prop_table,
             other_table, hier_table, vis_table, status_table, owner_table,
+            decomp_table,
         ]
         if types_change:
             rewritten.append(type_table)
@@ -1676,6 +1709,13 @@ class RSFMetamodelMapper:
                         "ELEMENT_ID": eid,
                         "OTHER_NAME": act.status if status is FunctionStatus.OTHER else "",
                         "TYPE": int(status),
+                        "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                    })
+                if decomp_table is not None and decomp_attr_id is not None:
+                    decomp_table.rows.append({
+                        "ATTRIBUTE_ID": decomp_attr_id,
+                        "ELEMENT_ID": eid,
+                        "TYPE": int(act.decomposition_type),
                         "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
                     })
                 if owner_table is not None and act.owner_id not in (None, ""):
@@ -2087,6 +2127,10 @@ class RSFMetamodelMapper:
         archive.set_table("data/IDEF0/attribute_function_ouners.xml", mk_tbl("attribute_function_ouners", [
             ("ATTRIBUTE_ID", "BIGINT"), ("ELEMENT_ID", "BIGINT"),
             ("OUNER_ID", "BIGINT"), ("VALUE_BRANCH_ID", "BIGINT"),
+        ]))
+        archive.set_table("data/IDEF0/attribute_decomposition_types.xml", mk_tbl("attribute_decomposition_types", [
+            ("ATTRIBUTE_ID", "BIGINT"), ("ELEMENT_ID", "BIGINT"),
+            ("TYPE", "INTEGER"), ("VALUE_BRANCH_ID", "BIGINT"),
         ]))
         return archive
 
