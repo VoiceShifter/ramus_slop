@@ -857,3 +857,50 @@ def test_arrows_report_stored_and_drawn_tunnel(model_window) -> None:
     # This diagram is the top level, so Ramus draws no bracket there.
     assert arrow["start"]["tunnel_drawn"] == "none"
 
+def _straight_arrow(window) -> ArrowSegment:
+    seg = ArrowSegment(
+        "straight",
+        "st_straight",
+        "Straight",
+        Port(PortSide.RIGHT, ConnectionType.FUNCTION, activity_id="b1"),
+        Port(PortSide.LEFT, ConnectionType.FUNCTION, activity_id="b2"),
+        points=[Point(260.0, 140.0), Point(500.0, 140.0)],
+        text="Straight",
+        text_bounds=FRectangle(300.0, 112.0, 80.0, 16.0),
+    )
+    window.active_diagram().add_segment(seg)
+    window.modelChanged.emit()
+    return seg
+
+
+def test_move_arrow_carries_a_straight_arrows_label(model_window) -> None:
+    seg = _straight_arrow(model_window)
+    before = seg.text_bounds
+    assert before is not None
+
+    call(
+        model_window.mcp,
+        "move_arrow",
+        arrow_id="straight",
+        dy=20.0,
+    )
+
+    moved = seg.text_bounds
+    assert moved is not None
+    assert moved.y - before.y == pytest.approx(20.0)
+    assert moved.x == pytest.approx(before.x)
+
+
+def test_move_arrow_leaves_a_bent_arrows_label_alone(model_window) -> None:
+    """The Flow arrow in this fixture is bent (four points)."""
+    diag = model_window.active_diagram()
+    seg = diag.find_segment("s1")
+    assert seg is not None and len(seg.points) == 4
+    seg.text_bounds = FRectangle(280.0, 120.0, 80.0, 16.0)
+    before = seg.text_bounds
+
+    call(model_window.mcp, "move_arrow", arrow_id="s1", segment=0, dy=10.0)
+
+    still = seg.text_bounds
+    assert still is not None
+    assert (still.x, still.y) == (before.x, before.y)

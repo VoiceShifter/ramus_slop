@@ -1089,7 +1089,17 @@ class LiveMcpServer(QObject):
                 ]
             if moved == list(seg.points):
                 return {"revision": self._revision, "changed": False}
-            editor.push_command(ArrowPointsCommand(seg, moved))
+            from slop_ramus.editor import straight_arrow_label_delta
+
+            editor.push_command(
+                ArrowPointsCommand(
+                    seg,
+                    moved,
+                    # A straight arrow drags its label along (same rule as the
+                    # desktop's shaft slide).
+                    straight_arrow_label_delta(list(seg.points), moved),
+                )
+            )
             result["arrow_id"] = seg.id
             result["points"] = [[p.x, p.y] for p in seg.points]
 

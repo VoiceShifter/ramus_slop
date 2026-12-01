@@ -823,19 +823,68 @@ class LabelBoundsCommand(GUICommand):
         self.segment.text_bounds = self.old
 
 
-class ArrowPointsCommand(GUICommand):
-    """Replace an arrow's polyline (move a waypoint / add a break)."""
+def straight_arrow_label_delta(
+    old_points: list[Point], new_points: list[Point]
+) -> tuple[float, float] | None:
+    """How far a straight arrow moved, or None when it is not straight.
 
-    def __init__(self, segment: ArrowSegment, new_points: list[Point]) -> None:
+    Ramus moves the label together with the arrow while the arrow has no
+    breaks; once it is bent the label stays where the user put it. "Straight"
+    means two points that both shifted by the same vector.
+    """
+    if len(old_points) != 2 or len(new_points) != 2:
+        return None
+    delta_x = new_points[0].x - old_points[0].x
+    delta_y = new_points[0].y - old_points[0].y
+    if math.isclose(delta_x, 0.0) and math.isclose(delta_y, 0.0):
+        return None
+    for old, new in zip(old_points, new_points, strict=True):
+        if not (
+            math.isclose(new.x - old.x, delta_x)
+            and math.isclose(new.y - old.y, delta_y)
+        ):
+            return None
+    return (delta_x, delta_y)
+
+
+class ArrowPointsCommand(GUICommand):
+    """Replace an arrow's polyline (move a waypoint / add a break).
+
+    ``label_delta`` translates the label by the same vector; it is passed for
+    straight arrows, whose label follows the shaft.
+    """
+
+    def __init__(
+        self,
+        segment: ArrowSegment,
+        new_points: list[Point],
+        label_delta: tuple[float, float] | None = None,
+    ) -> None:
         self.segment = segment
         self.old = list(segment.points)
         self.new = list(new_points)
+        self.old_bounds = segment.text_bounds
+        self.label_delta = label_delta
+        if label_delta is not None and segment.text_bounds is not None:
+            bounds = segment.text_bounds
+            self.new_bounds = FRectangle(
+                bounds.x + label_delta[0],
+                bounds.y + label_delta[1],
+                bounds.width,
+                bounds.height,
+            )
+        else:
+            self.new_bounds = self.old_bounds
 
     def execute(self) -> None:
         self.segment.points = list(self.new)
+        if self.label_delta is not None:
+            self.segment.text_bounds = self.new_bounds
 
     def undo(self) -> None:
         self.segment.points = list(self.old)
+        if self.label_delta is not None:
+            self.segment.text_bounds = self.old_bounds
 
 
 class ArrowReattachCommand(GUICommand):
@@ -2946,7 +2995,16 @@ class EditorCanvas(QWidget):
             seg_id, _, _ = self._shaft_move
             seg = self._win.active_diagram().find_segment(seg_id)
             if seg is not None and self._ghost_points != list(seg.points):
-                self._win.push_command(ArrowPointsCommand(seg, self._ghost_points))
+                self._win.push_command(
+                    ArrowPointsCommand(
+                        seg,
+                        self._ghost_points,
+                        # A straight arrow drags its label along.
+                        straight_arrow_label_delta(
+                            list(seg.points), self._ghost_points
+                        ),
+                    )
+                )
         elif state == "endpoint_drag" and self._endpoint is not None:
             self._finish_endpoint_drag(p)
         elif state == "border_arrow" and self._border_src is not None:

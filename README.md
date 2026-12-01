@@ -70,7 +70,7 @@ Mouse:
 | Box corner/edge handles | resize (minimum 60×40) |
 | Drag from a box's orange port dot | draw an arrow; release on another box or near the sheet edge |
 | Press inside the 20 px sheet border | spawn a boundary arrow without changing tool |
-| Drag an arrow's shaft | slide that segment perpendicular to itself |
+| Drag an arrow's shaft | slide that segment perpendicular to itself (a straight arrow takes its label along) |
 | **Ctrl**+drag a shaft | insert a break point there |
 | Shift+drag a shaft | always grab the shaft, never the endpoint |
 | Drag an arrow's tip square | detach that end and re-attach it elsewhere |
