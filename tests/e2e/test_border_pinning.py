@@ -76,3 +76,53 @@ def test_dragging_a_border_arrow_cannot_detach_its_border_end(
 
     assert seg.points[0].y == pytest.approx(PART_SPACE), "the border end left the edge"
     assert seg.points[0].x != 330.0, "the end should still slide along the edge"
+
+
+def test_border_ends_are_drawn_to_the_frame(qapp) -> None:
+    """A pinned border end is drawn out to the edge, not 7 px short.
+
+    Ramus stores border pins PART_SPACE inside the edge, so an arrow that has
+    been moved sits 7 px short of the frame while an untouched one (pinned at
+    the edge itself) touches it - they looked different for no reason.
+    """
+    from PySide6.QtGui import QImage, QPainter
+
+    from slop_ramus.render import paint_sheet, sheet_metrics
+
+    width, height = 800.0, 555.0
+    metrics = sheet_metrics(width, height)
+    client_bottom = metrics.client_y + metrics.client_h
+    doc = {
+        "activities": [],
+        "arrows": [
+            {
+                "name": "moved",
+                "points": [[300.0, client_bottom - 7.0], [300.0, 300.0]],
+                "start_type": "border",
+                "start_side": "bottom",
+                "end_type": "activity",
+                "end_side": "bottom",
+            },
+            {
+                "name": "untouched",
+                "points": [[500.0, client_bottom], [500.0, 300.0]],
+                "start_type": "border",
+                "start_side": "bottom",
+                "end_type": "activity",
+                "end_side": "bottom",
+            },
+        ],
+    }
+    image = QImage(int(width), int(height), QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(0xFFFFFFFF)
+    painter = QPainter(image)
+    try:
+        paint_sheet(painter, doc, width, height)
+    finally:
+        painter.end()
+
+    edge = int(client_bottom)
+    for column in (300, 500):
+        assert image.pixelColor(column, edge).red() < 128, (
+            f"arrow at x={column} stops short of the bottom frame"
+        )

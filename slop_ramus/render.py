@@ -763,8 +763,49 @@ def _stroke_shaft(painter: Any, pts: list[Point]) -> None:
     painter.drawPath(path)
 
 
+def _project_border_end(
+    arr: dict[str, Any],
+    pts: list[Point],
+    width: float,
+    client_h_bottom: float,
+) -> None:
+    """Extend a border-attached end out to the frame.
+
+    Ramus stores border pins ``PART_SPACE`` inside the edge and moves them
+    along it, so the pin sits a few pixels short of the frame and an arrow
+    that has been moved looks shorter than one that has not. The line is drawn
+    to the edge instead, which is what the diagram means: an arrow leaves from
+    the border.
+    """
+    from slop_ramus.core.decomposition import PART_SPACE
+
+    tolerance = PART_SPACE + 8.0
+
+    def snap(point: Point, end_key: str, side_key: str, first: bool) -> Point:
+        if str(arr.get(end_key) or "") != "border":
+            return point
+        side = str(arr.get(side_key) or "").lower()
+        if side == "left" and point.x <= tolerance:
+            return Point(0.0, point.y)
+        if side == "right" and point.x >= width - tolerance:
+            return Point(width, point.y)
+        if side == "top" and point.y - 0.0 <= tolerance + 0.0 and first:
+            return Point(point.x, 0.0)
+        if side == "bottom" and abs(point.y - client_h_bottom) <= tolerance:
+            return Point(point.x, client_h_bottom)
+        return point
+
+    pts[0] = snap(pts[0], "start_type", "start_side", True)
+    pts[-1] = snap(pts[-1], "end_type", "end_side", False)
+
+
 def _paint_arrow(
-    painter: Any, arr: dict[str, Any], dy: float, line_width: float = 1.0
+    painter: Any,
+    arr: dict[str, Any],
+    dy: float,
+    line_width: float = 1.0,
+    width: float | None = None,
+    client_h: float | None = None,
 ) -> None:
     """Draw one arrow: black Manhattan polyline + filled arrowhead."""
     from PySide6.QtCore import QPointF, Qt
@@ -779,6 +820,8 @@ def _paint_arrow(
             continue
     if len(pts) < 2:
         return
+    if width is not None and client_h is not None:
+        _project_border_end(arr, pts, width, client_h + dy)
 
     color = QColor(str(arr.get("color", BLACK)))
     # Draw the whole shaft as ONE polyline. Stroking each segment with its
@@ -936,6 +979,8 @@ def paint_sheet(
             float(line_width)
             if line_width is not None
             else _num(doc.get("line_width"), 1.0),
+            width=w,
+            client_h=m.client_h,
         )
 
     # 3. Title blocks
