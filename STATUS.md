@@ -122,6 +122,7 @@ upstream spelling *is* the compatibility guarantee.
 | Settings drawer (slides from right) | ✅ | `slop_ramus/app_settings.py` persists the options to `editor.json` in the app config dir (`%APPDATA%`, `~/Library/Application Support`, `$XDG_CONFIG_HOME`/`~/.config`; `RAMUS_CONFIG_DIR` overrides). Sections: auto-fit, arrow thickness, and **New arrows** defaults (transparent label, label alignment, label font size). A read-only home directory falls back to defaults instead of failing. |
 | Auto-fit box to text (grows box, never shrinks font) | ✅ | Tight fit, dynamic resize clamp |
 | New-arrow defaults applied at creation | ✅ | Transparent label, label alignment and font size seed every arrow drawn on the canvas (`new_arrow_defaults()`); existing arrows keep their own properties |
+| Apply to this diagram (reformat) | ✅ | Two buttons at the bottom of the drawer: **Label style to all arrows** (`apply_label_style_to_all`) and **Fit all boxes to text** (`fit_all_boxes_now`). Each is ONE undo step (`CompositeCommand`/`AutoscaleBlocksCommand`), touches only the level on screen, skips objects that already match, and reports the count in the status bar. Box fitting ignores the auto-fit toggle because it is an explicit request |
 | Save to .rsf / .idef0.json / doc JSON | ✅ | Round-trip verified |
 | New model (toolbar New) | ✅ | |
 | Export all levels (PNG/SVG, whole hierarchy) | ✅ | |

@@ -96,6 +96,8 @@ Keyboard:
 
 The **Settings** drawer (toolbar pencil) holds the auto-fit toggle, arrow thickness and the defaults for new arrows (transparent label, label alignment, label font size). They are remembered across sessions in `editor.json` beside the MCP settings.
 
+The same drawer has **Apply to this diagram** at the bottom: *Label style to all arrows* re-styles every arrow on the open level with those defaults, and *Fit all boxes to text* grows any box that cannot hold its name. Each is a single undo step and leaves other levels alone.
+
 File menu also has **Export PNG/SVG** (current level) and **Export All Levels**,
 which writes one file per diagram named by node index.
 

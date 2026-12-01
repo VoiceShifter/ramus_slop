@@ -141,3 +141,132 @@ def test_view_settings_persist_too(window) -> None:
     assert stored.line_width == 2.0
     assert stored.autoscale_blocks is True
     assert stored.snap is False
+
+
+# ---------------------------------------------------------------------------
+# Apply to this diagram
+# ---------------------------------------------------------------------------
+
+
+def _add_three_arrows(window) -> list:
+    """Three arrows with deliberately different label styling."""
+    from slop_ramus.core.enums import ConnectionType, PortSide
+    from slop_ramus.core.geometry import Point
+    from slop_ramus.core.metamodel import Port
+
+    diag = window.active_diagram()
+    segments = []
+    for i in range(3):
+        seg = ArrowSegment(
+            f"sx{i}",
+            f"stx{i}",
+            f"Flow {i}",
+            Port(PortSide.RIGHT, ConnectionType.FUNCTION, activity_id="a1"),
+            Port(PortSide.LEFT, ConnectionType.FUNCTION, activity_id="a2"),
+            points=[Point(260.0, 130.0 + i * 20), Point(420.0, 130.0 + i * 20)],
+            text=f"Flow {i}",
+            text_bounds=FRectangle(280.0, 115.0 + i * 20, 80.0, 16.0),
+            transparent_label=(i == 0),
+            text_alignment="left" if i < 2 else "right",
+            font_size=8 + i,
+        )
+        diag.add_segment(seg)
+        segments.append(seg)
+    window.modelChanged.emit()
+    return segments
+
+
+def _style(seg) -> tuple:
+    return (seg.transparent_label, seg.text_alignment, seg.font_size)
+
+
+def test_apply_label_style_to_all_arrows_is_one_undo_step(window) -> None:
+    segments = _add_three_arrows(window)
+    window.set_new_arrow_transparent(True)
+    window.set_new_arrow_alignment("center")
+    window.set_new_arrow_font_size(10)
+
+    window._apply_label_button.click()
+    QApplication.processEvents()
+
+    assert [_style(s) for s in segments] == [(True, "center", 10)] * 3
+
+    window.undo()
+    QApplication.processEvents()
+
+    assert [_style(s) for s in segments] == [
+        (True, "left", 8),
+        (False, "left", 9),
+        (False, "right", 10),
+    ]
+
+
+def test_apply_label_style_reports_when_nothing_changes(window) -> None:
+    _add_three_arrows(window)
+    window.set_new_arrow_transparent(True)
+    window.set_new_arrow_alignment("center")
+    window.set_new_arrow_font_size(10)
+
+    assert window.apply_label_style_to_all() == 3
+    # Nothing left to change: no extra undo step is pushed.
+    assert window.apply_label_style_to_all() == 0
+
+
+def test_apply_label_style_only_touches_the_open_level(window) -> None:
+    segments = _add_three_arrows(window)
+    window.select("a1")
+    window.decompose_selected()
+    child_id = window.active_diagram().find_activity("a1").decomposition_id
+    assert child_id is not None
+    window.open_diagram(child_id)  # decomposing leaves you on the parent
+
+    child = window.active_diagram()
+    child.add_activity(ActivityBox("c1", "A11", "Inner", FRectangle(120, 120, 160, 80)))
+    window.modelChanged.emit()
+
+    window.set_new_arrow_transparent(True)
+    window.set_new_arrow_alignment("right")
+    window.set_new_arrow_font_size(9)
+    window._apply_label_button.click()
+    QApplication.processEvents()
+
+    # The parent's arrows are untouched because we are on the child level.
+    assert [_style(s) for s in segments] == [
+        (True, "left", 8),
+        (False, "left", 9),
+        (False, "right", 10),
+    ]
+
+
+def test_fit_all_boxes_grows_overflowing_boxes_and_undoes(window) -> None:
+    from slop_ramus.core.geometry import FRectangle as Rect
+    from slop_ramus.core.metamodel import ActivityBox as Box
+
+    diag = window.active_diagram()
+    cramped = Box("tight", "A9", "A very long activity name", Rect(600, 400, 80, 30))
+    diag.add_activity(cramped)
+    window.modelChanged.emit()
+    assert cramped.bounds.width == 80.0 and cramped.bounds.height == 30.0
+
+    window._apply_fit_button.click()
+    QApplication.processEvents()
+
+    assert cramped.bounds.height > 30.0
+
+    window.undo()
+    QApplication.processEvents()
+    assert (cramped.bounds.width, cramped.bounds.height) == (80.0, 30.0)
+
+
+def test_fit_all_boxes_ignores_the_autofit_toggle(window) -> None:
+    """Explicit reformat works even with auto-fit switched off."""
+    from slop_ramus.core.geometry import FRectangle as Rect
+    from slop_ramus.core.metamodel import ActivityBox as Box
+
+    window.set_autoscale_blocks(False)
+    cramped = Box("tight2", "A8", "Another long activity name", Rect(600, 300, 80, 30))
+    window.active_diagram().add_activity(cramped)
+    window.modelChanged.emit()
+
+    assert window.fit_all_boxes_now() == 1
+    assert cramped.bounds.height > 30.0

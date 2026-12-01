@@ -76,6 +76,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
+    QPushButton,
     QSizePolicy,
     QSpinBox,
     QVBoxLayout,
@@ -4373,6 +4374,38 @@ class EditorWindow(QMainWindow):
         new_hint.setStyleSheet("color: palette(dark);")
         layout.addWidget(new_hint)
 
+        # Reformat the level that is open, using the values above.
+        layout.addSpacing(12)
+        apply_title = QLabel("Apply to this diagram", drawer)
+        apply_title.setStyleSheet("font-weight: bold;")
+        layout.addWidget(apply_title)
+
+        self._apply_label_button = QPushButton(
+            "Label style to all arrows", drawer
+        )
+        self._apply_label_button.setToolTip(
+            "Give every arrow on this level the transparent/alignment/font size "
+            "set above, as one undo step"
+        )
+        self._apply_label_button.clicked.connect(self._apply_label_style_clicked)
+        layout.addWidget(self._apply_label_button)
+
+        self._apply_fit_button = QPushButton("Fit all boxes to text", drawer)
+        self._apply_fit_button.setToolTip(
+            "Grow every box that cannot hold its name at its font size, as one "
+            "undo step"
+        )
+        self._apply_fit_button.clicked.connect(self._apply_fit_clicked)
+        layout.addWidget(self._apply_fit_button)
+
+        apply_hint = QLabel(
+            "Reformats the level on screen only; each button is one undo step.",
+            drawer,
+        )
+        apply_hint.setWordWrap(True)
+        apply_hint.setStyleSheet("color: palette(dark);")
+        layout.addWidget(apply_hint)
+
         layout.addStretch(1)
 
         drawer.hide()
@@ -4491,6 +4524,43 @@ class EditorWindow(QMainWindow):
             "text_alignment": self._new_arrow_alignment,
             "font_size": self._new_arrow_font_size,
         }
+
+    def _arrow_property_values(self, seg: ArrowSegment) -> dict[str, Any]:
+        """Every property ArrowPropertiesCommand can change, as a snapshot."""
+        return {f: getattr(seg, f) for f in ArrowPropertiesCommand.FIELDS}
+
+    def apply_label_style_to_all(self) -> int:
+        """Give every arrow in this level the "New arrows" label style.
+
+        One undo step; arrows that already match are left alone. Returns how
+        many arrows changed.
+        """
+        diag = self.active_diagram()
+        style = self.new_arrow_defaults()
+        commands: list[GUICommand] = []
+        for seg in diag.segments:
+            old = self._arrow_property_values(seg)
+            new = dict(old)
+            new.update(style)
+            if any(new[key] != old[key] for key in old):
+                commands.append(ArrowPropertiesCommand(seg, old, new))
+        if commands:
+            self.push_command(
+                CompositeCommand(commands) if len(commands) > 1 else commands[0]
+            )
+        return len(commands)
+
+    def fit_all_boxes_now(self) -> int:
+        """Grow every box that cannot hold its name, as one undo step.
+
+        Unlike :meth:`apply_autoscale` this ignores the auto-fit toggle: it is
+        an explicit reformat request.
+        """
+        diag = self.active_diagram()
+        boxes = [box for box in diag.activities if fit_box_to_text(box) != box.bounds]
+        if boxes:
+            self.push_command(AutoscaleBlocksCommand(diag, boxes))
+        return len(boxes)
 
     def _persist_settings(self) -> None:
         from slop_ramus import app_settings
@@ -4643,6 +4713,24 @@ class EditorWindow(QMainWindow):
             action.setShortcut(shortcut)
         action.triggered.connect(handler)
         menu.addAction(action)
+
+    def _apply_label_style_clicked(self) -> None:
+        changed = self.apply_label_style_to_all()
+        self.statusBar().showMessage(
+            f"Label style applied to {changed} arrow(s)."
+            if changed
+            else "Every arrow already uses this label style.",
+            4000,
+        )
+
+    def _apply_fit_clicked(self) -> None:
+        changed = self.fit_all_boxes_now()
+        self.statusBar().showMessage(
+            f"Fitted {changed} box(es) to their text."
+            if changed
+            else "Every box already fits its text.",
+            4000,
+        )
 
     def _toggle_snap(self, checked: bool) -> None:
         self._snap = checked
