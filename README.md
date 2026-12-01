@@ -4,8 +4,9 @@ A Python rewrite of [Ramus](https://github.com/Vitaliy-Yakovchuk/ramus), the Jav
 IDEF0/DFD modeller — plus an **MCP server** so an LLM can read, edit, validate and
 export the same diagrams you have open.
 
-Work in progress. `STATUS.md` is the authoritative inventory (what exists, what is
-missing for parity, test coverage).
+IDEF0 today (DFD/DFDS are not implemented yet). Work in progress: `STATUS.md` is
+the authoritative inventory — what exists, what is missing for parity, and test
+coverage.
 
 ---
 
@@ -14,14 +15,14 @@ missing for parity, test coverage).
 - **Python 3.12+**
 - **PySide6** (the GUI and the sheet renderer)
 - `jsonschema`, `defusedxml` (`.idef0.json` validation, safe `.rsf` parsing)
-- For the MCP servers only: `mcp`, `pydantic`, `starlette`, `uvicorn`
+- For the live MCP server only: `mcp`, `pydantic`, `starlette`, `uvicorn`
 
 ## Install
 
 ```bash
 cd slop_ramus
 python3 -m pip install -e .          # editor + viewer
-python3 -m pip install -e '.[mcp]'   # also the MCP servers
+python3 -m pip install -e '.[mcp]'   # also the MCP server
 python3 -m pip install -e '.[dev]'   # also pytest
 ```
 
@@ -54,7 +55,7 @@ All three model formats open in both apps and are auto-detected:
 |---|---|
 | `.rsf` | legacy Ramus ZIP archive — read, and saved back **merge-style** (tables this app does not manage stay byte-identical) |
 | `.idef0.json` | native format, full hierarchy, JSON Schema 2020-12 validated |
-| doc JSON | the flat single-level format the MCP tools write |
+| doc JSON | the flat single-level document format (what `export_model` writes with `format: "doc"`) |
 
 A single-box root opens as the **A-0 context** sheet; decompose a box to get `A0`,
 `A1`, … below it.
@@ -94,6 +95,10 @@ Keyboard:
 | `Ctrl+Shift+M` | show/hide the model tree (left dock: every level, click to open) |
 | `Ctrl+Shift+[` / `Ctrl+Shift+]` / `Ctrl+Shift+D` | detach arrow start / end / both |
 
+Double-clicking an arrow opens its properties: label text and **alternative text**, alignment, transparent background, font, colour, stroke style, the tilda, and tunnel brackets at either end.
+
+An arrow end attached to the sheet border is **pinned to that edge**: it slides along it, cannot be dragged away, and the line is drawn out to the frame. A straight arrow drags its label along when moved; a bent one leaves the label where you put it.
+
 The **Settings** drawer (toolbar pencil) holds the auto-fit toggle, arrow thickness and the defaults for new arrows (transparent label, label alignment, label font size). They are remembered across sessions in `editor.json` beside the MCP settings.
 
 The drawer follows your system theme; its colours are computed from the palette with a contrast floor, so the hint text stays readable in light and dark themes.
@@ -103,11 +108,10 @@ The same drawer has **Apply to this diagram** at the bottom: *Label style to all
 File menu also has **Export PNG/SVG** (current level) and **Export All Levels**,
 which writes one file per diagram named by node index.
 
-## MCP servers
+## MCP server
 
-There are two, for two different situations.
-
-### 1. Live server — attaches to the open editor (recommended)
+One server, bound to the open editor. (An older headless stdio server was
+removed: it could only edit its own JSON document, never a real `.rsf` model.)
 
 Enable it in the app: toolbar **MCP server** button, or **File → MCP Server…**.
 Nothing listens until you do.
@@ -166,11 +170,11 @@ system access; `export_*` write only to a path you pass explicitly.
 ## Tests
 
 ```bash
-python3 -m pytest tests/unit -q                  # ~0.4 s
-python3 -m pytest tests/e2e/test_mcp_live.py -q  # live MCP, ~7 s
+python3 -m pytest tests/unit -q                  # ~0.6 s
+python3 -m pytest tests/e2e/test_mcp_live.py -q  # live MCP, ~11 s
 python3 -m pytest tests/e2e/test_editor_gui.py -q
-python3 -m pytest tests/e2e -q \
-  --ignore=tests/e2e/test_adversarial_m1_challenger2.py   # ~70 s
+python3 -m pytest tests/ -q \
+  --ignore=tests/e2e/test_adversarial_m1_challenger2.py   # ~2 min
 ```
 
 `tests/e2e/test_adversarial_m1_challenger2.py` is a multiprocess/sleep stress
@@ -185,15 +189,19 @@ Set `SLOP_RAMUS_LOG=INFO` (or `DEBUG`) for diagnostics on stderr; the default is
 
 ## Layout
 
-```
+```text
 slop_ramus/
 ├── core/         domain engine, no GUI: metamodel, Manhattan router, ICOM
-│                 balance, decomposition, visual geometry, overlap detection
+│                 balance, decomposition, visual geometry, overlap detection,
+│                 tunnel display rules, border pinning
 ├── persistence/  .idef0.json, legacy .rsf (merge-save), XML tables, ByteA
 ├── render.py     IDEF0 sheet renderer (title blocks, boxes, arrows, labels)
 ├── viewer.py     read-only viewer
 ├── editor.py     editor: tools, undo, dialogs, layout, diagnostics
+├── model_tree.py model hierarchy dock (click a level to open it)
 ├── dialogs.py    property dialogs
+├── app_settings.py  remembered settings (`editor.json`)
+├── palette.py    theme-aware, contrast-checked colours
 ├── icons/        bundled Breeze icons (LGPL-3.0-or-later)
 ├── mcp/          live server, transport, settings, guide
 └── logs.py       logging setup (`SLOP_RAMUS_LOG`)
