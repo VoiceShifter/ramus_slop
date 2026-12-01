@@ -1018,6 +1018,7 @@ class ActivityPropertiesCommand(GUICommand):
         "function_type",
         "decomposition_type",
         "status",
+        "owner_id",
     )
 
     def __init__(
@@ -1038,6 +1039,7 @@ class ActivityPropertiesCommand(GUICommand):
         self.box.function_type = values["function_type"]
         self.box.decomposition_type = values["decomposition_type"]
         self.box.status = values["status"]
+        self.box.owner_id = values["owner_id"]
 
     def execute(self) -> None:
         self._apply(self.new)
@@ -1395,6 +1397,25 @@ class CreateJunctionCommand(GUICommand):
         ]
         self.moving_seg.start_port = self.old_moving_start
         self.moving_seg.end_port = self.old_moving_end
+
+
+class UndecomposeCommand(GUICommand):
+    """Remove a level, keeping its parent box (Ramus' "delete level")."""
+
+    def __init__(self, parent: Diagram, child: Diagram, box: ActivityBox) -> None:
+        self.parent = parent
+        self.child = child
+        self.box = box
+
+    def execute(self) -> None:
+        if self.child in self.parent.child_diagrams:
+            self.parent.child_diagrams.remove(self.child)
+        self.box.decomposition_id = None
+
+    def undo(self) -> None:
+        if self.child not in self.parent.child_diagrams:
+            self.parent.child_diagrams.append(self.child)
+        self.box.decomposition_id = self.child.id
 
 
 class SetLevelTypeCommand(GUICommand):
@@ -3909,6 +3930,7 @@ class EditorWindow(QMainWindow):
                 "function_type": box.function_type,
                 "decomposition_type": box.decomposition_type,
                 "status": box.status,
+                "owner_id": box.owner_id,
             }
             dlg = ActivityPropertiesDialog(self, box)
             if dlg.exec() == QDialog.DialogCode.Accepted:

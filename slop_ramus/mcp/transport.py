@@ -260,6 +260,7 @@ def build_app(
             function_type: str = "",
             decomposition_type: str = "",
             status: str = "",
+            owner_id: str = "",
         ) -> Result:
             """Edit an activity box. Empty strings / negative numbers keep the
             current value, so one call can change one field or many.
@@ -275,7 +276,7 @@ def build_app(
                 foreground_color=foreground_color,
                 font_name=font_name, font_size=font_size, font_style=font_style,
                 function_type=function_type, decomposition_type=decomposition_type,
-                status=status,
+                status=status, owner_id=owner_id,
             )
 
         @server.tool(annotations=write)
@@ -475,6 +476,32 @@ def build_app(
             """Grow every box that cannot hold its name, as one undoable step."""
             return await call(
                 "fit_boxes", expected_revision=expected_revision, node=node
+            )
+
+        @server.tool(annotations=read)
+        async def list_owners() -> Result:
+            """The model's owner list (Ramus' "Manpower" qualifier).
+
+            Values are element ids, which `set_activity {owner_id}` accepts.
+            Empty for a model created from scratch - owners come from files.
+            """
+            return await call("list_owners")
+
+        @server.tool(annotations=write)
+        async def undecompose_activity(
+            expected_revision: Revision,
+            activity_id: str,
+            node: str = "",
+        ) -> Result:
+            """Remove an activity's decomposition, keeping the box itself.
+
+            The level and everything on it is discarded from the model; one
+            undoable step restores both.
+            """
+            return await call(
+                "undecompose_activity",
+                expected_revision=expected_revision,
+                activity_id=activity_id, node=node,
             )
 
         @server.tool(annotations=write)

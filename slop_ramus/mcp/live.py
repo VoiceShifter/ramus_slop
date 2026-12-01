@@ -64,6 +64,7 @@ ACTIVITY_FIELDS = (
     "function_type",
     "decomposition_type",
     "status",
+    "owner_id",
 )
 ARROW_FIELDS = (
     "text",
@@ -384,6 +385,7 @@ class LiveMcpServer(QObject):
             if operation in {
                 "get_model",
                 "list_levels",
+                "list_owners",
                 "get_diagram",
                 "get_selection",
                 "find",
@@ -554,6 +556,45 @@ class LiveMcpServer(QObject):
                 },
                 "diagrams": self._hierarchy(editor._root),
             }
+
+        if operation == "list_owners":
+            # The owner list is a model qualifier (Ramus calls it Manpower).
+            # Discover it from the ids the owner table references, so no
+            # qualifier number is hardcoded.
+            archive = getattr(editor, "_rsf_archive", None)
+            owners: list[dict[str, Any]] = []
+            if archive is not None:
+                elements = archive.get_table("data/elements.xml")
+                owner_rows = archive.get_table(
+                    "data/IDEF0/attribute_function_ouners.xml"
+                )
+                quals = archive.get_table("data/qualifiers.xml")
+                if elements is not None:
+                    referenced = {
+                        str(r.get("OUNER_ID"))
+                        for r in (owner_rows.rows if owner_rows else [])
+                    }
+                    qual_ids = {
+                        str(r.get("QUALIFIER_ID"))
+                        for r in elements.rows
+                        if str(r.get("ELEMENT_ID")) in referenced
+                    }
+                    if not qual_ids and quals is not None:
+                        qual_ids = {
+                            str(r.get("QUALIFIER_ID"))
+                            for r in quals.rows
+                            if str(r.get("QUALIFIER_NAME"))
+                            in ("Manpower", "F_OUNERS", "Owners")
+                        }
+                    owners = [
+                        {
+                            "id": str(r["ELEMENT_ID"]),
+                            "name": str(r.get("ELEMENT_NAME") or ""),
+                        }
+                        for r in elements.rows
+                        if str(r.get("QUALIFIER_ID")) in qual_ids
+                    ]
+            return {"owners": owners, "count": len(owners)}
 
         if operation == "list_levels":
             levels = []
@@ -962,6 +1003,8 @@ class LiveMcpServer(QObject):
                 )
             if args.get("status") not in (None, ""):
                 new["status"] = FunctionStatus.from_str(args["status"]).ramus_name
+            if args.get("owner_id") not in (None, ""):
+                new["owner_id"] = str(args["owner_id"])
             commands: list[Any] = []
             if any(old[f] != new[f] for f in ACTIVITY_FIELDS):
                 commands.append(ActivityPropertiesCommand(box, old, new))
@@ -1234,6 +1277,18 @@ class LiveMcpServer(QObject):
                 editor.push_command(AutoscaleBlocksCommand(target, boxes))
             result["node"] = target.node_index
             result["changed"] = len(boxes)
+
+        elif operation == "undecompose_activity":
+            from slop_ramus.editor import UndecomposeCommand
+
+            box = diag.find_activity(str(args["activity_id"]))
+            if box is None:
+                raise ValueError(f"Unknown activity {args['activity_id']!r}.")
+            child = diag.find_diagram(str(box.decomposition_id)) if box.decomposition_id else None
+            if child is None:
+                raise ValueError(f"{box.name!r} has no decomposition to remove.")
+            editor.push_command(UndecomposeCommand(diag, child, box))
+            result["removed_level"] = child.node_index
 
         elif operation == "set_level_type":
             from slop_ramus.editor import SetLevelTypeCommand

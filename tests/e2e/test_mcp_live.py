@@ -1128,3 +1128,35 @@ def test_set_activity_accepts_status(model_window) -> None:
     activity = next(a for a in snap["activities"] if a["id"] == "b1")
     assert activity["status"] == "draft"
     assert "owner_id" in activity
+
+
+def test_list_owners_reports_the_owner_qualifier(model_window) -> None:
+    result = call(model_window.mcp, "list_owners")
+    assert "owners" in result and "count" in result
+    # A model created from scratch has no owner qualifier.
+    assert result["count"] == 0
+
+
+def test_set_activity_accepts_owner_id(model_window) -> None:
+    call(model_window.mcp, "set_activity", activity_id="b1", owner_id="26")
+    box = model_window.active_diagram().find_activity("b1")
+    assert box is not None
+    assert box.owner_id == "26"
+    snap = call(model_window.mcp, "get_diagram", node="A0")
+    activity = next(a for a in snap["activities"] if a["id"] == "b1")
+    assert activity["owner_id"] == "26"
+
+
+def test_undecompose_activity_removes_the_level_and_undoes(model_window) -> None:
+    created = call(model_window.mcp, "decompose_activity", activity_id="b1")
+    child = model_window.active_diagram().find_diagram(created["child_id"])
+    assert child is not None
+
+    call(model_window.mcp, "undecompose_activity", activity_id="b1")
+
+    box = model_window.active_diagram().find_activity("b1")
+    assert box is not None and box.decomposition_id is None
+    assert model_window.active_diagram().find_diagram(created["child_id"]) is None
+
+    model_window.undo()
+    assert model_window.active_diagram().find_activity("b1").decomposition_id is not None

@@ -1125,6 +1125,11 @@ def test_editor_strip_to_box_body_real_events(qapp, tmp_e2e_dir, monkeypatch) ->
 
 
 class _StubActivityDialog:
+    """Test double for ActivityPropertiesDialog.
+
+    ``values()`` must mirror the real dialog: it is fed straight into
+    ActivityPropertiesCommand, whose FIELDS are required keys.
+    """
     """Test double for ActivityPropertiesDialog; records construction."""
 
     instances: ClassVar[list[_StubActivityDialog]] = []
@@ -1149,6 +1154,7 @@ class _StubActivityDialog:
             "function_type": FunctionType.OPERATION,
             "decomposition_type": DiagramType.DFD,
             "status": "draft",
+            "owner_id": "26",
         }
 
 
