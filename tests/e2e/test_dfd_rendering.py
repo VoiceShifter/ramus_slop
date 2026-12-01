@@ -268,3 +268,37 @@ def test_dfds_roles_are_rounded_rectangles(qapp) -> None:
 
     # A non-role function is unaffected by the notation.
     assert render("dfds", "process") == render("idef0", "process")
+
+
+def test_external_references_stay_plain_rectangles(qapp) -> None:
+    """DFDObject extends IDEF0Object with no overrides - no double rule.
+
+    An earlier version drew a second rule along the top/left edges, which the
+    original never does.
+    """
+    from slop_ramus.render import paint_sheet
+
+    def render(notation: str, function_type: str) -> QImage:
+        doc = {
+            "decomposition_type": notation,
+            "activities": [
+                {
+                    "name": "Customer", "x": 100.0, "y": 100.0, "width": 160.0,
+                    "height": 90.0, "node_number": "E",
+                    "function_type": function_type,
+                }
+            ],
+            "arrows": [],
+        }
+        image = QImage(800, 400, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(0xFFFFFFFF)
+        painter = QPainter(image)
+        try:
+            paint_sheet(painter, doc, 800, 400)
+        finally:
+            painter.end()
+        return image
+
+    external = render("dfd", "external_reference")
+    plain_box = render("idef0", "process")
+    assert external == plain_box, "an external should look like a plain box"

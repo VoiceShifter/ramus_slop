@@ -671,21 +671,14 @@ def _paint_activity(
     else:
         painter.drawRect(rect)
 
-    # Non-process rows get their own outline, exactly as Ramus draws them:
-    # an external reference is a box with a second rule along its top and left
-    # edges (dfd/visual/External.paint); a data store is a box divided by a
-    # vertical line whose left column holds the node code
-    # (dfd/visual/DataStore.paint). Process rows (0-4) are plain boxes.
+    # Non-process rows, exactly as Ramus draws them: an external reference is
+    # a plain rectangle (`DFDObject extends IDEF0Object` with no overrides -
+    # there is no External class despite what an earlier comment here said);
+    # a data store is a box divided by a vertical line whose left column holds
+    # the node code (dfd/visual/DataStore.paint). Process rows (0-4) are plain
+    # boxes too.
     function_type = _function_type(act)
-    if function_type is FunctionType.EXTERNAL_REFERENCE:
-        inset = 2.0
-        painter.drawLine(
-            QPointF(x + inset, y + inset), QPointF(x + inset, y + h)
-        )
-        painter.drawLine(
-            QPointF(x + inset, y + inset), QPointF(x + w, y + inset)
-        )
-    elif function_type is FunctionType.DATA_STORE:
+    if function_type is FunctionType.DATA_STORE:
         divider = _data_store_divider(painter, act, w)
         painter.drawLine(QPointF(x + divider, y), QPointF(x + divider, y + h))
 
