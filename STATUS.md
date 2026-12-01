@@ -119,8 +119,9 @@ upstream spelling *is* the compatibility guarantee.
 | Diagnostics (Ctrl+E: FIPS 183 box count, ICOM balance) | ✅ | |
 | Activity properties dialog (name, node#, colors, font) | ✅ | |
 | Arrow properties dialog (text, tilda, color, line style, font, bounds) | ✅ | `show_tilda` / `tilda_pos` toggle now repaints the arrow |
-| Settings drawer (slides from right, auto-fit toggle) | ✅ | |
+| Settings drawer (slides from right) | ✅ | `slop_ramus/app_settings.py` persists the options to `editor.json` in the app config dir (`%APPDATA%`, `~/Library/Application Support`, `$XDG_CONFIG_HOME`/`~/.config`; `RAMUS_CONFIG_DIR` overrides). Sections: auto-fit, arrow thickness, and **New arrows** defaults (transparent label, label alignment, label font size). A read-only home directory falls back to defaults instead of failing. |
 | Auto-fit box to text (grows box, never shrinks font) | ✅ | Tight fit, dynamic resize clamp |
+| New-arrow defaults applied at creation | ✅ | Transparent label, label alignment and font size seed every arrow drawn on the canvas (`new_arrow_defaults()`); existing arrows keep their own properties |
 | Save to .rsf / .idef0.json / doc JSON | ✅ | Round-trip verified |
 | New model (toolbar New) | ✅ | |
 | Export all levels (PNG/SVG, whole hierarchy) | ✅ | |

@@ -94,6 +94,8 @@ Keyboard:
 | `Ctrl+Shift+M` | show/hide the model tree (left dock: every level, click to open) |
 | `Ctrl+Shift+[` / `Ctrl+Shift+]` / `Ctrl+Shift+D` | detach arrow start / end / both |
 
+The **Settings** drawer (toolbar pencil) holds the auto-fit toggle, arrow thickness and the defaults for new arrows (transparent label, label alignment, label font size). They are remembered across sessions in `editor.json` beside the MCP settings.
+
 File menu also has **Export PNG/SVG** (current level) and **Export All Levels**,
 which writes one file per diagram named by node index.
 

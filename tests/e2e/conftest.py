@@ -1308,6 +1308,9 @@ def isolated_mcp_settings(tmp_path, monkeypatch) -> Generator[Path, None, None]:
     """
     target = Path(tmp_path) / "mcp-settings"
     monkeypatch.setenv("RAMUS_MCP_CONFIG_DIR", str(target))
+    # Editor settings (view options, new-arrow defaults) persist to the same
+    # app directory; keep a developer's real file out of the tests too.
+    monkeypatch.setenv("RAMUS_CONFIG_DIR", str(Path(tmp_path) / "editor-settings"))
     for name in ("RAMUS_MCP_TOKEN", "RAMUS_MCP_PORT"):
         monkeypatch.delenv(name, raising=False)
     yield target

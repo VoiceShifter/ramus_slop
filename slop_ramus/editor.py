@@ -65,6 +65,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QComboBox,
     QDialog,
     QDockWidget,
     QDoubleSpinBox,
@@ -76,6 +77,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QSizePolicy,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -3258,6 +3260,7 @@ class EditorCanvas(QWidget):
             points=list(points),
             text=name,
             text_bounds=text_bounds,
+            **self._win.new_arrow_defaults(),
         )
         self._win.push_command(AddArrowCommand(diag, segment))
 
@@ -3377,11 +3380,14 @@ class EditorWindow(QMainWindow):
         self.setWindowTitle("Slop Ramus Editor")
         self.resize(1180, 760)
 
+        from slop_ramus import app_settings
+
+        self._settings = app_settings.load()
         self._root: Diagram = Diagram("d_root", "Model", node_index="A0")
         self._crumbs: list[Diagram] = [self._root]
         self._selected_id: str | None = None
         self._zoom = 1.0
-        self._snap = True
+        self._snap = self._settings.snap
         self._show_overlaps = False
         self._overlap_report: Any = None
         self._mode = "select"
@@ -3392,8 +3398,11 @@ class EditorWindow(QMainWindow):
         self._expected: Any = None
         self._dirty = False
         self._rsf_archive = None
-        self._line_width = 1.0
-        self._autoscale_blocks = False
+        self._line_width = self._settings.line_width
+        self._autoscale_blocks = self._settings.autoscale_blocks
+        self._new_arrow_transparent = self._settings.new_arrow_transparent
+        self._new_arrow_alignment = self._settings.new_arrow_alignment
+        self._new_arrow_font_size = self._settings.new_arrow_font_size
         self._settings_open = False
         self._settings_drawer: QFrame | None = None
         self._settings_anim: QPropertyAnimation | None = None
@@ -4301,6 +4310,69 @@ class EditorWindow(QMainWindow):
         width_hint.setWordWrap(True)
         width_hint.setStyleSheet("color: palette(dark);")
         layout.addWidget(width_hint)
+
+        # Defaults for arrows drawn from now on. Each applies at creation
+        # time, so existing arrows keep whatever the properties dialog set.
+        layout.addSpacing(12)
+        new_title = QLabel("New arrows", drawer)
+        new_title.setStyleSheet("font-weight: bold;")
+        layout.addWidget(new_title)
+
+        self._new_arrow_transparent_check = QCheckBox(
+            "Transparent label", drawer
+        )
+        self._new_arrow_transparent_check.setChecked(self._new_arrow_transparent)
+        self._new_arrow_transparent_check.toggled.connect(
+            self.set_new_arrow_transparent
+        )
+        layout.addWidget(self._new_arrow_transparent_check)
+
+        align_row = QWidget(drawer)
+        align_layout = QHBoxLayout(align_row)
+        align_layout.setContentsMargins(0, 0, 0, 0)
+        align_layout.addWidget(QLabel("Label alignment:", align_row))
+        self._new_arrow_align_combo = QComboBox(align_row)
+        for key, text in (
+            ("left", "Left"),
+            ("center", "Centre"),
+            ("right", "Right"),
+        ):
+            self._new_arrow_align_combo.addItem(text, key)
+        self._new_arrow_align_combo.setCurrentIndex(
+            max(0, self._new_arrow_align_combo.findData(self._new_arrow_alignment))
+        )
+        self._new_arrow_align_combo.currentIndexChanged.connect(
+            lambda _i: self.set_new_arrow_alignment(
+                str(self._new_arrow_align_combo.currentData())
+            )
+        )
+        align_layout.addWidget(self._new_arrow_align_combo)
+        align_layout.addStretch(1)
+        layout.addWidget(align_row)
+
+        size_row = QWidget(drawer)
+        size_layout = QHBoxLayout(size_row)
+        size_layout.setContentsMargins(0, 0, 0, 0)
+        size_layout.addWidget(QLabel("Label font size:", size_row))
+        self._new_arrow_size_spin = QSpinBox(size_row)
+        self._new_arrow_size_spin.setRange(6, 72)
+        self._new_arrow_size_spin.setValue(self._new_arrow_font_size)
+        self._new_arrow_size_spin.valueChanged.connect(
+            self.set_new_arrow_font_size
+        )
+        size_layout.addWidget(self._new_arrow_size_spin)
+        size_layout.addStretch(1)
+        layout.addWidget(size_row)
+
+        new_hint = QLabel(
+            "Applied to arrows created from now on; existing arrows keep "
+            "their own properties. Saved with the other settings.",
+            drawer,
+        )
+        new_hint.setWordWrap(True)
+        new_hint.setStyleSheet("color: palette(dark);")
+        layout.addWidget(new_hint)
+
         layout.addStretch(1)
 
         drawer.hide()
@@ -4350,7 +4422,88 @@ class EditorWindow(QMainWindow):
     def set_line_width(self, width: float) -> None:
         """Set the arrow stroke width and repaint."""
         self._line_width = max(0.5, min(6.0, float(width)))
+        self._sync_drawer_widget("_line_width_spin", self._line_width)
         self.canvas.update()
+        self._persist_settings()
+
+    # -- defaults for newly created arrows -------------------------------
+
+    @property
+    def new_arrow_transparent(self) -> bool:
+        return self._new_arrow_transparent
+
+    def set_new_arrow_transparent(self, enabled: bool) -> None:
+        self._new_arrow_transparent = bool(enabled)
+        self._sync_drawer_widget(
+            "_new_arrow_transparent_check", self._new_arrow_transparent
+        )
+        self._persist_settings()
+
+    @property
+    def new_arrow_alignment(self) -> str:
+        return self._new_arrow_alignment
+
+    def set_new_arrow_alignment(self, alignment: str) -> None:
+        value = str(alignment).lower()
+        self._new_arrow_alignment = (
+            value if value in ("left", "center", "right") else "left"
+        )
+        self._sync_drawer_widget(
+            "_new_arrow_align_combo", self._new_arrow_alignment
+        )
+        self._persist_settings()
+
+    @property
+    def new_arrow_font_size(self) -> int:
+        return self._new_arrow_font_size
+
+    def set_new_arrow_font_size(self, size: int) -> None:
+        self._new_arrow_font_size = max(6, min(72, int(size)))
+        self._sync_drawer_widget(
+            "_new_arrow_size_spin", self._new_arrow_font_size
+        )
+        self._persist_settings()
+
+    def _sync_drawer_widget(self, name: str, value: Any) -> None:
+        """Reflect a programmatic setting change in the drawer control.
+
+        The widgets drive the setters, so writing back must not re-emit and
+        loop; ``blockSignals`` keeps it one-way.
+        """
+        widget = getattr(self, name, None)
+        if widget is None:
+            return
+        widget.blockSignals(True)
+        try:
+            if name == "_new_arrow_align_combo":
+                widget.setCurrentIndex(max(0, widget.findData(value)))
+            elif hasattr(widget, "setChecked"):
+                widget.setChecked(bool(value))
+            elif hasattr(widget, "setValue"):
+                widget.setValue(value)
+        finally:
+            widget.blockSignals(False)
+
+    def new_arrow_defaults(self) -> dict[str, Any]:
+        """Label styling applied to arrows drawn on the canvas."""
+        return {
+            "transparent_label": self._new_arrow_transparent,
+            "text_alignment": self._new_arrow_alignment,
+            "font_size": self._new_arrow_font_size,
+        }
+
+    def _persist_settings(self) -> None:
+        from slop_ramus import app_settings
+
+        self._settings = app_settings.EditorSettings(
+            autoscale_blocks=self._autoscale_blocks,
+            line_width=self._line_width,
+            snap=self._snap,
+            new_arrow_transparent=self._new_arrow_transparent,
+            new_arrow_alignment=self._new_arrow_alignment,
+            new_arrow_font_size=self._new_arrow_font_size,
+        )
+        app_settings.save(self._settings)
 
     @property
     def autoscale_blocks(self) -> bool:
@@ -4359,6 +4512,8 @@ class EditorWindow(QMainWindow):
     def set_autoscale_blocks(self, enabled: bool) -> None:
         """Toggle auto-fitting box sizes to their text."""
         self._autoscale_blocks = bool(enabled)
+        self._sync_drawer_widget("_autoscale_check", self._autoscale_blocks)
+        self._persist_settings()
         if self._autoscale_blocks:
             self.apply_autoscale()
 
@@ -4491,6 +4646,7 @@ class EditorWindow(QMainWindow):
 
     def _toggle_snap(self, checked: bool) -> None:
         self._snap = checked
+        self._persist_settings()
 
     def _open_dialog(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
