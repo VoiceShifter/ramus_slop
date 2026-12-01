@@ -823,7 +823,9 @@ def _paint_arrow(
     # Tilda: the squiggle that ties a displaced label back to its shaft.
     _paint_tilda(painter, arr, pts, dy, line_width, color)
 
-    if arr.get("show_text", True) and arr.get("name"):
+    # Ramus' ALTERNATIVE_TEXT replaces the sector name on the label.
+    label_text = str(arr.get("alternative_text") or arr.get("name") or "")
+    if arr.get("show_text", True) and label_text:
         from PySide6.QtCore import QRectF
 
         painter.setPen(QPen(color))
@@ -841,8 +843,12 @@ def _paint_arrow(
         ty = _num(arr.get("text_y"), pts[0].y - 16.0) + dy
         tw = _num(arr.get("text_width"), 0.0)
         th = _num(arr.get("text_height"), 16.0)
+        align = str(arr.get("text_alignment", "left")).lower()
         label_flags = int(
-            Qt.AlignmentFlag.AlignLeft
+            {
+                "center": Qt.AlignmentFlag.AlignHCenter,
+                "right": Qt.AlignmentFlag.AlignRight,
+            }.get(align, Qt.AlignmentFlag.AlignLeft)
             | Qt.AlignmentFlag.AlignTop
             | Qt.TextFlag.TextWordWrap
         )
@@ -851,12 +857,18 @@ def _paint_arrow(
             # minimum, grown to fit - otherwise a label whose text was renamed
             # (or saved by the original with a one-line box) is sliced.
             ex, ey, ew, eh = effective_label_bounds(
-                painter.fontMetrics(), str(arr["name"]), tx, ty, tw, th, label_flags
+                painter.fontMetrics(), label_text, tx, ty, tw, th, label_flags
             )
-            painter.drawText(QRectF(ex, ey, ew, eh), label_flags, str(arr["name"]))
+            label_rect = QRectF(ex, ey, ew, eh)
+            if not arr.get("transparent_label", False):
+                # MovingText fills the label box with the sheet background
+                # unless it is transparent, so an opaque label hides what it
+                # covers.
+                painter.fillRect(label_rect, QColor(SHEET_BG))
+            painter.drawText(label_rect, label_flags, label_text)
         else:
             # No stored bounds: draw the full label unclipped.
-            painter.drawText(QPointF(tx, ty + 10.0), str(arr["name"]))
+            painter.drawText(QPointF(tx, ty + 10.0), label_text)
 
 
 # ---------------------------------------------------------------------------

@@ -1147,6 +1147,9 @@ class _StubArrowDialog:
             "font_name": "Courier New",
             "font_size": 11,
             "font_style": "italic",
+            "alternative_text": "Alt",
+            "text_alignment": "center",
+            "transparent_label": True,
         }
 
 

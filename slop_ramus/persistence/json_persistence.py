@@ -448,6 +448,9 @@ def segment_to_json(seg: ArrowSegment) -> OrderedDict:
         "font_name": seg.font_name,
         "font_size": seg.font_size,
         "font_style": seg.font_style,
+        "alternative_text": seg.alternative_text,
+        "text_alignment": seg.text_alignment,
+        "transparent_label": seg.transparent_label,
     }
     return _sort_dict_keys(d, SEGMENT_KEY_ORDER)
 
@@ -635,6 +638,9 @@ def segment_from_json(data: dict[str, Any]) -> ArrowSegment:
         font_name=str(data.get("font_name", "Arial")),
         font_size=int(data.get("font_size", 8)),
         font_style=str(data.get("font_style", "plain")),
+        alternative_text=str(data.get("alternative_text", "")),
+        text_alignment=str(data.get("text_alignment", "left")),
+        transparent_label=bool(data.get("transparent_label", False)),
     )
 
 

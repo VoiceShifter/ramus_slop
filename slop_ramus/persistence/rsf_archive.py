@@ -113,6 +113,10 @@ ATTR_COLOR_FOREGROUND = 22
 ATTR_BOUNDS = 24
 ATTR_FONT = 25
 ATTR_STATUS = 26
+
+# Ramus' TEXT_ALIGMENT: 0 = left, 1 = centre, 2 = right.
+ALIGNMENT_TO_INT = {"left": 0, "center": 1, "right": 2}
+INT_TO_ALIGNMENT = {value: key for key, value in ALIGNMENT_TO_INT.items()}
 ATTR_FUNCTION_TYPE = 27
 ATTR_OUNER_ID = 28
 ATTR_FUNCTION_SECTOR = 35
@@ -1107,6 +1111,7 @@ class RSFMetamodelMapper:
             show_tilda = False
             tilda_pos = 0.5
             show_text = True
+            transparent_label = False
 
             if not is_v1:
                 s_pts = sorted(
@@ -1131,6 +1136,8 @@ class RSFMetamodelMapper:
                 # `or 1` fallback treated 0 as falsy and showed every label.
                 _show_text = s_prop.get("SHOW_TEXT")
                 show_text = bool(int(_show_text)) if _show_text is not None else True
+                _transparent = s_prop.get("TRANSPARENT")
+                transparent_label = bool(int(_transparent)) if _transparent else False
             else:
                 v1_info = v1_sectors_data.get(sid, {})
                 pt_objs = v1_info.get("points", [])
@@ -1158,6 +1165,11 @@ class RSFMetamodelMapper:
             st_name = st_obj.name if st_obj else ""
 
             s_elem = next((s for s in sectors if s.get("ELEMENT_ID") == sid), None)
+            alternative_text = str((s_elem or {}).get("ALTERNATIVE_TEXT") or "")
+            _align = (s_elem or {}).get("TEXT_ALIGMENT")
+            text_alignment = INT_TO_ALIGNMENT.get(
+                int(_align), "left"
+            ) if _align is not None else "left"
             if not st_name:
                 # Check alternative text or element name
                 if s_elem and s_elem.get("ALTERNATIVE_TEXT"):
@@ -1190,6 +1202,9 @@ class RSFMetamodelMapper:
                 font_name=visual["font_name"] if visual else "Arial",
                 font_size=visual["font_size"] if visual else 8,
                 font_style=visual["font_style"] if visual else "plain",
+                alternative_text=alternative_text,
+                text_alignment=text_alignment,
+                transparent_label=transparent_label,
             )
             diagram.add_segment(segment)
 
@@ -1553,7 +1568,7 @@ class RSFMetamodelMapper:
                     })
                 if sector_table is not None:
                     sector_table.rows.append({
-                        "ALTERNATIVE_TEXT": seg.stream_name,
+                        "ALTERNATIVE_TEXT": seg.alternative_text,
                         "ATTRIBUTE_ID": ids["F_SECTOR_ATTRIBUTE"],
                         "COLOR": color_hex_to_int32(seg.color),
                         "CREATE_POS": 0.0,
@@ -1571,7 +1586,9 @@ class RSFMetamodelMapper:
                         "STROKE_MITER_LIMIT": 1.0,
                         "STROKE_TYPE": _typed_stroke_type(seg.stroke_style),
                         "STROKE_WIDTH": _typed_stroke_width(seg.stroke_style),
-                        "TEXT_ALIGMENT": 0,
+                        "TEXT_ALIGMENT": ALIGNMENT_TO_INT.get(
+                            seg.text_alignment, 0
+                        ),
                         "VISUAL_ATTRIBUTES": encode_visual_attributes(
                             seg.stroke_style,
                             seg.font_name,
@@ -1661,7 +1678,7 @@ class RSFMetamodelMapper:
                         "TEXT_X": tb.x if tb else 0.0,
                         "TEXT_Y": tb.y if tb else 0.0,
                         "TILDA_POS": seg.tilda_pos,
-                        "TRANSPARENT": 0,
+                        "TRANSPARENT": 1 if seg.transparent_label else 0,
                         "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
                     })
 

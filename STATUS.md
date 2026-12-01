@@ -182,9 +182,9 @@ button or *File → MCP Server…*); each enable mints a fresh bearer token.
 | ~~Tunnel arrow editing~~ | ✅ | **Implemented.** Start/End combos in the arrow properties dialog offer None / Hard `[ ]` / Soft `( )` / Soft local `( )`, applied as one undoable command and also settable through MCP `set_arrow`. Tunnels are **rendered** too (`render._paint_tunnels`): brackets are drawn at whichever ends carry one, using the ported `compute_tunnel_geometry`. The original edits one end at a time via `ArrowTunnelDialog`, which actually only *resolves* a tunnel (HARD is its default value 0); offering both ends is a superset. |
 | ~~Junction creation~~ | ✅ | **Implemented.** Dragging an arrow end onto another arrow's shaft splits the shaft and creates a crosspoint there (the original's `splitSector` / "point on another sector" path). Two arrows arriving = join (ONE_OUT); two leaving = fork (ONE_IN). Undoable. |
 | Junction rendering | ✅ | Verified against a render: arrows join as a clean T with **no arrowhead at the junction** and an arrowhead only where the line enters a box — matching the original. |
-| Alternative text (per-sector label override) | Medium | RSF stores ALTERNATIVE_TEXT; our loader reads it but editor doesn't expose it. |
-| Arrow text alignment (left/centre/right per sector) | Low | RSF stores TEXT_ALIGMENT; not exposed. |
-| Transparent label background | Low | RSF stores TRANSPARENT; not exposed. |
+| ~~Alternative text (per-sector label override)~~ | ✅ | **Implemented.** `ArrowSegment.alternative_text` is read from RSF `ALTERNATIVE_TEXT`, edited in the arrow dialog, drawn instead of the sector name when non-empty (as `MovingLabel.getText` does), and written back instead of the stream name we used to inject. |
+| ~~Arrow text alignment~~ | ✅ | **Implemented.** RSF `TEXT_ALIGMENT` 0/1/2 maps to `left`/`center`/`right`; exposed in the dialog and honoured by the renderer. |
+| ~~Transparent label background~~ | ✅ | **Implemented.** RSF `TRANSPARENT`; a non-transparent label now paints the sheet background behind its text (like `MovingText.paintText`), a transparent one lets what it covers show through. |
 | Decomposition type (IDEF0 vs DFD vs role-based) | Medium | Original: DIAGRAM_TYPE_IDEF0 / _DFD / _DFDS. We only do IDEF0. |
 | Function status (WORK/TBD/etc.) | Low | Metamodel has `status` field; not editable in GUI, not rendered. |
 | Function owner (responsible person) | Low | Original has FunctionOwnerPlugin; not in our metamodel. |

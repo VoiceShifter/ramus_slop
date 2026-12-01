@@ -204,6 +204,26 @@ class ArrowPropertiesDialog(QDialog):
         self._show_text_check = QCheckBox("Show label", self)
         self._show_text_check.setChecked(segment.show_text)
 
+        # Ramus' ALTERNATIVE_TEXT: an optional label that replaces the sector
+        # name wherever it is non-empty.
+        self._alt_edit = QLineEdit(self)
+        self._alt_edit.setPlaceholderText("(uses the sector name)")
+        self._alt_edit.setText(segment.alternative_text)
+
+        # Ramus' TEXT_ALIGMENT and TRANSPARENT.
+        self._align_combo = QComboBox(self)
+        for key, text in (
+            ("left", "Left"),
+            ("center", "Centre"),
+            ("right", "Right"),
+        ):
+            self._align_combo.addItem(text, key)
+        self._align_combo.setCurrentIndex(
+            max(0, self._align_combo.findData(str(segment.text_alignment).lower()))
+        )
+        self._transparent_check = QCheckBox("Transparent background", self)
+        self._transparent_check.setChecked(bool(segment.transparent_label))
+
         self._show_tilda_check = QCheckBox("Show tilda", self)
         self._show_tilda_check.setChecked(segment.show_tilda)
         self._tilda_pos_spin = QDoubleSpinBox(self)
@@ -333,9 +353,18 @@ class ArrowPropertiesDialog(QDialog):
             self._bounds_spins[label] = spin
         bounds_layout.addStretch(1)
 
+        label_row = QWidget(self)
+        label_layout = QHBoxLayout(label_row)
+        label_layout.setContentsMargins(0, 0, 0, 0)
+        label_layout.addWidget(self._align_combo)
+        label_layout.addWidget(self._transparent_check)
+        label_layout.addStretch(1)
+
         form = QFormLayout()
         form.addRow("Label text:", self._text_edit)
+        form.addRow("Alternative text:", self._alt_edit)
         form.addRow("", self._show_text_check)
+        form.addRow("Alignment:", label_row)
         form.addRow("Tilda:", tilda_row)
         form.addRow("Tunnel:", tunnel_row)
         form.addRow("Color:", self._color_button)
@@ -399,4 +428,7 @@ class ArrowPropertiesDialog(QDialog):
             "font_name": self._font_combo.currentText(),
             "font_size": self._font_size_spin.value(),
             "font_style": font_style,
+            "alternative_text": self._alt_edit.text(),
+            "text_alignment": str(self._align_combo.currentData()),
+            "transparent_label": self._transparent_check.isChecked(),
         }

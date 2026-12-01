@@ -168,6 +168,14 @@ class ArrowSegment:
     font_name: str = "Arial"
     font_size: int = 8  # legacy Ramus DEFAULT_ARROW_FONT is Dialog 8pt
     font_style: str = "plain"  # plain | bold | italic | bold_italic
+    # Ramus' ALTERNATIVE_TEXT: when set it replaces the sector name on the
+    # label (MovingLabel.getText).
+    alternative_text: str = ""
+    # Ramus' TEXT_ALIGMENT: 0 = left, 1 = centre, 2 = right.
+    text_alignment: str = "left"  # left | center | right
+    # Ramus' TRANSPARENT: a non-transparent label paints the sheet background
+    # behind its text, so it hides whatever it covers.
+    transparent_label: bool = False
 
     @property
     def start_point(self) -> Point | None:
@@ -267,6 +275,9 @@ class ArrowSegment:
             "font_name": self.font_name,
             "font_size": self.font_size,
             "font_style": self.font_style,
+            "alternative_text": self.alternative_text,
+            "text_alignment": self.text_alignment,
+            "transparent_label": self.transparent_label,
         }
 
     @classmethod
@@ -293,6 +304,9 @@ class ArrowSegment:
             font_name=str(data.get("font_name", "Arial")),
             font_size=int(data.get("font_size", 8)),
             font_style=str(data.get("font_style", "plain")),
+            alternative_text=str(data.get("alternative_text", "")),
+            text_alignment=str(data.get("text_alignment", "left")),
+            transparent_label=bool(data.get("transparent_label", False)),
         )
 
 

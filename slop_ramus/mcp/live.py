@@ -69,6 +69,9 @@ ARROW_FIELDS = (
     "font_name",
     "font_size",
     "font_style",
+    "alternative_text",
+    "text_alignment",
+    "transparent_label",
 )
 
 
@@ -459,6 +462,9 @@ class LiveMcpServer(QObject):
             "font_name": seg.font_name,
             "font_size": seg.font_size,
             "font_style": seg.font_style,
+            "alternative_text": seg.alternative_text,
+            "text_alignment": seg.text_alignment,
+            "transparent_label": seg.transparent_label,
         }
 
     def _diagram(self, diag: Any) -> dict[str, Any]:
@@ -998,6 +1004,9 @@ class LiveMcpServer(QObject):
                 show_tilda=bool(args.get("show_tilda", False)),
                 tilda_pos=float(args.get("tilda_pos", 0.5)),
                 stroke_style=int(args.get("stroke_style", 0)),
+                alternative_text=str(args.get("alternative_text", "")),
+                text_alignment=str(args.get("text_alignment", "left")),
+                transparent_label=bool(args.get("transparent_label", False)),
             )
             editor.push_command(AddArrowCommand(diag, seg))
             result["arrow_id"] = arrow_id
@@ -1032,6 +1041,12 @@ class LiveMcpServer(QObject):
                 new["font_size"] = int(args["font_size"])
             if args.get("font_style"):
                 new["font_style"] = str(args["font_style"])
+            if args.get("alternative_text") is not None:
+                new["alternative_text"] = str(args["alternative_text"])
+            if args.get("text_alignment"):
+                new["text_alignment"] = str(args["text_alignment"])
+            if args.get("transparent_label") is not None:
+                new["transparent_label"] = bool(args["transparent_label"])
             tx, ty = float(args.get("text_x", -1e9)), float(args.get("text_y", -1e9))
             tw = float(args.get("text_width", -1.0))
             th = float(args.get("text_height", -1.0))

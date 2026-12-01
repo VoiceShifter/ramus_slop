@@ -251,6 +251,9 @@ def doc_to_diagram(doc: dict[str, Any], diagram_id: str = "d_root") -> Diagram:
                 font_name=str(arr.get("font_name", "Arial")),
                 font_size=_si(arr.get("font_size"), 8),
                 font_style=str(arr.get("font_style", "plain")),
+                alternative_text=str(arr.get("alternative_text", "")),
+                text_alignment=str(arr.get("text_alignment", "left")),
+                transparent_label=bool(arr.get("transparent_label", False)),
             )
         )
     return diag
@@ -356,6 +359,9 @@ def diagram_to_doc(
                 "font_name": s.font_name,
                 "font_size": s.font_size,
                 "font_style": s.font_style,
+                "alternative_text": s.alternative_text,
+                "text_alignment": s.text_alignment,
+                "transparent_label": s.transparent_label,
                 "text_x": (
                     s.text_bounds.x
                     if s.text_bounds is not None
@@ -944,6 +950,9 @@ class ArrowPropertiesCommand(GUICommand):
         "font_name",
         "font_size",
         "font_style",
+        "alternative_text",
+        "text_alignment",
+        "transparent_label",
     )
 
     def __init__(
@@ -970,6 +979,9 @@ class ArrowPropertiesCommand(GUICommand):
         self.segment.font_name = values["font_name"]
         self.segment.font_size = values["font_size"]
         self.segment.font_style = values["font_style"]
+        self.segment.alternative_text = values["alternative_text"]
+        self.segment.text_alignment = values["text_alignment"]
+        self.segment.transparent_label = values["transparent_label"]
 
     def execute(self) -> None:
         self._apply(self.new)
@@ -3714,6 +3726,9 @@ class EditorWindow(QMainWindow):
                 "font_name": seg.font_name,
                 "font_size": seg.font_size,
                 "font_style": seg.font_style,
+                "alternative_text": seg.alternative_text,
+                "text_alignment": seg.text_alignment,
+                "transparent_label": seg.transparent_label,
             }
             dlg = ArrowPropertiesDialog(self, seg)
             if dlg.exec() == QDialog.DialogCode.Accepted:

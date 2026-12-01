@@ -76,7 +76,8 @@ Levels: `A-0` context (one box) -> `A0` -> `A1`..`A6` -> `A11`...
     add_arrow      {name, source, target, points?, color?, stroke_style?,
                     start_tunnel?, end_tunnel?}                      routed if points omitted
     set_arrow      {arrow_id, name?, color?, points?, show_tilda?, text_x?,
-                    font_name?, font_size?, font_style?,
+                    font_name?, font_size?, font_style?, alternative_text?,
+                    text_alignment: left|center|right?, transparent_label?,
                     start_tunnel?, end_tunnel?}
     move_arrow     {arrow_id, dx, dy} | {arrow_id, segment:n, dy}
     move_arrow_label {arrow_id, dx, dy}

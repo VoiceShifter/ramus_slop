@@ -278,6 +278,9 @@ def build_app(
             stroke_style: Annotated[int, Field(strict=True, ge=0, le=20)] = 0,
             start_tunnel: str = "none",
             end_tunnel: str = "none",
+            alternative_text: str = "",
+            text_alignment: str = "left",
+            transparent_label: bool = False,
         ) -> Result:
             """Add an arrow. Endpoints are {"type":"activity"|"border"|"junction",
             "side":"left"|"right"|"top"|"bottom", "activity_id"/"junction_id":...}.
@@ -298,6 +301,9 @@ def build_app(
                 show_text=show_text, show_tilda=show_tilda,
                 tilda_pos=tilda_pos, stroke_style=stroke_style,
                 start_tunnel=start_tunnel, end_tunnel=end_tunnel,
+                alternative_text=alternative_text,
+                text_alignment=text_alignment,
+                transparent_label=transparent_label,
             )
 
         @server.tool(annotations=write)
@@ -321,6 +327,9 @@ def build_app(
             font_style: str = "",
             start_tunnel: str = "",
             end_tunnel: str = "",
+            alternative_text: str | None = None,
+            text_alignment: str = "",
+            transparent_label: bool | None = None,
         ) -> Result:
             """Edit an arrow. Omitted/empty values keep the current setting;
             explicit points replace the polyline (must stay orthogonal).
@@ -338,6 +347,9 @@ def build_app(
                 text_width=text_width, text_height=text_height,
                 font_name=font_name, font_size=font_size, font_style=font_style,
                 start_tunnel=start_tunnel, end_tunnel=end_tunnel,
+                alternative_text=alternative_text,
+                text_alignment=text_alignment,
+                transparent_label=transparent_label,
             )
 
         @server.tool(annotations=write)
