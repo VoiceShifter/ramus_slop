@@ -251,3 +251,58 @@ def test_idef0_border_strips_are_directional(qapp, monkeypatch) -> None:
         assert canvas._border_strip_at(Point(5, 100), ending=True) is PortSide.LEFT
     finally:
         win.mcp.stop()
+
+
+def test_arrow_placement_highlights_the_face_it_would_use(qapp, monkeypatch) -> None:
+    """IDEF0Object.paintTringle: a trapezoid over the face under the cursor.
+
+    The drag state is set directly instead of replaying synthetic mouse moves:
+    event delivery depends on which widget grabbed the mouse earlier in the
+    suite, which made this flaky.
+    """
+    from PySide6.QtWidgets import QMessageBox
+
+    from slop_ramus.core.enums import PortSide
+    from slop_ramus.core.geometry import FRectangle, Point
+    from slop_ramus.core.metamodel import ActivityBox
+    from slop_ramus.editor import EditorWindow
+
+    monkeypatch.setattr(
+        QMessageBox,
+        "critical",
+        staticmethod(lambda *a, **k: QMessageBox.StandardButton.Ok),
+    )
+    win = EditorWindow()
+    try:
+        win.resize(1000, 700)
+        win.show()
+        qapp.processEvents()
+        diag = win.active_diagram()
+        box = ActivityBox("p1", "1", "One", FRectangle(100, 100, 200, 160))
+        diag.add_activity(box)
+        win.modelChanged.emit()
+        qapp.processEvents()
+
+        canvas = win.canvas
+        win.set_mode("arrow")
+        canvas._mode_src = (box.id, PortSide.LEFT, Point(100.0, 180.0))
+
+        def sample() -> tuple[int, int, int]:
+            point = canvas.map_to_widget(115.0, 180.0)
+            image = canvas.grab().toImage()
+            pixel = image.pixelColor(int(point.x()), int(point.y()))
+            return (pixel.red(), pixel.green(), pixel.blue())
+
+        canvas._arrow_cur = Point(600.0, 500.0)  # over empty canvas
+        away = sample()
+
+        canvas._arrow_cur = Point(112.0, 180.0)  # over the left face
+        lit = sample()
+
+        assert away != lit, (
+            "the face under the cursor should be washed with the hotspot colour"
+        )
+        assert away == (255, 255, 255), "the canvas should be cream there"
+    finally:
+        win.set_mode("select")
+        win.mcp.stop()

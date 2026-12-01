@@ -62,6 +62,7 @@ from PySide6.QtGui import (
     QPainter,
     QPaintEvent,
     QPen,
+    QPolygonF,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -622,6 +623,42 @@ def compute_resize_handles(b: FRectangle) -> dict[str, Point]:
         "SW": Point(b.x, b.bottom),
         "W": Point(b.x, b.y + b.height / 2.0),
     }
+
+
+def _side_trapezoid(b: FRectangle, side: PortSide) -> list[Point]:
+    """The trapezoid Ramus fills over a face (IDEF0Object.getTrianglePath).
+
+    ``min`` is half the box's shorter side, so the inner edge sits a quarter
+    of the shorter side in from the outer one.
+    """
+    inset = min(b.width, b.height) / 2.0
+    if side is PortSide.LEFT:
+        return [
+            Point(b.left, b.top),
+            Point(b.left, b.bottom),
+            Point(b.left + inset, b.bottom - inset),
+            Point(b.left + inset, b.top + inset),
+        ]
+    if side is PortSide.TOP:
+        return [
+            Point(b.left, b.top),
+            Point(b.right, b.top),
+            Point(b.right - inset, b.top + inset),
+            Point(b.left + inset, b.top + inset),
+        ]
+    if side is PortSide.BOTTOM:
+        return [
+            Point(b.left, b.bottom),
+            Point(b.right, b.bottom),
+            Point(b.right - inset, b.bottom - inset),
+            Point(b.left + inset, b.bottom - inset),
+        ]
+    return [
+        Point(b.right, b.top),
+        Point(b.right, b.bottom),
+        Point(b.right - inset, b.bottom - inset),
+        Point(b.right - inset, b.top + inset),
+    ]
 
 
 def compute_port_hotspots(b: FRectangle) -> dict[PortSide, Point]:
@@ -1697,6 +1734,25 @@ class EditorCanvas(QWidget):
         """
         return project_onto_face(p, box.bounds, side)
 
+    def _attachment_triangle(
+        self, p: Point
+    ) -> tuple[ActivityBox, PortSide] | None:
+        """The box and the side the cursor would attach to, for the highlight.
+
+        Ramus fills a trapezoid over the half of the box nearest the cursor
+        (``IDEF0Object.getTrianglePath``) while an arrow is being placed. Our
+        editor showed only four hotspot dots, so which face a drag would use
+        was guesswork.
+        """
+        diag = self._win.active_diagram()
+        for box in reversed(diag.activities):
+            if not box.bounds.contains_point(p):
+                continue
+            found = find_nearest_port_hotspot(p, box.bounds, float("inf"))
+            if found is not None:
+                return box, found[0]
+        return None
+
     def _hotspot_at(self, p: Point) -> tuple[ActivityBox, PortSide, Point] | None:
         diag = self._win.active_diagram()
         best: tuple[ActivityBox, PortSide, Point] | None = None
@@ -2313,6 +2369,17 @@ class EditorCanvas(QWidget):
                     if seg.show_text and (seg.text or seg.stream_name):
                         add_box(self._label_bounds(seg))
 
+        # The attachment trapezoid is painted inside the target box, so that
+        # box belongs to the damage - otherwise a moving highlight smears.
+        if (
+            self._mode_src is not None
+            or self._pending_arrow is not None
+            or self._state in ("arrow", "border_arrow", "endpoint_drag")
+        ):
+            hint = self._attachment_triangle(self._arrow_cur)
+            if hint is not None:
+                add_box(hint[0].bounds)
+
         if self._state == "idle" and self._hover_strip is not None:
             client_h = sheet_metrics(diag.width, diag.height).client_h
             if self._hover_strip == PortSide.LEFT:
@@ -2551,6 +2618,32 @@ class EditorCanvas(QWidget):
                         QPointF(gpts[i].x, gpts[i].y + dy),
                         QPointF(gpts[i + 1].x, gpts[i + 1].y + dy),
                     )
+
+        # Attachment highlight: the trapezoid Ramus fills over the face an
+        # arrow would use (IDEF0Object.paintTringle / getTrianglePath).
+        if (
+            self._mode_src is not None
+            or self._pending_arrow is not None
+            or self._state in ("arrow", "border_arrow", "endpoint_drag")
+        ):
+            target = self._attachment_triangle(self._arrow_cur)
+            if target is not None:
+                box, side = target
+                tri = _side_trapezoid(box.bounds, side)
+                painter.setPen(
+                    QPen(
+                        QColor(HOTSPOT_COLOR),
+                        1.0 / scale,
+                        Qt.PenStyle.SolidLine,
+                    )
+                )
+                wash = QColor(HOTSPOT_COLOR)
+                wash.setAlpha(0x40)  # 25% - "#CC660040" would parse as #AARRGGBB
+                painter.setBrush(wash)
+                painter.drawPolygon(
+                    QPolygonF([QPointF(pt.x, pt.y + dy) for pt in tri])
+                )
+                painter.setBrush(Qt.BrushStyle.NoBrush)
 
         # Hovered border strip highlight (arrow spawn zones)
         if self._state == "idle" and self._hover_strip is not None:

@@ -757,6 +757,14 @@ def _paint_activity(
                 int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
                 node,
             )
+        elif function_type is FunctionType.EXTERNAL_REFERENCE:
+            # External.paint prints the code 3px in from the top-left corner,
+            # left-aligned - not in the bottom-right like a process box.
+            painter.drawText(
+                QRectF(x + 3.0, y + 3.0, w - 3.0, code_h + 2.0),
+                int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop),
+                node,
+            )
         else:
             painter.drawText(
                 QRectF(x, y + h - code_h - 3.0, w - 3.0, code_h),
