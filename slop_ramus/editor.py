@@ -81,6 +81,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSpinBox,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -138,6 +139,7 @@ from slop_ramus.render import (
     qfont,
     sheet_metrics,
 )
+from slop_ramus.startup import NotationChooser
 from slop_ramus.viewer import _default_view, _dist_to_segment
 
 log = logging.getLogger(__name__)
@@ -3794,7 +3796,14 @@ class EditorWindow(QMainWindow):
 
         central = QWidget()
         layout = QHBoxLayout(central)
-        layout.addWidget(self.canvas, 1)
+        # The middle is a stack: the sheet, or - until the notation is
+        # picked at launch - the screen that asks for it.
+        self._startup = NotationChooser(central)
+        self._startup.chosen.connect(self.start_model)
+        self._middle = QStackedWidget(central)
+        self._middle.addWidget(self.canvas)
+        self._middle.addWidget(self._startup)
+        layout.addWidget(self._middle, 1)
         layout.addWidget(panel)
         self.setCentralWidget(central)
         self._build_settings_drawer(central)
@@ -4744,6 +4753,20 @@ class EditorWindow(QMainWindow):
         self._update_status()
         self.canvas.update()
 
+    def start_model(self, notation: DiagramType) -> None:
+        """Begin an empty model drawn in the notation picked at start-up."""
+        self._new_model()
+        self._root.decomposition_type = notation
+        self._update_status()
+        # The chooser gives the middle back: the sheet is what is drawn now.
+        self._middle.setCurrentWidget(self.canvas)
+        # Nothing was edited, but the canvas cache is keyed on this counter.
+        self.modelChanged.emit()
+
+    def show_notation_choice(self) -> None:
+        """Fill the middle of the window with the start-up notation screen."""
+        self._middle.setCurrentWidget(self._startup)
+
     # -- settings drawer -----------------------------------------------------
 
     def _build_settings_drawer(self, parent: QWidget) -> None:
@@ -5364,6 +5387,7 @@ class EditorWindow(QMainWindow):
             self.mcp.stop()
         super().closeEvent(event)
 
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point for ``python -m slop_ramus.editor [model_path]``."""
     configure_logging()
@@ -5372,7 +5396,11 @@ def main(argv: list[str] | None = None) -> int:
     if app is None:
         app = QApplication(argv or ["slop_ramus.editor"])
     win = EditorWindow(argv[0] if argv else None)
-    win.show()
+    if not argv:
+        # Nothing to draw yet: the middle of the window asks for the
+        # notation instead of opening a blank IDEF0 frame.
+        win.show_notation_choice()
+    win.showMaximized()
     return int(app.exec())
 
 

@@ -38,7 +38,7 @@ The `python3 -m slop_ramus.…` forms below work without installing.
 ## Launch
 
 ```bash
-# Editor, empty
+# Editor - asks which notation the new model is drawn in
 python3 -m slop_ramus.editor
 
 # Editor with a model open
@@ -48,6 +48,13 @@ python3 -m slop_ramus.editor "~/Projects/ramus/dest/doc/en/Enterprise activity.r
 # Read-only viewer
 python3 -m slop_ramus.viewer model.rsf
 ```
+
+Launched without a model, the window opens full screen with the notation choice
+filling the diagram area - **IDEF0**, **DFD** or **DFDS**: the same question and
+the same default (IDEF0) as Ramus' `NewProjectDialog`, instead of opening a
+ready-made IDEF0 frame. Picking one draws the empty context sheet there in that
+notation; pass a path to skip the choice. Each level created afterwards asks
+again (`Ctrl+D`), so this only decides where the model starts.
 
 All three model formats open in both apps and are auto-detected:
 
