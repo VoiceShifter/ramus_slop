@@ -93,6 +93,7 @@ from slop_ramus.core.decomposition import (
 from slop_ramus.core.enums import (
     ConnectionType,
     CrosspointType,
+    FunctionType,
     PortSide,
     TunnelType,
 )
@@ -220,6 +221,7 @@ def doc_to_diagram(doc: dict[str, Any], diagram_id: str = "d_root") -> Diagram:
                 font_name=str(a.get("font_name", "Arial")),
                 font_size=_si(a.get("font_size"), 12),
                 font_style=str(a.get("font_style", "plain")),
+                function_type=FunctionType.from_str(a.get("function_type", 1)),
             )
         )
     for i, arr in enumerate(doc.get("arrows", [])):
@@ -328,6 +330,10 @@ def diagram_to_doc(
                 "font_name": a.font_name,
                 "font_size": a.font_size,
                 "font_style": a.font_style,
+                # Ramus' F_TYPE: what the box represents. Process rows are
+                # drawn as ordinary IDEF0 boxes; external reference and data
+                # store get their own outline and are never decomposed.
+                "function_type": a.function_type.name.lower(),
             }
         )
     arrows = []
@@ -961,6 +967,7 @@ class ActivityPropertiesCommand(GUICommand):
         "font_name",
         "font_size",
         "font_style",
+        "function_type",
     )
 
     def __init__(
@@ -978,6 +985,7 @@ class ActivityPropertiesCommand(GUICommand):
         self.box.font_name = values["font_name"]
         self.box.font_size = values["font_size"]
         self.box.font_style = values["font_style"]
+        self.box.function_type = values["function_type"]
 
     def execute(self) -> None:
         self._apply(self.new)
@@ -3789,6 +3797,7 @@ class EditorWindow(QMainWindow):
                 "font_name": box.font_name,
                 "font_size": box.font_size,
                 "font_style": box.font_style,
+                "function_type": box.function_type,
             }
             dlg = ActivityPropertiesDialog(self, box)
             if dlg.exec() == QDialog.DialogCode.Accepted:
@@ -3960,6 +3969,14 @@ class EditorWindow(QMainWindow):
             return
         box = diag.find_activity(sel)
         if box is None:
+            return
+        if not box.can_decompose:
+            # MovingArea.addLevel returns early for the non-process rows:
+            # an external reference or a data store has no decomposition.
+            self.statusBar().showMessage(
+                f"{box.function_type.label} rows are never decomposed.",
+                4000,
+            )
             return
         if box.decomposition_id is not None:
             child = diag.find_diagram(box.decomposition_id)
@@ -4681,21 +4698,39 @@ class EditorWindow(QMainWindow):
         if boxes:
             self.push_command(AutoscaleBlocksCommand(diag, boxes))
 
-    def add_box_staircase(self) -> None:
+    def add_box_staircase(
+        self, function_type: FunctionType = FunctionType.PROCESS
+    ) -> None:
         """Add a box at the next dominance-diagonal slot (IDEF0 staircase,
-        like the original's box placement)."""
+        like the original's box placement).
+
+        ``function_type`` picks what the box represents. Ramus gives a data
+        store a squat box and a bold 8pt font (``MovingArea.
+        createFunctionalObject``); a 20x12 external reference is left out on
+        purpose - that size belongs to the DFD palette and would sit below the
+        60x40 resize minimum this editor enforces.
+        """
         diag = self.active_diagram()
         n = len(diag.activities)
+        width = STAIR_BOX_W
+        height = STAIR_BOX_H
+        font_style = "plain"
+        if function_type is FunctionType.DATA_STORE:
+            height = STAIR_BOX_H / 2.0
+            font_style = "bold"
         box = ActivityBox(
             id=f"a{self.next_id()}",
             node_number=f"A{n + 1}",
-            name=f"Activity {n + 1}",
+            name=function_type.label if not function_type.is_process else f"Activity {n + 1}",
             bounds=FRectangle(
                 STAIR_X0 + n * STAIR_DX,
                 STAIR_Y0 + n * STAIR_DY,
-                STAIR_BOX_W,
-                STAIR_BOX_H,
+                width,
+                height,
             ),
+            function_type=function_type,
+            font_size=8 if function_type is FunctionType.DATA_STORE else 12,
+            font_style=font_style,
         )
         self.push_command(AddBoxCommand(diag, box))
         if self._autoscale_blocks:
@@ -4773,6 +4808,19 @@ class EditorWindow(QMainWindow):
         self._action(diagram_menu, "Go &Up", "Ctrl+Up", self.go_up)
         diagram_menu.addSeparator()
         self._action(diagram_menu, "Run &Diagnostics", "Ctrl+E", self.run_diagnostics)
+        diagram_menu.addSeparator()
+        self._action(
+            diagram_menu,
+            "Add &External Reference",
+            "",
+            lambda: self.add_box_staircase(FunctionType.EXTERNAL_REFERENCE),
+        )
+        self._action(
+            diagram_menu,
+            "Add &Data Store",
+            "",
+            lambda: self.add_box_staircase(FunctionType.DATA_STORE),
+        )
 
         view_menu = self.menuBar().addMenu("&View")
         self._action(view_menu, "Zoom &In", "Ctrl++", self.zoom_in)

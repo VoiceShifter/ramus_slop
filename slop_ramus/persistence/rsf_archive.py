@@ -24,6 +24,7 @@ import defusedxml.ElementTree as ET
 from slop_ramus.core.enums import (
     ConnectionType,
     CrosspointType,
+    FunctionType,
     PortSide,
     TunnelType,
 )
@@ -833,6 +834,7 @@ _CANON_ATTRS = {
     "F_BOUNDS": (25, "IDEF0", "FRectangle", False, True),
     "F_FONT": (26, "IDEF0", "Font", False, True),
     "F_STATUS": (27, "IDEF0", "Status", False, True),
+    "F_TYPE": (28, "IDEF0", "Type", False, True),
     "F_FUNCTION_SECTOR": (36, "Core", "OtherElement", False, True),
     "F_SECTOR_STREAM": (37, "Core", "OtherElement", False, True),
     "F_SECTOR_POINTS": (38, "IDEF0", "SectorPoint", False, True),
@@ -867,7 +869,7 @@ _CANON_QUAL_ATTR_LINKS = [
     (7, 1, 2), (7, 40, 1),
     # F_BASE_FUNCTIONS (8)
     (8, 1, 18), (8, 20, 17), (8, 23, 1), (8, 24, 7), (8, 25, 3),
-    (8, 26, 6), (8, 27, 13), (8, 45, 2),
+    (8, 26, 6), (8, 27, 13), (8, 45, 2), (8, 28, 19),
     # F_MODEL_TREE (9)
     (9, 1, 0), (9, 8, 1),
 ]
@@ -881,6 +883,22 @@ def _stable_element_id(kind: str, model_id: str) -> int:
     save's rows when merging into an existing archive.
     """
     return uuid.uuid5(uuid.NAMESPACE_OID, f"{kind}:{model_id}").int & 0x7FFFFFFF
+
+
+def _function_type_of(rows: list[dict[str, Any]], element_id: Any) -> FunctionType:
+    """Ramus' F_TYPE for one function element (default TYPE_PROCESS).
+
+    ``NFunction.getType`` returns ``TYPE_PROCESS`` when the function has no
+    row at all, so an absent row and a stored ``1`` mean the same thing.
+    """
+    for row in rows:
+        if row.get("ELEMENT_ID") != element_id:
+            continue
+        try:
+            return FunctionType(int(row["TYPE"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return FunctionType.PROCESS
 
 
 def _resolve_ids(archive: RSFArchive) -> dict:
@@ -932,6 +950,8 @@ class RSFMetamodelMapper:
         pref_table = archive.get_table("data/IDEF0/attribute_model_preferences.xml")
         vis_table = archive.get_table("data/IDEF0/attribute_visual_datas.xml")
 
+        type_table = archive.get_table("data/IDEF0/attribute_function_types.xml")
+        func_types = type_table.rows if type_table else []
         elements = elem_table.rows if elem_table else []
         texts = text_table.rows if text_table else []
         rects = rect_table.rows if rect_table else []
@@ -1055,6 +1075,7 @@ class RSFMetamodelMapper:
                 font_name=font_name,
                 font_size=font_size,
                 font_style=font_style,
+                function_type=_function_type_of(func_types, eid),
             )
             diagram.add_activity(act)
 
@@ -1383,24 +1404,7 @@ class RSFMetamodelMapper:
         pref_table = archive.get_table("data/IDEF0/attribute_model_preferences.xml")
         vis_table = archive.get_table("data/IDEF0/attribute_visual_datas.xml")
 
-        # These tables are rewritten below; every other file in the archive
-        # is written back byte-identically (see RSFArchive.to_bytes).
-        for managed_path in (
-            "data/elements.xml",
-            "data/Core/attribute_texts.xml",
-            "data/IDEF0/attribute_rectangles.xml",
-            "data/IDEF0/attribute_colors.xml",
-            "data/IDEF0/attribute_fonts.xml",
-            "data/IDEF0/attribute_sectors.xml",
-            "data/IDEF0/attribute_sector_borders.xml",
-            "data/IDEF0/attribute_sector_points.xml",
-            "data/IDEF0/attribute_sector_properties.xml",
-            "data/Core/attribute_other_elements.xml",
-            "data/Core/attribute_hierarchicals.xml",
-            "data/IDEF0/attribute_visual_datas.xml",
-            "data/IDEF0/attribute_model_preferences.xml",
-        ):
-            archive.mark_table_dirty(managed_path)
+        type_table = archive.get_table("data/IDEF0/attribute_function_types.xml")
 
         # Elements this model owns: their old rows are replaced below. Rows
         # for any OTHER element (model tree, reports, charts, elements of
@@ -1426,11 +1430,73 @@ class RSFMetamodelMapper:
             for seg in d.segments:
                 owned_ids.add(_model_eid("sector", seg.id))
 
-        for table in (
+        # F_TYPE (one row per non-default box). An absent row means
+        # TYPE_PROCESS, so the table is only rewritten when this model's types
+        # differ from what the archive already stores - otherwise the file
+        # keeps the bytes it came with.
+        desired_types = {
+            _model_eid("activity", act.id): int(act.function_type)
+            for d in diagram.all_diagrams()
+            for act in d.activities
+            if act.function_type != FunctionType.PROCESS
+        }
+        existing_types: dict[int, int] = {}
+        for row in type_table.rows if type_table is not None else []:
+            eid = row.get("ELEMENT_ID")
+            if eid not in owned_ids:
+                continue
+            try:
+                existing_types[int(eid)] = int(row["TYPE"])
+            except (KeyError, TypeError, ValueError):
+                continue
+        types_change = desired_types != existing_types
+
+        # These tables are rewritten below; every other file in the archive
+        # is written back byte-identically (see RSFArchive.to_bytes).
+        managed_paths = [
+            "data/elements.xml",
+            "data/Core/attribute_texts.xml",
+            "data/IDEF0/attribute_rectangles.xml",
+            "data/IDEF0/attribute_colors.xml",
+            "data/IDEF0/attribute_fonts.xml",
+            "data/IDEF0/attribute_sectors.xml",
+            "data/IDEF0/attribute_sector_borders.xml",
+            "data/IDEF0/attribute_sector_points.xml",
+            "data/IDEF0/attribute_sector_properties.xml",
+            "data/Core/attribute_other_elements.xml",
+            "data/Core/attribute_hierarchicals.xml",
+            "data/IDEF0/attribute_visual_datas.xml",
+            "data/IDEF0/attribute_model_preferences.xml",
+        ]
+        if types_change:
+            managed_paths.append("data/IDEF0/attribute_function_types.xml")
+        for managed_path in managed_paths:
+            archive.mark_table_dirty(managed_path)
+
+        if type_table is None and desired_types:
+            # Archives written before this table existed get one, so a
+            # non-process box has somewhere to live.
+            type_table = RSFTable(
+                name="attribute_function_types",
+                fields=[
+                    RSFField(id=0, name="ATTRIBUTE_ID", type="BIGINT"),
+                    RSFField(id=1, name="ELEMENT_ID", type="BIGINT"),
+                    RSFField(id=2, name="TYPE", type="INTEGER"),
+                    RSFField(id=3, name="VALUE_BRANCH_ID", type="BIGINT"),
+                ],
+                rows=[],
+            )
+            archive.set_table("data/IDEF0/attribute_function_types.xml", type_table)
+            archive.mark_table_dirty("data/IDEF0/attribute_function_types.xml")
+
+        rewritten = [
             elem_table, text_table, rect_table, color_table, font_table,
             sector_table, border_table, point_table, prop_table,
             other_table, hier_table, vis_table,
-        ):
+        ]
+        if types_change:
+            rewritten.append(type_table)
+        for table in rewritten:
             if table is not None:
                 table.rows[:] = [
                     r for r in table.rows if r.get("ELEMENT_ID") not in owned_ids
@@ -1552,6 +1618,20 @@ class RSFMetamodelMapper:
                         "NAME": act.font_name,
                         "SIZE": act.font_size,
                         "STYLE": FONT_STYLE_TO_INT.get(act.font_style, 0),
+                        "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
+                    })
+                # F_TYPE: one row per non-default box. TYPE_PROCESS is what an
+                # absent row means, so writing it would edit files we did not
+                # change.
+                if (
+                    types_change
+                    and type_table is not None
+                    and act.function_type != FunctionType.PROCESS
+                ):
+                    type_table.rows.append({
+                        "ATTRIBUTE_ID": ids["F_TYPE"],
+                        "ELEMENT_ID": eid,
+                        "TYPE": int(act.function_type),
                         "VALUE_BRANCH_ID": ACTIVE_BRANCH_ID,
                     })
 
@@ -1800,6 +1880,10 @@ class RSFMetamodelMapper:
         archive.set_table("data/Core/attribute_hierarchicals.xml", mk_tbl("attribute_hierarchicals", [
             ("ATTRIBUTE_ID", "BIGINT"), ("ELEMENT_ID", "BIGINT"), ("ICON_ID", "BIGINT"),
             ("PARENT_ELEMENT_ID", "BIGINT"), ("PREVIOUS_ELEMENT_ID", "BIGINT"), ("VALUE_BRANCH_ID", "BIGINT"),
+        ]))
+        archive.set_table("data/IDEF0/attribute_function_types.xml", mk_tbl("attribute_function_types", [
+            ("ATTRIBUTE_ID", "BIGINT"), ("ELEMENT_ID", "BIGINT"), ("TYPE", "INTEGER"),
+            ("VALUE_BRANCH_ID", "BIGINT"),
         ]))
         archive.set_table("data/IDEF0/attribute_model_preferences.xml", mk_tbl("attribute_model_preferences", [
             ("ATTRIBUTE_ID", "BIGINT"), ("CHANGE_DATE", "TIMESTAMP"), ("CREATE_DATE", "TIMESTAMP"),

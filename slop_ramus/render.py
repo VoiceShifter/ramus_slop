@@ -558,6 +558,39 @@ def _paint_footer(
 # ---------------------------------------------------------------------------
 
 
+def _function_type(act: dict[str, Any]) -> Any:
+    """The box's Ramus function type, tolerating names and missing values."""
+    from slop_ramus.core.enums import FunctionType
+
+    raw = act.get("function_type")
+    if raw is None:
+        return FunctionType.PROCESS
+    try:
+        return FunctionType.from_str(raw)
+    except ValueError:
+        return FunctionType.PROCESS
+
+
+def _data_store_divider(painter: Any, act: dict[str, Any], width: float) -> float:
+    """x offset of a data store's divider.
+
+    Ramus sizes the left column to the node code it prints there, falling back
+    to 20 px when the code is empty (``DataStore.EMPTY_LEFT``).
+    """
+    node = str(act.get("node_number", "") or "")
+    if not node:
+        return min(20.0, width / 2.0)
+    painter.save()
+    try:
+        painter.setFont(
+            qfont(str(act.get("font_name", BOX_FONT_FAMILY)), NODE_FONT_SIZE)
+        )
+        code_width = float(painter.fontMetrics().horizontalAdvance(node))
+    finally:
+        painter.restore()
+    return min(max(20.0, code_width + 1.0), width / 2.0)
+
+
 def _paint_activity(
     painter: Any,
     act: dict[str, Any],
@@ -578,6 +611,26 @@ def _paint_activity(
     border_pen.setCosmetic(True)
     painter.setPen(border_pen)
     painter.drawRect(rect)
+
+    # Non-process rows get their own outline, exactly as Ramus draws them:
+    # an external reference is a box with a second rule along its top and left
+    # edges (dfd/visual/External.paint); a data store is a box divided by a
+    # vertical line whose left column holds the node code
+    # (dfd/visual/DataStore.paint). Process rows (0-4) are plain boxes.
+    from slop_ramus.core.enums import FunctionType
+
+    function_type = _function_type(act)
+    if function_type is FunctionType.EXTERNAL_REFERENCE:
+        inset = 2.0
+        painter.drawLine(
+            QPointF(x + inset, y + inset), QPointF(x + inset, y + h)
+        )
+        painter.drawLine(
+            QPointF(x + inset, y + inset), QPointF(x + w, y + inset)
+        )
+    elif function_type is FunctionType.DATA_STORE:
+        divider = _data_store_divider(painter, act, w)
+        painter.drawLine(QPointF(x + divider, y), QPointF(x + divider, y + h))
 
     font = qfont(
         str(act.get("font_name", BOX_FONT_FAMILY)),

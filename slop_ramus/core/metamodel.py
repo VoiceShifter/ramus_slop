@@ -12,6 +12,7 @@ from typing import Any
 from slop_ramus.core.enums import (
     ConnectionType,
     CrosspointType,
+    FunctionType,
     PortSide,
     TunnelType,
 )
@@ -372,13 +373,28 @@ class ActivityBox:
     font_name: str = "Arial"
     font_size: int = 12
     font_style: str = "plain"  # plain | bold | italic | bold_italic
+    # Ramus' F_TYPE (Function.TYPE_*): what the box represents. Values from
+    # EXTERNAL_REFERENCE up are not processes - they are never decomposed and
+    # carry their own outline.
+    function_type: FunctionType = FunctionType.PROCESS
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.function_type, FunctionType):
+            object.__setattr__(
+                self, "function_type", FunctionType.from_str(self.function_type)
+            )
 
     @property
     def is_decomposed(self) -> bool:
         return self.decomposition_id is not None
 
+    @property
+    def can_decompose(self) -> bool:
+        """Only process rows get a decomposition (Ramus' addLevel guard)."""
+        return self.function_type.is_process
+
     def to_dict(self) -> dict[str, Any]:
-        return {
+        d: dict[str, Any] = {
             "id": self.id,
             "node_number": self.node_number,
             "name": self.name,
@@ -391,6 +407,9 @@ class ActivityBox:
             "font_size": self.font_size,
             "font_style": self.font_style,
         }
+        if self.function_type != FunctionType.PROCESS:
+            d["function_type"] = int(self.function_type)
+        return d
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ActivityBox:
@@ -406,6 +425,7 @@ class ActivityBox:
             font_name=str(data.get("font_name", "Arial")),
             font_size=int(data.get("font_size", 12)),
             font_style=str(data.get("font_style", "plain")),
+            function_type=FunctionType.from_str(data.get("function_type", 1)),
         )
 
 

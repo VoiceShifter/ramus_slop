@@ -35,7 +35,12 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication
 
 from slop_ramus.core.decomposition import PART_SPACE, decompose_activity
-from slop_ramus.core.enums import ConnectionType, PortSide, TunnelType
+from slop_ramus.core.enums import (
+    ConnectionType,
+    FunctionType,
+    PortSide,
+    TunnelType,
+)
 from slop_ramus.core.geometry import FRectangle, Point
 from slop_ramus.core.metamodel import ActivityBox, ArrowSegment, Port
 from slop_ramus.core.router import route_arrow
@@ -54,6 +59,7 @@ ACTIVITY_FIELDS = (
     "font_name",
     "font_size",
     "font_style",
+    "function_type",
 )
 ARROW_FIELDS = (
     "text",
@@ -435,6 +441,9 @@ class LiveMcpServer(QObject):
             "font_size": box.font_size,
             "font_style": box.font_style,
             "status": box.status,
+            # Ramus F_TYPE: "process" for an ordinary box, "external_reference"
+            # or "data_store" for the rows that are never decomposed.
+            "function_type": box.function_type.name.lower(),
             "decomposition_id": box.decomposition_id,
         }
 
@@ -896,6 +905,9 @@ class LiveMcpServer(QObject):
                 font_name=str(args.get("font_name", "Arial")),
                 font_size=int(args.get("font_size", 9)),
                 font_style=str(args.get("font_style", "plain")),
+                function_type=FunctionType.from_str(
+                    args.get("function_type", FunctionType.PROCESS)
+                ),
             )
             editor.push_command(AddBoxCommand(diag, box))
             result["activity_id"] = new_id
@@ -908,12 +920,18 @@ class LiveMcpServer(QObject):
             old = {f: getattr(box, f) for f in ACTIVITY_FIELDS}
             new = dict(old)
             for field in ACTIVITY_FIELDS:
+                if field == "function_type":
+                    continue
                 value = args.get(field)
                 if value in (None, "", -1, 0) and field != "name":
                     continue
                 if value in (None, ""):
                     continue
                 new[field] = value
+            if args.get("function_type") not in (None, ""):
+                new["function_type"] = FunctionType.from_str(
+                    args["function_type"]
+                )
             commands: list[Any] = []
             if any(old[f] != new[f] for f in ACTIVITY_FIELDS):
                 commands.append(ActivityPropertiesCommand(box, old, new))
@@ -1148,6 +1166,11 @@ class LiveMcpServer(QObject):
             box = diag.find_activity(str(args["activity_id"]))
             if box is None:
                 raise ValueError(f"Unknown activity {args['activity_id']!r}.")
+            if not box.can_decompose:
+                raise ValueError(
+                    f"{box.function_type.label} rows are never decomposed "
+                    "(Ramus skips them in addLevel)."
+                )
             title = str(args.get("title", "")) or None
             child = decompose_activity(diag, box.id, child_title=title)
             editor.push_command(DecomposeCommand(diag, child, box))

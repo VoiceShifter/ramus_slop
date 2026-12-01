@@ -91,9 +91,12 @@ Keyboard:
 | `F2` / `Del` | edit / delete the selection (deleting a box removes its arrows) |
 | `Ctrl+D` / `Ctrl+Down` / `Ctrl+Up` | decompose / drill down / go up |
 | `Ctrl+E` | FIPS 183 + ICOM diagnostics for this level |
+| *Diagrams → Add External Reference / Data Store* | create a box that is not a process (own outline, never decomposed) |
 | `Ctrl+Shift+O` | outline every object that overlaps another in red |
 | `Ctrl+Shift+M` | show/hide the model tree (left dock: every level, click to open) |
 | `Ctrl+Shift+[` / `Ctrl+Shift+]` / `Ctrl+Shift+D` | detach arrow start / end / both |
+
+Double-clicking a box opens its properties, including **function type** (Ramus' `F_TYPE`: the process classifications, external reference, data store). External references are drawn with a second rule along their top and left edges and data stores with a divider, exactly as Ramus draws them; neither is ever decomposed.
 
 Double-clicking an arrow opens its properties: label text and **alternative text**, alignment, transparent background, font, colour, stroke style, the tilda, and tunnel brackets at either end.
 

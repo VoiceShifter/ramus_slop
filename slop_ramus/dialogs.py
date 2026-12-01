@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from slop_ramus.core.enums import TunnelType
+from slop_ramus.core.enums import FunctionType, TunnelType
 from slop_ramus.core.geometry import FRectangle
 from slop_ramus.core.metamodel import ActivityBox, ArrowSegment
 from slop_ramus.core.visual_geometry import LINE_STYLES
@@ -145,9 +145,18 @@ class ActivityPropertiesDialog(QDialog):
         font_layout.addWidget(self._bold_check)
         font_layout.addWidget(self._italic_check)
 
+        # Function type (Ramus' F_TYPE / FunctionType component).
+        self._type_combo = QComboBox(self)
+        for function_type in FunctionType:
+            self._type_combo.addItem(function_type.label, int(function_type))
+        self._type_combo.setCurrentIndex(
+            max(0, self._type_combo.findData(int(activity.function_type)))
+        )
+
         form = QFormLayout()
         form.addRow("Name:", self._name_edit)
         form.addRow("Node number:", self._node_edit)
+        form.addRow("Function type:", self._type_combo)
         form.addRow("Background:", colors)
         form.addRow("Font:", font_row)
 
@@ -179,6 +188,7 @@ class ActivityPropertiesDialog(QDialog):
         return {
             "name": self._name_edit.toPlainText(),
             "node_number": self._node_edit.text(),
+            "function_type": FunctionType(self._type_combo.currentData()),
             "background_color": self._bg_button.color_name(),
             "foreground_color": self._fg_button.color_name(),
             "font_name": self._font_combo.currentText(),

@@ -19,7 +19,12 @@ from typing import Any
 import pytest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from slop_ramus.core.enums import ConnectionType, PortSide, TunnelType
+from slop_ramus.core.enums import (
+    ConnectionType,
+    FunctionType,
+    PortSide,
+    TunnelType,
+)
 from slop_ramus.core.geometry import FRectangle, Point
 from slop_ramus.core.metamodel import ActivityBox, ArrowSegment, Port
 from slop_ramus.editor import EditorWindow
@@ -927,3 +932,57 @@ def test_move_arrow_cannot_detach_a_border_end(model_window) -> None:
     call(model_window.mcp, "move_arrow", arrow_id="top_border", dy=40.0)
 
     assert seg.points[0].y == pytest.approx(PART_SPACE), "border end left the edge"
+
+
+def test_add_activity_takes_a_function_type(model_window) -> None:
+    result = call(
+        model_window.mcp,
+        "add_activity",
+        name="Legacy ledger",
+        function_type="data_store",
+    )
+
+    box = model_window.active_diagram().find_activity(result["activity_id"])
+    assert box is not None
+    assert box.function_type is FunctionType.DATA_STORE
+
+
+def test_set_activity_changes_the_function_type(model_window) -> None:
+    box = model_window.active_diagram().find_activity("b1")
+    assert box is not None
+    assert box.function_type is FunctionType.PROCESS
+
+    call(model_window.mcp, "set_activity", activity_id="b1", function_type="operation")
+    assert box.function_type is FunctionType.OPERATION
+
+    # process_komplex is 0: it must not be mistaken for "keep the current one".
+    call(
+        model_window.mcp,
+        "set_activity",
+        activity_id="b1",
+        function_type="process_komplex",
+    )
+    assert box.function_type is FunctionType.PROCESS_KOMPLEX
+
+
+def test_get_model_reports_the_function_type(model_window) -> None:
+    call(model_window.mcp, "set_activity", activity_id="b1", function_type="action")
+
+    snap = call(model_window.mcp, "get_model")
+    activities = snap["diagrams"][0]["activities"]
+    reported = {a["id"]: a["function_type"] for a in activities}
+
+    assert reported["b1"] == "action"
+    assert reported["b2"] == "process"
+
+
+def test_decompose_activity_refuses_a_non_process_row(model_window) -> None:
+    call(model_window.mcp, "set_activity", activity_id="b1", function_type="external_reference")
+
+    message = call_error(
+        model_window.mcp, "decompose_activity", activity_id="b1"
+    )
+
+    assert "never decomposed" in message
+    box = model_window.active_diagram().find_activity("b1")
+    assert box is not None and box.decomposition_id is None

@@ -71,8 +71,10 @@ and a child level must conserve its parent's boundary arrows.
 Levels: `A-0` context (one box) -> `A0` -> `A1`..`A6` -> `A11`...
 
 ## Edit
-    add_activity   {name, x?, y?, width?, height?, colors?, font?}   negative x/y = next slot
-    set_activity   {activity_id, name?, width?, height?, colors?, font?}
+    add_activity   {name, x?, y?, width?, height?, colors?, font?,
+                    function_type?}                                 negative x/y = next slot
+    set_activity   {activity_id, name?, width?, height?, colors?, font?,
+                    function_type?}
     add_arrow      {name, source, target, points?, color?, stroke_style?,
                     start_tunnel?, end_tunnel?}                      routed if points omitted
     set_arrow      {arrow_id, name?, color?, points?, show_tilda?, text_x?,
@@ -88,6 +90,11 @@ Levels: `A-0` context (one box) -> `A0` -> `A1`..`A6` -> `A11`...
 
 `segment:n` slides one leg perpendicular to its own run, so the route stays
 orthogonal — the same rule as dragging it in the desktop.
+
+function_type is Ramus' F_TYPE: process_komplex / process (default) /
+process_part / operation / action draw as ordinary boxes, while
+external_reference and data_store get their own outline and are never
+decomposed (`decompose_activity` refuses them, as Ramus' addLevel does).
 
 Tunnels: "none" (default), "hard" [], "soft" (), "simple_soft". The stored
 value is not the drawn one — brackets appear only where the model allows it

@@ -16,6 +16,7 @@ from jsonschema.exceptions import ValidationError
 
 from slop_ramus.core.enums import (
     CrosspointType,
+    FunctionType,
 )
 from slop_ramus.core.geometry import FRectangle, Point
 from slop_ramus.core.metamodel import (
@@ -135,6 +136,31 @@ IDEF0_JSON_SCHEMA: dict[str, Any] = {
                 "bounds": {"$ref": "#/$defs/FRectangle"},
                 "decomposition_id": {"type": ["string", "null"]},
                 "status": {"type": "string", "default": "WORK"},
+                "function_type": {
+                    "default": 1,
+                    "description": "Ramus F_TYPE: what the box represents. "
+                    "Process classifications are drawn as ordinary boxes; "
+                    "external_reference and data_store are never decomposed.",
+                    "oneOf": [
+                        {
+                            "type": "integer",
+                            "enum": [0, 1, 2, 3, 4, 1001, 1002, 1003],
+                        },
+                        {
+                            "type": "string",
+                            "enum": [
+                                "process_komplex",
+                                "process",
+                                "process_part",
+                                "operation",
+                                "action",
+                                "external_reference",
+                                "data_store",
+                                "dfds_role",
+                            ],
+                        },
+                    ],
+                },
                 "background_color": {
                     "type": "string",
                     "pattern": "^#[0-9A-Fa-f]{6}$",
@@ -339,9 +365,9 @@ DIAGRAM_KEY_ORDER = [
     "activities", "segments", "crosspoints",
 ]
 BOX_KEY_ORDER = [
-    "id", "node_number", "name", "bounds", "status", "decomposition_id",
-    "background_color", "foreground_color", "font_name", "font_size",
-    "font_style", "style",
+    "id", "node_number", "name", "bounds", "status", "function_type",
+    "decomposition_id", "background_color", "foreground_color", "font_name",
+    "font_size", "font_style", "style",
 ]
 SEGMENT_KEY_ORDER = [
     "id", "stream_id", "stream_name", "start_port", "end_port", "points",
@@ -419,6 +445,7 @@ def activity_to_json(box: ActivityBox) -> OrderedDict:
         "name": box.name,
         "bounds": rect_to_json(box.bounds),
         "status": box.status,
+        "function_type": int(box.function_type),
         "decomposition_id": box.decomposition_id,
         "background_color": box.background_color,
         "foreground_color": box.foreground_color,
@@ -592,6 +619,7 @@ def activity_from_json(data: dict[str, Any]) -> ActivityBox:
         bounds=bounds,
         decomposition_id=data.get("decomposition_id"),
         status=str(data.get("status", "WORK")),
+        function_type=FunctionType.from_str(data.get("function_type", 1)),
         background_color=bg,
         foreground_color=fg,
         font_name=str(font_name),

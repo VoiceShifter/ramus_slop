@@ -211,9 +211,22 @@ def build_app(
             font_name: str = "Arial",
             font_size: Annotated[int, Field(strict=True, ge=4, le=72)] = 9,
             font_style: Literal["plain", "bold", "italic", "bold_italic"] = "plain",
+            function_type: Literal[
+                "process_komplex",
+                "process",
+                "process_part",
+                "operation",
+                "action",
+                "external_reference",
+                "data_store",
+            ] = "process",
         ) -> Result:
             """Add an activity box. Negative x/y place it at the next
             dominance-diagonal (staircase) slot, like the desktop's Add Box.
+
+            function_type is Ramus' F_TYPE: the process classifications are
+            drawn as ordinary boxes, "external_reference" and "data_store" get
+            their own outline and can never be decomposed.
 
             Returns the new activity_id. One undoable step.
             """
@@ -224,6 +237,7 @@ def build_app(
                 background_color=background_color,
                 foreground_color=foreground_color,
                 font_name=font_name, font_size=font_size, font_style=font_style,
+                function_type=function_type,
             )
 
         @server.tool(annotations=write)
@@ -242,9 +256,13 @@ def build_app(
             font_name: str = "",
             font_size: Annotated[int, Field(strict=True, ge=0, le=72)] = 0,
             font_style: str = "",
+            function_type: str = "",
         ) -> Result:
             """Edit an activity box. Empty strings / negative numbers keep the
-            current value, so one call can change one field or many."""
+            current value, so one call can change one field or many.
+
+            function_type takes a Ramus F_TYPE name ("process", "operation",
+            "external_reference", "data_store", ...) or its integer."""
             return await call(
                 "set_activity",
                 expected_revision=expected_revision, activity_id=activity_id,
@@ -253,6 +271,7 @@ def build_app(
                 background_color=background_color,
                 foreground_color=foreground_color,
                 font_name=font_name, font_size=font_size, font_style=font_style,
+                function_type=function_type,
             )
 
         @server.tool(annotations=write)

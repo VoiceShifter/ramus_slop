@@ -217,3 +217,60 @@ class TunnelType(IntEnum):
         if v in mapping:
             return mapping[v]
         raise ValueError(f"Unknown TunnelType representation: {value!r}")
+
+
+class FunctionType(IntEnum):
+    """What an activity box represents (Ramus' ``Function.TYPE_*``).
+
+    Values 0-4 are process classifications: Ramus draws them as ordinary
+    IDEF0 boxes and they only differ in reports. From ``TYPE_EXTERNAL_REFERENCE``
+    up the row is no longer a process: it cannot be decomposed, and it gets its
+    own outline.
+
+    The spellings are Ramus' own (``PROCESS_KOMPLEX``, not "complex") and are
+    what the .rsf table and the MCP/JSON surfaces use, so they round-trip.
+    """
+
+    PROCESS_KOMPLEX = 0
+    PROCESS = 1
+    PROCESS_PART = 2
+    OPERATION = 3
+    ACTION = 4
+    EXTERNAL_REFERENCE = 1001
+    DATA_STORE = 1002
+    DFDS_ROLE = 1003
+
+    @property
+    def is_process(self) -> bool:
+        """True for the drawable process classifications (0-4)."""
+        return self < FunctionType.EXTERNAL_REFERENCE
+
+    @property
+    def label(self) -> str:
+        """Human-readable name for the properties dialog."""
+        return {
+            FunctionType.PROCESS_KOMPLEX: "Process (complex)",
+            FunctionType.PROCESS: "Process",
+            FunctionType.PROCESS_PART: "Process part",
+            FunctionType.OPERATION: "Operation",
+            FunctionType.ACTION: "Action",
+            FunctionType.EXTERNAL_REFERENCE: "External reference",
+            FunctionType.DATA_STORE: "Data store",
+            FunctionType.DFDS_ROLE: "Role (DFDS)",
+        }[self]
+
+    @classmethod
+    def from_str(cls, value: str | int) -> "FunctionType":
+        """Parse a name ("process_part", "data-store") or an integer."""
+        if isinstance(value, FunctionType):
+            return value
+        if isinstance(value, int):
+            return cls(value)
+        v = value.strip().upper().replace("-", "_").replace(" ", "_")
+        try:
+            return cls(int(v))
+        except ValueError:
+            pass
+        if v in cls.__members__:
+            return cls[v]
+        raise ValueError(f"Unknown FunctionType representation: {value!r}")
