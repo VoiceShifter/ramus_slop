@@ -194,7 +194,9 @@ def test_data_store_draws_a_vertical_divider(qapp) -> None:
     code_width = QFontMetrics(
         qfont(BOX_FONT_FAMILY, NODE_FONT_SIZE)
     ).horizontalAdvance("A1")
-    divider = max(20.0, code_width + 1.0)
+    # DataStore.paint: the column is code_width + 1 when there is a code, and
+    # EMPTY_LEFT (20) only when there is none. Our boxes always carry a code.
+    divider = code_width + 1.0
 
     image = _sheet([_box(function_type="data_store")])
 

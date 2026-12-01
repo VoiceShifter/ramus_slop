@@ -588,47 +588,7 @@ def _data_store_divider(painter: Any, act: dict[str, Any], width: float) -> floa
         code_width = float(painter.fontMetrics().horizontalAdvance(node))
     finally:
         painter.restore()
-    return min(max(20.0, code_width + 1.0), width / 2.0)
-
-
-def ellipse_point(rect: Any, side: PortSide, fraction: float) -> Any:
-    """Point on the outline of the ellipse inscribed in ``rect``.
-
-    ``fraction`` runs 0..1 along that side of the bounding box. This is the
-    same parametric solve as ``DFDFunctionEllipse.getX``/``getY``: a DFD arrow
-    leaves from the ellipse itself, not from a rectangle edge.
-    """
-    import math
-
-    from PySide6.QtCore import QPointF
-
-    cx = rect.x() + rect.width() / 2.0
-    cy = rect.y() + rect.height() / 2.0
-    rx = rect.width() / 2.0
-    ry = rect.height() / 2.0
-    t = min(max(fraction, 0.0), 1.0)
-
-    def solve_x(y: float, left: bool) -> float:
-        ny = (y - cy) / ry if ry else 0.0
-        root = math.sqrt(max(0.0, 1.0 - ny * ny))
-        return cx + (-rx * root if left else rx * root)
-
-    def solve_y(x: float, top: bool) -> float:
-        nx = (x - cx) / rx if rx else 0.0
-        root = math.sqrt(max(0.0, 1.0 - nx * nx))
-        return cy + (-ry * root if top else ry * root)
-
-    if side is PortSide.LEFT:
-        y = rect.y() + t * rect.height()
-        return QPointF(solve_x(y, True), y)
-    if side is PortSide.RIGHT:
-        y = rect.y() + t * rect.height()
-        return QPointF(solve_x(y, False), y)
-    if side is PortSide.TOP:
-        x = rect.x() + t * rect.width()
-        return QPointF(x, solve_y(x, True))
-    x = rect.x() + t * rect.width()
-    return QPointF(x, solve_y(x, False))
+    return min(code_width + 1.0, width / 2.0)
 
 
 def _paint_activity(
