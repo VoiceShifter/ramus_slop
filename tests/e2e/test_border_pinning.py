@@ -126,3 +126,65 @@ def test_border_ends_are_drawn_to_the_frame(qapp) -> None:
         assert image.pixelColor(column, edge).red() < 128, (
             f"arrow at x={column} stops short of the bottom frame"
         )
+
+
+def test_every_border_side_is_drawn_to_the_frame(qapp) -> None:
+    """Both ends, all four sides - the projection used to skip start ends.
+
+    `diagram_to_doc` only carried `end_type`, so an arrow whose border end was
+    its start (every top input and left input) kept the PART_SPACE gap, while
+    right/bottom outputs reached the frame.
+    """
+    from PySide6.QtGui import QImage, QPainter
+
+    from slop_ramus.render import paint_sheet, sheet_metrics
+
+    width, height = 800.0, 555.0
+    metrics = sheet_metrics(width, height)
+    top = metrics.client_y
+    bottom = metrics.client_y + metrics.client_h
+    doc = {
+        "activities": [],
+        "arrows": [
+            {   # input from the LEFT: border end is the start
+                "name": "left-in",
+                "points": [[7.0, 180.0], [300.0, 180.0]],
+                "start_type": "border", "start_side": "left",
+                "end_type": "activity", "end_side": "left",
+            },
+            {   # control from the TOP: border end is the start
+                "name": "top-in",
+                "points": [[320.0, 7.0], [320.0, 300.0]],
+                "start_type": "border", "start_side": "top",
+                "end_type": "activity", "end_side": "top",
+            },
+            {   # output to the RIGHT: border end is the end
+                "name": "right-out",
+                "points": [[500.0, 200.0], [793.0, 200.0]],
+                "start_type": "activity", "start_side": "right",
+                "end_type": "border", "end_side": "right",
+            },
+            {   # mechanism from the BOTTOM: start, pinned PART_SPACE inside
+                "name": "bottom-in",
+                "points": [[420.0, 437.0], [420.0, 300.0]],
+                "start_type": "border", "start_side": "bottom",
+                "end_type": "activity", "end_side": "bottom",
+            },
+        ],
+    }
+    image = QImage(int(width), int(height), QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(0xFFFFFFFF)
+    painter = QPainter(image)
+    try:
+        paint_sheet(painter, doc, width, height)
+    finally:
+        painter.end()
+
+    def ink(x: int, y: int) -> bool:
+        return image.pixelColor(x, y).red() < 128
+
+    # Client-area points are drawn below the title block, hence the offset.
+    assert ink(1, int(180 + top)), "left input stops short of the frame"
+    assert ink(320, int(top + 2)), "top control stops short of the frame"
+    assert ink(int(width) - 2, int(200 + top)), "right output stops short"
+    assert ink(420, int(bottom - 2)), "bottom mechanism stops short of the frame"

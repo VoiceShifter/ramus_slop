@@ -767,7 +767,8 @@ def _project_border_end(
     arr: dict[str, Any],
     pts: list[Point],
     width: float,
-    client_h_bottom: float,
+    top_y: float,
+    bottom_y: float,
 ) -> None:
     """Extend a border-attached end out to the frame.
 
@@ -781,7 +782,7 @@ def _project_border_end(
 
     tolerance = PART_SPACE + 8.0
 
-    def snap(point: Point, end_key: str, side_key: str, first: bool) -> Point:
+    def snap(point: Point, end_key: str, side_key: str) -> Point:
         if str(arr.get(end_key) or "") != "border":
             return point
         side = str(arr.get(side_key) or "").lower()
@@ -789,14 +790,16 @@ def _project_border_end(
             return Point(0.0, point.y)
         if side == "right" and point.x >= width - tolerance:
             return Point(width, point.y)
-        if side == "top" and point.y - 0.0 <= tolerance + 0.0 and first:
-            return Point(point.x, 0.0)
-        if side == "bottom" and abs(point.y - client_h_bottom) <= tolerance:
-            return Point(point.x, client_h_bottom)
+        # The client area starts below the title block: its top edge is
+        # ``top_y``, not the sheet's y=0, and its bottom is ``bottom_y``.
+        if side == "top" and abs(point.y - top_y) <= tolerance:
+            return Point(point.x, top_y)
+        if side == "bottom" and abs(point.y - bottom_y) <= tolerance:
+            return Point(point.x, bottom_y)
         return point
 
-    pts[0] = snap(pts[0], "start_type", "start_side", True)
-    pts[-1] = snap(pts[-1], "end_type", "end_side", False)
+    pts[0] = snap(pts[0], "start_type", "start_side")
+    pts[-1] = snap(pts[-1], "end_type", "end_side")
 
 
 def _paint_arrow(
@@ -821,7 +824,7 @@ def _paint_arrow(
     if len(pts) < 2:
         return
     if width is not None and client_h is not None:
-        _project_border_end(arr, pts, width, client_h + dy)
+        _project_border_end(arr, pts, width, dy, dy + client_h)
 
     color = QColor(str(arr.get("color", BLACK)))
     # Draw the whole shaft as ONE polyline. Stroking each segment with its

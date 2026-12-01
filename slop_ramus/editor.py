@@ -339,6 +339,7 @@ def diagram_to_doc(
                 "source": _port_to_doc_endpoint(s.start_port, diag),
                 "target": _port_to_doc_endpoint(s.end_port, diag),
                 "points": [p.to_list() for p in s.points],
+                "start_type": s.start_port.connection_type.name.lower(),
                 "end_type": s.end_port.connection_type.name.lower(),
                 # Tunnel brackets are per end; the renderer needs the type
                 # and the face it sits on to orient the brackets.
