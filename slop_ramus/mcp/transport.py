@@ -211,6 +211,7 @@ def build_app(
             font_name: str = "Arial",
             font_size: Annotated[int, Field(strict=True, ge=4, le=72)] = 9,
             font_style: Literal["plain", "bold", "italic", "bold_italic"] = "plain",
+            decomposition_type: Literal["idef0", "dfd", "dfds"] = "idef0",
             function_type: Literal[
                 "process_komplex",
                 "process",
@@ -237,7 +238,7 @@ def build_app(
                 background_color=background_color,
                 foreground_color=foreground_color,
                 font_name=font_name, font_size=font_size, font_style=font_style,
-                function_type=function_type,
+                function_type=function_type, decomposition_type=decomposition_type,
             )
 
         @server.tool(annotations=write)
@@ -257,6 +258,7 @@ def build_app(
             font_size: Annotated[int, Field(strict=True, ge=0, le=72)] = 0,
             font_style: str = "",
             function_type: str = "",
+            decomposition_type: str = "",
         ) -> Result:
             """Edit an activity box. Empty strings / negative numbers keep the
             current value, so one call can change one field or many.
@@ -271,7 +273,7 @@ def build_app(
                 background_color=background_color,
                 foreground_color=foreground_color,
                 font_name=font_name, font_size=font_size, font_style=font_style,
-                function_type=function_type,
+                function_type=function_type, decomposition_type=decomposition_type,
             )
 
         @server.tool(annotations=write)
@@ -431,18 +433,39 @@ def build_app(
             )
 
         @server.tool(annotations=write)
+        async def set_level_type(
+            expected_revision: Revision,
+            node: str,
+            level_type: Literal["idef0", "dfd", "dfds"],
+        ) -> Result:
+            """Change the notation of a level: IDEF0, DFD or DFDS.
+
+            The notation belongs to the decomposed function (Ramus stores it
+            per function), so it is set there too; the root level carries its
+            own. One undoable step. On a DFD level processes are drawn as
+            ellipses, arrows meet the arc, and FIPS 183 / ICOM rules do not
+            apply.
+            """
+            return await call(
+                "set_level_type",
+                expected_revision=expected_revision, node=node,
+                level_type=level_type,
+            )
+
+        @server.tool(annotations=write)
         async def decompose_activity(
             expected_revision: Revision,
             activity_id: str,
             node: str = "",
             title: str = "",
+            decomposition_type: str = "",
         ) -> Result:
             """Create a child diagram for an activity, transferring its
             boundary arrows as 30px stubs. Returns the child node index."""
             return await call(
                 "decompose_activity",
                 expected_revision=expected_revision, activity_id=activity_id,
-                node=node, title=title,
+                node=node, title=title, decomposition_type=decomposition_type,
             )
 
         @server.tool(annotations=write)

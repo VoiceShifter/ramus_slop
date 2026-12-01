@@ -986,3 +986,75 @@ def test_decompose_activity_refuses_a_non_process_row(model_window) -> None:
     assert "never decomposed" in message
     box = model_window.active_diagram().find_activity("b1")
     assert box is not None and box.decomposition_id is None
+
+
+# ---------------------------------------------------------------------------
+# DFD / level notation
+# ---------------------------------------------------------------------------
+
+
+def test_set_level_type_switches_the_level_to_dfd(model_window) -> None:
+    diag = model_window.active_diagram()
+    assert diag.decomposition_type.name.lower() == "idef0"
+
+    call(model_window.mcp, "set_level_type", node=diag.node_index or "A0", level_type="dfd")
+
+    assert diag.decomposition_type.name.lower() == "dfd"
+    snap = call(model_window.mcp, "get_diagram", node=diag.node_index or "A0")
+    assert snap["decomposition_type"] == "dfd"
+
+    model_window.undo()
+    assert diag.decomposition_type.name.lower() == "idef0"
+
+
+def test_add_activity_can_create_a_dfd_level_box(model_window) -> None:
+    diag = model_window.active_diagram()
+    before = len(diag.activities)
+
+    result = call(
+        model_window.mcp,
+        "add_activity",
+        name="Validate order",
+        decomposition_type="dfd",
+    )
+
+    assert len(diag.activities) == before + 1
+    box = diag.find_activity(result["activity_id"])
+    assert box is not None
+    assert box.decomposition_type.name.lower() == "dfd"
+
+
+def test_set_activity_changes_the_notation_as_an_enum(model_window) -> None:
+    call(
+        model_window.mcp,
+        "set_activity",
+        activity_id="b1",
+        decomposition_type="dfds",
+    )
+    box = model_window.active_diagram().find_activity("b1")
+    assert box is not None
+    assert box.decomposition_type.name.lower() == "dfds"
+
+
+def test_decompose_activity_creates_a_dfd_child(model_window) -> None:
+    result = call(
+        model_window.mcp,
+        "decompose_activity",
+        activity_id="b1",
+        decomposition_type="dfd",
+    )
+    child = model_window.active_diagram().find_diagram(result["child_id"])
+    assert child is not None
+    assert child.decomposition_type.name.lower() == "dfd"
+
+
+def test_validate_skips_idef0_rules_on_a_dfd_level(model_window) -> None:
+    diag = model_window.active_diagram()
+    call(model_window.mcp, "set_level_type", node=diag.node_index or "A0", level_type="dfd")
+
+    report = call(model_window.mcp, "validate", node=diag.node_index or "A0")
+
+    entry = report["reports"][0]
+    assert entry["valid"] is True
+    assert [i["code"] for i in entry["issues"]] == ["NOT_IDEF0_LEVEL"]
+    assert "icom_balance" not in entry

@@ -117,3 +117,61 @@ def test_click_inside_the_ellipse_hits_but_the_corner_does_not(qapp, monkeypatch
         assert canvas._activity_at(Point(105.0, 105.0)) is None, "corner is outside the ellipse"
     finally:
         win.mcp.stop()
+
+
+def test_arc_point_lies_on_the_ellipse(qapp) -> None:
+    """Arrows meet the arc at the drop position, not the face centre."""
+    from slop_ramus.core.geometry import FRectangle, Point
+    from slop_ramus.editor import ellipse_arc_point
+
+    b = FRectangle(100.0, 100.0, 200.0, 120.0)
+    cx, cy, rx, ry = 200.0, 160.0, 100.0, 60.0
+    for side, drop in (
+        (PortSide.LEFT, Point(0.0, 130.0)),
+        (PortSide.RIGHT, Point(400.0, 190.0)),
+        (PortSide.TOP, Point(150.0, 0.0)),
+        (PortSide.BOTTOM, Point(260.0, 400.0)),
+    ):
+        p = ellipse_arc_point(b, side, drop)
+        nx = (p.x - cx) / rx
+        ny = (p.y - cy) / ry
+        assert abs(nx * nx + ny * ny - 1.0) < 1e-6, (side, p)
+        # The along-side coordinate follows the drop, so it is not the
+        # cardinal point of the bounding box.
+        if side in (PortSide.LEFT, PortSide.RIGHT):
+            assert p.y != cy
+        else:
+            assert p.x != cx
+
+
+def test_arrow_attaches_on_the_arc_of_a_dfd_process(qapp, monkeypatch) -> None:
+    from PySide6.QtWidgets import QMessageBox
+
+    from slop_ramus.core.geometry import FRectangle, Point
+    from slop_ramus.core.metamodel import ActivityBox
+    from slop_ramus.editor import EditorWindow
+
+    monkeypatch.setattr(
+        QMessageBox,
+        "critical",
+        staticmethod(lambda *a, **k: QMessageBox.StandardButton.Ok),
+    )
+    win = EditorWindow()
+    try:
+        diag = win.active_diagram()
+        diag.decomposition_type = DiagramType.DFD
+        diag.add_activity(
+            ActivityBox("p1", "1", "Validate order", FRectangle(100, 100, 200, 120))
+        )
+        canvas = win.canvas
+        box = diag.activities[0]
+
+        point = canvas._attach_point(box, PortSide.RIGHT, Point(400.0, 200.0))
+
+        nx = (point.x - 200.0) / 100.0
+        ny = (point.y - 160.0) / 60.0
+        assert abs(nx * nx + ny * ny - 1.0) < 1e-6, "attachment is off the arc"
+        assert point.y == pytest.approx(200.0), "drop position should be kept"
+        assert point.x == pytest.approx(274.54, abs=0.1)
+    finally:
+        win.mcp.stop()

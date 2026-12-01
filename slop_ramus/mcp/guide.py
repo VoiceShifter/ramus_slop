@@ -86,6 +86,7 @@ Levels: `A-0` context (one box) -> `A0` -> `A1`..`A6` -> `A11`...
     detach_arrow_end {arrow_id, end: "start"|"end"|"both"}            retracts to a stub
     delete_activity / delete_arrow
     decompose_activity {activity_id, title?}   returns the new node index
+    set_level_type {node, level_type: idef0|dfd|dfds}       notation of a level
     undo / redo · set_view {node?, select?, zoom?, pan?, fit?}
 
 `segment:n` slides one leg perpendicular to its own run, so the route stays
@@ -95,6 +96,10 @@ function_type is Ramus' F_TYPE: process_komplex / process (default) /
 process_part / operation / action draw as ordinary boxes, while
 external_reference and data_store get their own outline and are never
 decomposed (`decompose_activity` refuses them, as Ramus' addLevel does).
+
+Levels: a skill can be IDEF0 or DFD. On a DFD level processes are ellipses,
+arrows meet the arc, and FIPS 183 / ICOM checks are skipped (validate says so).
+`decompose_activity` takes decomposition_type to create the child as dfd.
 
 Tunnels: "none" (default), "hard" [], "soft" (), "simple_soft". The stored
 value is not the drawn one — brackets appear only where the model allows it

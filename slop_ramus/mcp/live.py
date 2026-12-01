@@ -483,6 +483,7 @@ class LiveMcpServer(QObject):
         return {
             "id": diag.id,
             "title": diag.title,
+            "decomposition_type": diag.decomposition_type.name.lower(),
             "node_index": diag.node_index,
             "parent_activity_id": diag.parent_activity_id,
             "width": diag.width,
@@ -609,7 +610,7 @@ class LiveMcpServer(QObject):
                     "valid": report.is_valid,
                     "issues": report.issues,
                 }
-                if parent is not None:
+                if parent is not None and diag.decomposition_type is DiagramType.IDEF0:
                     entry["icom_balance"] = validate_icom_balance(
                         parent, diag, parent_activity_id=diag.parent_activity_id
                     ).to_dict()
@@ -911,6 +912,9 @@ class LiveMcpServer(QObject):
                 function_type=FunctionType.from_str(
                     args.get("function_type", FunctionType.PROCESS)
                 ),
+                decomposition_type=DiagramType.from_str(
+                    str(args.get("decomposition_type", "idef0"))
+                ),
             )
             editor.push_command(AddBoxCommand(diag, box))
             result["activity_id"] = new_id
@@ -923,7 +927,7 @@ class LiveMcpServer(QObject):
             old = {f: getattr(box, f) for f in ACTIVITY_FIELDS}
             new = dict(old)
             for field in ACTIVITY_FIELDS:
-                if field == "function_type":
+                if field in ("function_type", "decomposition_type"):
                     continue
                 value = args.get(field)
                 if value in (None, "", -1, 0) and field != "name":
@@ -934,6 +938,10 @@ class LiveMcpServer(QObject):
             if args.get("function_type") not in (None, ""):
                 new["function_type"] = FunctionType.from_str(
                     args["function_type"]
+                )
+            if args.get("decomposition_type") not in (None, ""):
+                new["decomposition_type"] = DiagramType.from_str(
+                    args["decomposition_type"]
                 )
             commands: list[Any] = []
             if any(old[f] != new[f] for f in ACTIVITY_FIELDS):
@@ -1169,6 +1177,22 @@ class LiveMcpServer(QObject):
             )
             result["arrow_id"] = seg.id
 
+        elif operation == "set_level_type":
+            from slop_ramus.editor import SetLevelTypeCommand
+
+            target = self._resolve(editor, str(args.get("node", "")))
+            value = DiagramType.from_str(str(args.get("level_type", "")))
+            box = None
+            if target.parent_activity_id:
+                for candidate in editor._root.all_diagrams():
+                    found = candidate.find_activity(str(target.parent_activity_id))
+                    if found is not None:
+                        box = found
+                        break
+            editor.push_command(SetLevelTypeCommand(target, box, value))
+            result["node"] = target.node_index
+            result["decomposition_type"] = value.name.lower()
+
         elif operation == "decompose_activity":
             box = diag.find_activity(str(args["activity_id"]))
             if box is None:
@@ -1179,6 +1203,12 @@ class LiveMcpServer(QObject):
                     "(Ramus skips them in addLevel)."
                 )
             title = str(args.get("title", "")) or None
+            if args.get("decomposition_type"):
+                # The notation lives on the decomposed function, so set it
+                # before the level exists and the child inherits it.
+                box.decomposition_type = DiagramType.from_str(
+                    str(args["decomposition_type"])
+                )
             child = decompose_activity(diag, box.id, child_title=title)
             editor.push_command(DecomposeCommand(diag, child, box))
             result["node"] = child.node_index

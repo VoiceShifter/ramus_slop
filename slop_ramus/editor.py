@@ -661,6 +661,36 @@ def project_onto_face(p: Point, b: FRectangle, side: PortSide) -> Point:
     return Point(b.right, min(max(p.y, b.top), b.bottom))
 
 
+def ellipse_arc_point(b: FRectangle, side: PortSide, p: Point) -> Point:
+    """Where an arrow meets an ellipse, near ``p``, on the given side.
+
+    Ramus stores the sector endpoint on the ellipse itself
+    (``DFDFunctionEllipse.getX``/``getY``), so an arrow can leave anywhere on
+    the arc instead of from the four cardinal points of the bounding box.
+    """
+    import math
+
+    cx = b.x + b.width / 2.0
+    cy = b.y + b.height / 2.0
+    rx = b.width / 2.0
+    ry = b.height / 2.0
+    if rx <= 0.0 or ry <= 0.0:
+        return project_onto_face(p, b, side)
+
+    if side in (PortSide.LEFT, PortSide.RIGHT):
+        y = min(max(p.y, b.top), b.bottom)
+        ny = (y - cy) / ry
+        root = math.sqrt(max(0.0, 1.0 - ny * ny))
+        x = cx + (-rx * root if side is PortSide.LEFT else rx * root)
+        return Point(x, y)
+
+    x = min(max(p.x, b.left), b.right)
+    nx = (x - cx) / rx
+    root = math.sqrt(max(0.0, 1.0 - nx * nx))
+    y = cy + (-ry * root if side is PortSide.TOP else ry * root)
+    return Point(x, y)
+
+
 def find_nearest_port_hotspot(
     pt: Point, b: FRectangle, max_radius: float = HOTSPOT_RADIUS
 ) -> tuple[PortSide, Point] | None:
@@ -986,6 +1016,7 @@ class ActivityPropertiesCommand(GUICommand):
         "font_size",
         "font_style",
         "function_type",
+        "decomposition_type",
     )
 
     def __init__(
@@ -1004,6 +1035,7 @@ class ActivityPropertiesCommand(GUICommand):
         self.box.font_size = values["font_size"]
         self.box.font_style = values["font_style"]
         self.box.function_type = values["function_type"]
+        self.box.decomposition_type = values["decomposition_type"]
 
     def execute(self) -> None:
         self._apply(self.new)
@@ -1363,6 +1395,27 @@ class CreateJunctionCommand(GUICommand):
         self.moving_seg.end_port = self.old_moving_end
 
 
+class SetLevelTypeCommand(GUICommand):
+    """Change the notation of a level (IDEF0 / DFD / DFDS) as one undo step."""
+
+    def __init__(self, diagram: Diagram, box: ActivityBox | None, value: Any) -> None:
+        self.diagram = diagram
+        self.box = box
+        self.old_diagram = diagram.decomposition_type
+        self.old_box = box.decomposition_type if box is not None else None
+        self.new = value
+
+    def execute(self) -> None:
+        self.diagram.decomposition_type = self.new
+        if self.box is not None:
+            self.box.decomposition_type = self.new
+
+    def undo(self) -> None:
+        self.diagram.decomposition_type = self.old_diagram
+        if self.box is not None and self.old_box is not None:
+            self.box.decomposition_type = self.old_box
+
+
 class DecomposeCommand(GUICommand):
     def __init__(self, parent: Diagram, child: Diagram, box: ActivityBox) -> None:
         self.parent = parent
@@ -1447,6 +1500,22 @@ class DiagnosticEngine:
         diagram: Diagram, parent_diagram: Diagram | None = None
     ) -> DiagnosticReport:
         issues: list[dict[str, Any]] = []
+
+        # FIPS 183 and ICOM are IDEF0 rules: a DFD/DFDS level has no ICOM
+        # sides and no 3-6 box rule, so validating it that way produced
+        # nothing but false alarms. Report the fact instead.
+        if diagram.decomposition_type is not DiagramType.IDEF0:
+            issues.append(
+                {
+                    "code": "NOT_IDEF0_LEVEL",
+                    "severity": "INFO",
+                    "message": (
+                        f"{diagram.decomposition_type.label} level: FIPS 183 and "
+                        "ICOM rules do not apply"
+                    ),
+                }
+            )
+            return DiagnosticReport(issues)
 
         if diagram.node_index != "A-0":
             count = len(diagram.activities)
@@ -1640,6 +1709,16 @@ class EditorCanvas(QWidget):
                     best = seg
         return best
 
+    def _attach_point(self, box: ActivityBox, side: PortSide, p: Point) -> Point:
+        """Where an arrow meets ``box``: its outline, whatever the shape is."""
+        diag = self._win.active_diagram()
+        if (
+            diag.decomposition_type is DiagramType.DFD
+            and box.function_type.is_process
+        ):
+            return ellipse_arc_point(box.bounds, side, p)
+        return project_onto_face(p, box.bounds, side)
+
     def _hotspot_at(self, p: Point) -> tuple[ActivityBox, PortSide, Point] | None:
         diag = self._win.active_diagram()
         best: tuple[ActivityBox, PortSide, Point] | None = None
@@ -1651,7 +1730,7 @@ class EditorCanvas(QWidget):
                 d = p.distance_to(hpt)
                 if d <= best_dist:
                     best_dist = d
-                    best = (box, side, hpt)
+                    best = (box, side, self._attach_point(box, side, p))
         return best
 
     def _handle_at(self, p: Point, bounds: FRectangle) -> str | None:
@@ -1948,7 +2027,7 @@ class EditorCanvas(QWidget):
                 # Attach where the user actually dropped, not the face centre
                 # (the original Ramus lets you position the arrow entry point
                 # anywhere along the face).
-                return box, side, project_onto_face(p, box.bounds, side)
+                return box, side, self._attach_point(box, side, p)
         strip = self._border_strip_at(p)
         if strip is not None:
             diag = self._win.active_diagram()
@@ -2651,8 +2730,8 @@ class EditorCanvas(QWidget):
             if box is not None:
                 found = find_nearest_port_hotspot(p, box.bounds, float("inf"))
                 if found is not None:
-                    side, hpt = found
-                    self._mode_src = (box.id, side, hpt)
+                    side, _hpt = found
+                    self._mode_src = (box.id, side, self._attach_point(box, side, p))
                     self._arrow_cur = p
                     self._win.select(box.id)
                     self.update()
@@ -3139,7 +3218,7 @@ class EditorCanvas(QWidget):
             # Attach where the user released, not the face centre — the
             # original Ramus positions the arrow entry anywhere along the
             # face, so arrows can be routed to avoid other boxes.
-            tgt_pt = project_onto_face(release, tgt_box.bounds, tgt_side)
+            tgt_pt = self._attach_point(tgt_box, tgt_side, release)
             if src_side == PortSide.RIGHT:
                 # Output: source -> target (arrowhead lands on the target).
                 start_port = Port(
@@ -3401,7 +3480,7 @@ class EditorCanvas(QWidget):
             if found is None:
                 return
             tgt_side = found[0]
-        tgt_pt = project_onto_face(p, tgt_box.bounds, tgt_side)
+        tgt_pt = self._attach_point(tgt_box, tgt_side, p)
         if side == PortSide.RIGHT:
             self._spawn_segment(
                 diag,
@@ -3826,6 +3905,7 @@ class EditorWindow(QMainWindow):
                 "font_size": box.font_size,
                 "font_style": box.font_style,
                 "function_type": box.function_type,
+                "decomposition_type": box.decomposition_type,
             }
             dlg = ActivityPropertiesDialog(self, box)
             if dlg.exec() == QDialog.DialogCode.Accepted:

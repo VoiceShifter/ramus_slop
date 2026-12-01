@@ -30,6 +30,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 from slop_ramus.core.enums import (
     ConnectionType,
     CrosspointType,
+    DiagramType,
     FunctionType,
     PortSide,
     TunnelType,
@@ -1146,6 +1147,7 @@ class _StubActivityDialog:
             "font_size": 14,
             "font_style": "bold",
             "function_type": FunctionType.OPERATION,
+            "decomposition_type": DiagramType.DFD,
         }
 
 

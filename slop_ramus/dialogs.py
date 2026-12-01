@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from slop_ramus.core.enums import FunctionType, TunnelType
+from slop_ramus.core.enums import DiagramType, FunctionType, TunnelType
 from slop_ramus.core.geometry import FRectangle
 from slop_ramus.core.metamodel import ActivityBox, ArrowSegment
 from slop_ramus.core.visual_geometry import LINE_STYLES
@@ -153,10 +153,25 @@ class ActivityPropertiesDialog(QDialog):
             max(0, self._type_combo.findData(int(activity.function_type)))
         )
 
+        # Notation of this function's decomposition (Ramus keeps it per
+        # function: DIAGRAM_TYPE_IDEF0 / _DFD / _DFDS).
+        self._decomp_combo = QComboBox(self)
+        for diagram_type in DiagramType:
+            self._decomp_combo.addItem(diagram_type.label, diagram_type.name.lower())
+        self._decomp_combo.setCurrentIndex(
+            max(
+                0,
+                self._decomp_combo.findData(
+                    activity.decomposition_type.name.lower()
+                ),
+            )
+        )
+
         form = QFormLayout()
         form.addRow("Name:", self._name_edit)
         form.addRow("Node number:", self._node_edit)
         form.addRow("Function type:", self._type_combo)
+        form.addRow("Shows as level:", self._decomp_combo)
         form.addRow("Background:", colors)
         form.addRow("Font:", font_row)
 
@@ -189,6 +204,9 @@ class ActivityPropertiesDialog(QDialog):
             "name": self._name_edit.toPlainText(),
             "node_number": self._node_edit.text(),
             "function_type": FunctionType(self._type_combo.currentData()),
+            "decomposition_type": DiagramType.from_str(
+                str(self._decomp_combo.currentData())
+            ),
             "background_color": self._bg_button.color_name(),
             "foreground_color": self._fg_button.color_name(),
             "font_name": self._font_combo.currentText(),
