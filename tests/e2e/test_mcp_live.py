@@ -1245,3 +1245,23 @@ def test_break_arrow_bends_the_nearest_run(model_window) -> None:
 
     model_window.undo()
     assert [(p.x, p.y) for p in seg.points] == before
+
+
+def test_duplicate_activity_copies_style_and_offsets(model_window) -> None:
+    call(model_window.mcp, "set_activity", activity_id="b1", status="draft")
+    source = model_window.active_diagram().find_activity("b1")
+    assert source is not None
+
+    result = call(model_window.mcp, "duplicate_activity", activity_id="b1", dx=30, dy=40)
+
+    clone = model_window.active_diagram().find_activity(result["activity_id"])
+    assert clone is not None
+    assert clone.name == "Receive Order copy"
+    assert (clone.bounds.x, clone.bounds.y) == (
+        source.bounds.x + 30, source.bounds.y + 40,
+    )
+    assert clone.font_name == source.font_name
+    assert clone.decomposition_type is source.decomposition_type
+
+    model_window.undo()
+    assert model_window.active_diagram().find_activity(result["activity_id"]) is None

@@ -1283,6 +1283,38 @@ class LiveMcpServer(QObject):
             result["arrow_id"] = seg.id
             result["points"] = [[p.x, p.y] for p in seg.points]
 
+        elif operation == "duplicate_activity":
+            from slop_ramus.editor import AddBoxCommand
+
+            target = self._resolve(editor, str(args.get("node", "")))
+            source = target.find_activity(str(args.get("activity_id", "")))
+            if source is None:
+                raise ValueError(f"Unknown activity {args.get('activity_id')!r}.")
+            dx = float(args.get("dx", 20.0))
+            dy = float(args.get("dy", 20.0))
+            new_id = self._unique_id(editor, target, "a")
+            clone = ActivityBox(
+                id=new_id,
+                node_number=str(
+                    args.get("node_number") or f"A{len(target.activities) + 1}"
+                ),
+                name=str(args.get("name") or f"{source.name} copy"),
+                bounds=FRectangle(
+                    source.bounds.x + dx, source.bounds.y + dy,
+                    source.bounds.width, source.bounds.height,
+                ),
+                background_color=source.background_color,
+                foreground_color=source.foreground_color,
+                font_name=source.font_name,
+                font_size=source.font_size,
+                font_style=source.font_style,
+                function_type=source.function_type,
+                decomposition_type=source.decomposition_type,
+            )
+            editor.push_command(AddBoxCommand(target, clone))
+            result["node"] = target.node_index
+            result["activity_id"] = new_id
+
         elif operation == "move_activities":
             from slop_ramus.editor import CompositeCommand, MoveBoxCommand
 

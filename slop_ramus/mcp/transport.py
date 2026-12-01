@@ -478,6 +478,27 @@ def build_app(
                 "fit_boxes", expected_revision=expected_revision, node=node
             )
 
+        @server.tool(annotations=write)
+        async def duplicate_activity(
+            expected_revision: Revision,
+            activity_id: str,
+            node: str = "",
+            name: str = "",
+            node_number: str = "",
+            dx: float = 20.0,
+            dy: float = 20.0,
+        ) -> Result:
+            """Copy a box (style, function type, notation) at an offset.
+
+            Returns the new activity_id; one undoable step. Arrows are not
+            copied - connect the clone with add_arrow.
+            """
+            return await call(
+                "duplicate_activity",
+                expected_revision=expected_revision, activity_id=activity_id,
+                node=node, name=name, node_number=node_number, dx=dx, dy=dy,
+            )
+
         @server.tool(annotations=read)
         async def get_activity(
             activity_id: str,
