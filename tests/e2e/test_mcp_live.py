@@ -904,3 +904,26 @@ def test_move_arrow_leaves_a_bent_arrows_label_alone(model_window) -> None:
     still = seg.text_bounds
     assert still is not None
     assert (still.x, still.y) == (before.x, before.y)
+
+def test_move_arrow_cannot_detach_a_border_end(model_window) -> None:
+    """A border-attached end slides along its edge, never off it."""
+    from slop_ramus.core.decomposition import PART_SPACE
+    from slop_ramus.core.enums import ConnectionType, PortSide
+    from slop_ramus.core.metamodel import ArrowSegment, Port
+
+    diag = model_window.active_diagram()
+    seg = ArrowSegment(
+        "top_border",
+        "st_top",
+        "Control",
+        Port(PortSide.TOP, ConnectionType.BORDER),
+        Port(PortSide.TOP, ConnectionType.FUNCTION, activity_id="b1"),
+        points=[Point(310.0, PART_SPACE), Point(310.0, 100.0)],
+        text="Control",
+    )
+    diag.add_segment(seg)
+    model_window.modelChanged.emit()
+
+    call(model_window.mcp, "move_arrow", arrow_id="top_border", dy=40.0)
+
+    assert seg.points[0].y == pytest.approx(PART_SPACE), "border end left the edge"

@@ -1149,11 +1149,15 @@ class RSFMetamodelMapper:
                 s_borders_start,
                 pt_coord=pt_objs[0] if pt_objs else None,
                 is_start=True,
+                sheet_width=diagram.width,
+                sheet_height=diagram.height,
             )
             p_end = cls._make_port(
                 s_borders_end,
                 pt_coord=pt_objs[-1] if pt_objs else None,
                 is_start=False,
+                sheet_width=diagram.width,
+                sheet_height=diagram.height,
             )
 
             # Stream linkage
@@ -1261,6 +1265,8 @@ class RSFMetamodelMapper:
         border_rows: Sequence[dict[str, Any]],
         pt_coord: Point | None = None,
         is_start: bool = True,
+        sheet_width: float = 800.0,
+        sheet_height: float = 555.0,
     ) -> Port:
         if not border_rows:
             return Port(side=PortSide.RIGHT if is_start else PortSide.LEFT, connection_type=ConnectionType.BORDER)
@@ -1287,18 +1293,44 @@ class RSFMetamodelMapper:
                 crosspoint_id=str(cid) if cid != -1 else None,
                 tunnel_type=tunnel,
             )
-        elif bt == 0 or (ft == -1 and fid == -1 and bt != 2):
-            # Border connection
+        elif (
+            bt in (0, 1, 2, 3)
+            or (ft == -1 and fid == -1 and cid == -1)
+        ):
+            # Border connection. The side comes from the stored border type
+            # when the file sets it (right=0, bottom=1, left=2, top=3); older
+            # files leave it at its default, so fall back to the geometry.
+            # (The old condition excluded bt == 2, i.e. every left border,
+            # and treated those pins as junctions instead.)
             side = PortSide.LEFT if is_start else PortSide.RIGHT
+            by_type = {0: PortSide.RIGHT, 1: PortSide.BOTTOM, 2: PortSide.LEFT, 3: PortSide.TOP}
+            snapped = False
             if pt_coord is not None:
-                if pt_coord.x <= 50.0:
-                    side = PortSide.LEFT
-                elif pt_coord.x >= 750.0:
-                    side = PortSide.RIGHT
-                elif pt_coord.y <= 50.0:
-                    side = PortSide.TOP
-                elif pt_coord.y >= 500.0:
-                    side = PortSide.BOTTOM
+                # Border pins sit PART_SPACE inside their edge, and the bottom
+                # edge is the CLIENT bottom - the footer band is not part of
+                # the drawing area. A fixed `y >= 500` test therefore missed
+                # bottom-border arrows on a 555-high sheet (client_h = 444)
+                # and reported them as left-border arrows.
+                from slop_ramus.core.decomposition import PART_SPACE
+                from slop_ramus.render import sheet_metrics
+
+                client_h = sheet_metrics(sheet_width, sheet_height).client_h
+                distances = (
+                    (pt_coord.x, PortSide.LEFT),
+                    (sheet_width - pt_coord.x, PortSide.RIGHT),
+                    (pt_coord.y, PortSide.TOP),
+                    (client_h - pt_coord.y, PortSide.BOTTOM),
+                )
+                distance, nearest = min(distances, key=lambda item: item[0])
+                if distance <= PART_SPACE + 8.0:
+                    # Geometry wins: real files carry BORDER_TYPE = 0 (right)
+                    # on arrows that in fact leave the top or bottom edge, so
+                    # the stored type is only a tie-breaker for pins that do
+                    # not sit near any edge.
+                    side = nearest
+                    snapped = True
+            if not snapped and bt in by_type:
+                side = by_type[bt]
             return Port(
                 side=side,
                 connection_type=ConnectionType.BORDER,

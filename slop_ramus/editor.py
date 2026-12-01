@@ -1762,6 +1762,16 @@ class EditorCanvas(QWidget):
             self._ghost_points = self._slide_segment(seg, si, p, p)
         self.update()
 
+    def _pin_border_ends(
+        self, seg: ArrowSegment, points: list[Point]
+    ) -> list[Point]:
+        """Keep a border-attached end on its edge while the arrow moves."""
+        from slop_ramus.core.borders import pinned_border_points
+
+        diag = self._win.active_diagram()
+        client_h = sheet_metrics(diag.width, diag.height).client_h
+        return pinned_border_points(seg, points, diag.width, client_h)
+
     def _slide_segment(
         self, seg: ArrowSegment, idx: int, press: Point, at: Point
     ) -> list[Point]:
@@ -2852,7 +2862,9 @@ class EditorCanvas(QWidget):
             seg_id, idx, press_pt = self._shaft_move
             seg = self._win.active_diagram().find_segment(seg_id)
             if seg is not None:
-                self._ghost_points = self._slide_segment(seg, idx, press_pt, p)
+                self._ghost_points = self._pin_border_ends(
+                    seg, self._slide_segment(seg, idx, press_pt, p)
+                )
         elif self._state == "waypoint_drag" and self._waypoint_drag is not None:
             seg_id, idx = self._waypoint_drag
             seg = self._win.active_diagram().find_segment(seg_id)
@@ -2976,8 +2988,10 @@ class EditorCanvas(QWidget):
         elif state == "waypoint_drag" and self._waypoint_drag is not None and self._ghost_points is not None:
             seg_id, _ = self._waypoint_drag
             seg = self._win.active_diagram().find_segment(seg_id)
-            if seg is not None and self._ghost_points != list(seg.points):
-                self._win.push_command(ArrowPointsCommand(seg, self._ghost_points))
+            if seg is not None:
+                committed = self._pin_border_ends(seg, self._ghost_points)
+                if committed != list(seg.points):
+                    self._win.push_command(ArrowPointsCommand(seg, committed))
         elif state == "shaft_drag" and self._shaft_drag is not None and self._ghost_points is not None:
             seg_id, _, inserted = self._shaft_drag
             seg = self._win.active_diagram().find_segment(seg_id)
@@ -2994,17 +3008,17 @@ class EditorCanvas(QWidget):
         elif state == "shaft_move" and self._shaft_move is not None and self._ghost_points is not None:
             seg_id, _, _ = self._shaft_move
             seg = self._win.active_diagram().find_segment(seg_id)
-            if seg is not None and self._ghost_points != list(seg.points):
-                self._win.push_command(
-                    ArrowPointsCommand(
-                        seg,
-                        self._ghost_points,
-                        # A straight arrow drags its label along.
-                        straight_arrow_label_delta(
-                            list(seg.points), self._ghost_points
-                        ),
+            if seg is not None:
+                committed = self._pin_border_ends(seg, self._ghost_points)
+                if committed != list(seg.points):
+                    self._win.push_command(
+                        ArrowPointsCommand(
+                            seg,
+                            committed,
+                            # A straight arrow drags its label along.
+                            straight_arrow_label_delta(list(seg.points), committed),
+                        )
                     )
-                )
         elif state == "endpoint_drag" and self._endpoint is not None:
             self._finish_endpoint_drag(p)
         elif state == "border_arrow" and self._border_src is not None:

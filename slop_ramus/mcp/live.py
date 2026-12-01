@@ -1087,6 +1087,11 @@ class LiveMcpServer(QObject):
                 moved = [
                     Point(p.x + dx, p.y + dy) for p in seg.points
                 ]
+            from slop_ramus.core.borders import pinned_border_points
+
+            moved = pinned_border_points(
+                seg, moved, diag.width, sheet_metrics(diag.width, diag.height).client_h
+            )
             if moved == list(seg.points):
                 return {"revision": self._revision, "changed": False}
             from slop_ramus.editor import straight_arrow_label_delta
