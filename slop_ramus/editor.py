@@ -54,6 +54,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QAction,
+    QActionGroup,
     QColor,
     QFont,
     QFontMetrics,
@@ -4206,6 +4207,34 @@ class EditorWindow(QMainWindow):
         self.canvas.update()
         self._update_status()
 
+    def set_level_type(self, value: DiagramType) -> None:
+        """Draw the level on screen as IDEF0, DFD or DFDS (one undo step).
+
+        The notation belongs to the decomposed function, so it is set on the
+        parent activity as well; the root level carries its own.
+        """
+        diag = self.active_diagram()
+        box = None
+        if diag.parent_activity_id:
+            for candidate in self._root.all_diagrams():
+                found = candidate.find_activity(str(diag.parent_activity_id))
+                if found is not None:
+                    box = found
+                    break
+        if diag.decomposition_type is value and (
+            box is None or box.decomposition_type is value
+        ):
+            return
+        self.push_command(SetLevelTypeCommand(diag, box, value))
+        self._sync_notation_actions()
+
+    def _sync_notation_actions(self) -> None:
+        """Check the notation action that matches the level on screen."""
+        current = self.active_diagram().decomposition_type
+        action = self._notation_actions.get(current)
+        if action is not None:
+            action.setChecked(True)
+
     def open_diagram(self, diagram_id: str) -> None:
         """Show the level with this id (the model tree drives this)."""
         path = self._path_to(self._root, diagram_id)
@@ -4392,8 +4421,6 @@ class EditorWindow(QMainWindow):
         add("Undo", self.undo, "undo")
         add("Redo", self.redo, "redo")
         tb.addSeparator()
-
-        from PySide6.QtGui import QActionGroup
 
         group = QActionGroup(self)
         for mode_name, label in (
@@ -5020,6 +5047,23 @@ class EditorWindow(QMainWindow):
             "",
             lambda: self.add_box_staircase(FunctionType.DATA_STORE),
         )
+        diagram_menu.addSeparator()
+
+        # Notation of the level on screen: IDEF0, DFD or DFDS. This is the
+        # discoverable way to "make a DFD diagram" - the activity dialog sets
+        # the notation of a box's *child* level, which is easy to miss.
+        notation_menu = diagram_menu.addMenu("Level &notation")
+        self._notation_group = QActionGroup(self)
+        self._notation_actions: dict[DiagramType, QAction] = {}
+        for value in DiagramType:
+            action = QAction(f"{value.label}", self)
+            action.setCheckable(True)
+            action.setActionGroup(self._notation_group)
+            action.triggered.connect(lambda _checked, v=value: self.set_level_type(v))
+            notation_menu.addAction(action)
+            self._notation_actions[value] = action
+        notation_menu.aboutToShow.connect(self._sync_notation_actions)
+        self._sync_notation_actions()
 
         view_menu = self.menuBar().addMenu("&View")
         self._action(view_menu, "Zoom &In", "Ctrl++", self.zoom_in)
