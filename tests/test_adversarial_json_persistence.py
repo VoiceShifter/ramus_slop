@@ -623,22 +623,18 @@ class TestGitDiffDeterminism:
 class TestCrossFormatConversion:
     """Stress-test lossless conversion between legacy RSF archives and native JSON."""
 
-    RSF_SAMPLES = [
-        "/home/username/Projects/ramus/build/tmp/test_diagram.rsf",
-        "/home/username/Projects/ramus/build/tmp/bridge_test.rsf",
-        "/home/username/Projects/ramus/build/tmp/mcp_test_diagram.rsf",
-        "/home/username/Projects/ramus/build/tmp/example_cicd_pipeline.rsf",
-        "/home/username/Projects/ramus/dest/doc/ru/Пример модели.rsf",
-        "/home/username/Projects/ramus/dest/doc/ru/Model example.rsf",
-        "/home/username/Projects/ramus/dest/doc/en/Enterprise activity.rsf",
-    ]
+    # Self-contained corpus. These used to be absolute paths into a reference
+    # checkout, so every case skipped on any other machine. The thin legacy
+    # archives are covered by tests/unit/test_rsf.py: they load, but a one-box
+    # archive is below the schema's minimum for a JSON round-trip.
+    RSF_SAMPLES = ["rich", "renumbered"]
 
     @pytest.mark.parametrize("rsf_path_str", RSF_SAMPLES)
-    def test_rsf_to_json_to_rsf_fidelity(self, rsf_path_str: str):
+    def test_rsf_to_json_to_rsf_fidelity(self, rsf_path_str: str, tmp_path: Path):
         """Load RSF -> save to JSON -> load from JSON -> verify metamodel equivalence."""
-        rsf_p = Path(rsf_path_str)
-        if not rsf_p.exists():
-            pytest.skip(f"Live RSF sample {rsf_p.name} not found")
+        from tests.rsf_samples import write_sample
+
+        rsf_p = write_sample(rsf_path_str, tmp_path)
 
         # 1. Load original RSF
         original_diag = load_rsf(rsf_p)

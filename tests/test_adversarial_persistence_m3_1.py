@@ -208,11 +208,11 @@ def test_xml_whitespace_only_in_numeric_field_bug():
 # 3. RSF Archive Roundtrip & Sample File Tests
 # ===========================================================================
 
-def test_rsf_v2_modern_roundtrip_fidelity():
-    """Verify modern V2 test_diagram.rsf roundtrips with full metamodel fidelity."""
-    sample_path = Path("/home/username/Projects/ramus/build/tmp/test_diagram.rsf")
-    if not sample_path.exists():
-        pytest.skip("Sample test_diagram.rsf not found on disk")
+def test_rsf_v2_modern_roundtrip_fidelity(tmp_path):
+    """Verify a modern V2 archive roundtrips with full metamodel fidelity."""
+    from tests.rsf_samples import write_sample
+
+    sample_path = write_sample("rich", tmp_path)
 
     orig_diag = load_rsf(sample_path)
     assert len(orig_diag.activities) == 3
@@ -256,75 +256,83 @@ def test_rsf_v2_modern_roundtrip_fidelity():
             tmp_path.unlink()
 
 
-def test_rsf_non_data_zip_entries_byte_preservation():
-    """Verify non-data entries (properties/, user/) are preserved byte-for-byte on archive export."""
-    sample_path = Path("/home/username/Projects/ramus/dest/doc/en/Enterprise activity.rsf")
-    if not sample_path.exists():
-        pytest.skip("Sample Enterprise activity.rsf not found on disk")
+def test_rsf_non_data_zip_entries_byte_preservation(tmp_path):
+    """Verify non-data entries (properties/, user/, META-INF/) survive a save.
+
+    A real Ramus archive carries plugin and user files this app does not
+    understand; the merge-style save must copy them through untouched instead of
+    writing a clean archive.
+    """
+    from tests.rsf_samples import FOREIGN_ENTRIES, sample_with_foreign_entries
+
+    sample_path = sample_with_foreign_entries(tmp_path)
 
     orig_archive = open_rsf(sample_path)
     diag = load_rsf(sample_path)
 
-    with tempfile.NamedTemporaryFile(suffix=".rsf", delete=False) as tmp:
-        tmp_path = Path(tmp.name)
+    saved_path = tmp_path / "saved.rsf"
+    save_rsf(diag, saved_path, original_archive=orig_archive)
 
-    try:
-        save_rsf(diag, tmp_path, original_archive=orig_archive)
-        with zipfile.ZipFile(sample_path, "r") as z_orig, zipfile.ZipFile(tmp_path, "r") as z_saved:
-            orig_names = set(z_orig.namelist())
-            saved_names = set(z_saved.namelist())
-            non_data_orig = [
-                n for n in orig_names
-                if not (n.startswith("data/") and n.endswith(".xml"))
-                and n != "data/application_metadata.xml"
-                and n != "data/sequences.xml"
-            ]
-            assert len(non_data_orig) >= 20
-            for n in non_data_orig:
-                assert n in saved_names, f"Missing non-data entry in saved archive: {n}"
-                assert z_orig.read(n) == z_saved.read(n), f"Byte mismatch in entry: {n}"
-    finally:
-        if tmp_path.exists():
-            tmp_path.unlink()
+    with zipfile.ZipFile(sample_path, "r") as z_orig, zipfile.ZipFile(saved_path, "r") as z_saved:
+        orig_names = set(z_orig.namelist())
+        saved_names = set(z_saved.namelist())
+        non_data_orig = [
+            n for n in orig_names
+            if not (n.startswith("data/") and n.endswith(".xml"))
+            and n != "data/application_metadata.xml"
+            and n != "data/sequences.xml"
+        ]
+        assert set(FOREIGN_ENTRIES) <= set(non_data_orig), (
+            f"fixture is missing its foreign entries: {sorted(set(FOREIGN_ENTRIES) - set(non_data_orig))}"
+        )
+        for n in non_data_orig:
+            assert n in saved_names, f"Missing non-data entry in saved archive: {n}"
+            assert z_orig.read(n) == z_saved.read(n), f"Byte mismatch in entry: {n}"
 
 
-def test_rsf_attribute_ids_resolved_by_name():
+def test_rsf_attribute_ids_resolved_by_name(tmp_path):
     """REGRESSION: attribute IDs are resolved BY NAME per archive.
 
-    Attribute IDs differ between files (in Enterprise activity.rsf:
-    F_SECTOR_BORDER_START=32, F_SECTOR_BORDER_END=33, F_FUNCTION_SECTOR=28).
-    The old hardcoded constants (41/42/35) corrupted loading: borders failed
-    to match (every segment degraded to ConnectionType.BORDER) and the
-    diagram-scoping check fell back to dumping ALL 317 sectors from every
-    diagram in the archive into a single diagram.
+    Attribute IDs differ between Ramus builds (one reference file uses
+    F_SECTOR_BORDER_START=32, F_SECTOR_BORDER_END=33, F_FUNCTION_SECTOR=28 where
+    our blank archive uses 41/42/35). The old hardcoded constants corrupted
+    loading: borders failed to match, so every segment degraded to a border port
+    and the activity connections disappeared.
 
-    With name-based resolution, Diagram 79 loads exactly its own geometry.
+    The archive here is internally consistent but numbered elsewhere entirely;
+    loading it correctly can only come from resolving names.
     """
-    sample_path = Path("/home/username/Projects/ramus/dest/doc/en/Enterprise activity.rsf")
-    if not sample_path.exists():
-        pytest.skip("Sample Enterprise activity.rsf not found on disk")
+    from tests.rsf_samples import renumbered_sample
 
-    diag = load_rsf(sample_path, diagram_id="79")
+    sample_path = renumbered_sample(tmp_path)
 
-    # Diagram 79 in Enterprise activity.rsf has 29 sectors and 3 activities
-    # [80, 96, 102] - NOT the 317 sectors of the whole archive.
-    assert len(diag.activities) == 3, (
-        f"Expected 3 activities on diagram 79, got {len(diag.activities)}"
-    )
-    assert {a.id for a in diag.activities} == {"80", "96", "102"}
-    assert len(diag.segments) == 29, (
-        f"Expected 29 sectors on diagram 79, got {len(diag.segments)} "
-        f"(old bug: all 317 sectors across the project were dumped here)"
-    )
+    # The ids really did move, otherwise this test proves nothing.
+    archive = open_rsf(sample_path)
+    qualifiers = archive.get_table("data/qualifiers.xml")
+    assert qualifiers is not None
+    assert min(int(r["QUALIFIER_ID"]) for r in qualifiers.rows) > 1000
 
-    # Border rows resolve via the archive's own attribute IDs, so segments
-    # keep their FUNCTION connections to activity boxes.
-    func_connected_segments = [
+    diag = load_rsf(sample_path)
+    assert len(diag.activities) == 3
+    assert len(diag.segments) == 4
+
+    # Border rows resolve via the archive's own attribute IDs, so segments keep
+    # their FUNCTION connections to activity boxes...
+    func_connected = [
         s for s in diag.segments
         if s.start_port.connection_type == ConnectionType.FUNCTION
         or s.end_port.connection_type == ConnectionType.FUNCTION
     ]
-    assert len(func_connected_segments) > 0, (
-        f"Regression: 0 out of {len(diag.segments)} segments have FUNCTION "
-        f"connections - border attribute IDs are not being resolved by name."
+    assert len(func_connected) == len(diag.segments), (
+        f"Regression: only {len(func_connected)} of {len(diag.segments)} segments "
+        f"have FUNCTION connections - border attribute IDs are not resolved by name."
     )
+
+    # ...and the border ends land on the sides the file describes.
+    border_sides = {
+        port.side
+        for s in diag.segments
+        for port in (s.start_port, s.end_port)
+        if port.connection_type == ConnectionType.BORDER
+    }
+    assert border_sides == {PortSide.LEFT, PortSide.RIGHT}

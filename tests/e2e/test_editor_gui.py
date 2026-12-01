@@ -13,6 +13,7 @@ import json
 import math
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -769,6 +770,34 @@ def test_editor_diagnostics_reports(qapp, tmp_e2e_dir, monkeypatch) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _terminate_group(proc: subprocess.Popen) -> None:
+    """Kill ``proc`` and every process it started (its whole session).
+
+    ``xvfb-run`` spawns Xvfb and then the editor, so terminating only the
+    wrapper leaves both running - after a few suite runs that showed up as a
+    process table full of orphaned editors.
+    """
+    if proc.poll() is not None:
+        return
+    try:
+        pgid = os.getpgid(proc.pid)
+    except OSError:
+        pgid = None
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            if pgid is not None:
+                os.killpg(pgid, sig)
+            else:
+                proc.send_signal(sig)
+        except OSError:
+            return
+        try:
+            proc.wait(timeout=5.0)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
 def test_editor_launches_under_xvfb(tmp_e2e_dir) -> None:
     """The real editor app launches and stays alive on an isolated Xvfb display."""
     if shutil.which("xvfb-run") is None:
@@ -796,17 +825,16 @@ def test_editor_launches_under_xvfb(tmp_e2e_dir) -> None:
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        # xvfb-run is a shell wrapper: terminating it alone leaves the editor
+        # (and Xvfb) running as orphans, which is how earlier runs littered
+        # the process table. Own the whole group so it can be reaped.
+        start_new_session=True,
     )
     try:
         time.sleep(3.0)
         assert proc.poll() is None, "editor exited early (see stderr below)"
     finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5.0)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=5.0)
+        _terminate_group(proc)
 
     stderr_pipe = proc.stderr
     stderr = stderr_pipe.read().decode("utf-8", errors="replace") if stderr_pipe else ""

@@ -306,11 +306,11 @@ def test_properties_codec_xml():
 # 5. RSF Archive & Real Sample Loading Unit Tests
 # ===========================================================================
 
-def test_load_sample_modern_v2_rsf():
-    """Load real-world modern Version 2+ archive test_diagram.rsf."""
-    sample_path = Path("/home/username/Projects/ramus/build/tmp/test_diagram.rsf")
-    if not sample_path.exists():
-        pytest.skip("Sample test_diagram.rsf not found on disk")
+def test_load_sample_modern_v2_rsf(tmp_path):
+    """Load a modern Version 2+ archive (sector points / properties tables)."""
+    from tests.rsf_samples import write_sample
+
+    sample_path = write_sample("rich", tmp_path)
 
     diag = load_rsf(sample_path)
     assert len(diag.activities) == 3
@@ -328,11 +328,15 @@ def test_load_sample_modern_v2_rsf():
         assert seg.is_manhattan()
 
 
-def test_load_sample_legacy_v1_fallback_rsf():
-    """Load real-world legacy Version 1 archive Enterprise activity.rsf with binary stream fallback."""
-    sample_path = Path("/home/username/Projects/ramus/dest/doc/en/Enterprise activity.rsf")
-    if not sample_path.exists():
-        pytest.skip("Sample Enterprise activity.rsf not found on disk")
+def test_load_sample_legacy_v1_fallback_rsf(tmp_path):
+    """Load a legacy Version 1 archive (binary visual-data stream fallback).
+
+    A real Ramus file carries no ``attribute_sector_points`` table, so the
+    loader takes this branch for every model written by the original.
+    """
+    from tests.rsf_samples import write_sample
+
+    sample_path = write_sample("legacy-v1", tmp_path)
 
     diag = load_rsf(sample_path)
     assert len(diag.activities) > 0

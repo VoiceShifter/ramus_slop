@@ -79,6 +79,29 @@ def _reap_stale_locks(start: int, tries: int) -> None:
             lock.unlink()
 
 
+def _unix_display_held(n: int) -> bool:
+    """True when any X socket for display ``n`` still exists.
+
+    Xvfb refuses to start when one does, and reports "server already running" -
+    even for a socket left behind by a *stopped* server, which has no lock file
+    and answers nothing on its TCP port. Both of the older probes therefore saw
+    such a display as free, Xvfb exited immediately, and the caller waited out
+    its timeout. ``/proc/net/unix`` lists them, abstract (``@``) or not.
+    """
+    try:
+        with open("/proc/net/unix", encoding="utf-8", errors="replace") as listing:
+            for line in listing:
+                fields = line.split()
+                if len(fields) < 8:
+                    continue
+                path = fields[-1].lstrip("@")
+                if path == f"/tmp/.X11-unix/X{n}":
+                    return True
+    except OSError:
+        return False
+    return False
+
+
 def find_free_display(start: int = 99, tries: int = 20) -> int:
     """Return an X display number whose TCP port (6000+N) is currently free.
 
@@ -90,6 +113,8 @@ def find_free_display(start: int = 99, tries: int = 20) -> int:
     """
     _reap_stale_locks(start, tries)
     for n in range(start, start + tries):
+        if _unix_display_held(n):
+            continue
         # A live lock holder owns the display even when its TCP port looks
         # free: `xvfb-run` starts Xvfb with -nolisten tcp, so connect()/bind()
         # both succeed for a display that is very much in use. Checking only
@@ -126,8 +151,15 @@ def find_free_display(start: int = 99, tries: int = 20) -> int:
     raise RuntimeError(f"No free X display number in range {start}..{start + tries - 1}")
 
 
-def _wait_for_port(port: int, timeout: float = 10.0) -> None:
-    """Block until 127.0.0.1:port accepts TCP connections."""
+def _wait_for_port(
+    port: int, timeout: float = 10.0, proc: subprocess.Popen | None = None
+) -> None:
+    """Block until 127.0.0.1:port accepts TCP connections.
+
+    Fails immediately if ``proc`` (the Xvfb server) exits: waiting the full
+    timeout for a dead server turned one bad display number into a 10 s stall
+    with no explanation.
+    """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -135,6 +167,10 @@ def _wait_for_port(port: int, timeout: float = 10.0) -> None:
             try:
                 s.connect(("127.0.0.1", port))
             except OSError:
+                if proc is not None and proc.poll() is not None:
+                    raise TimeoutError(
+                        f"Xvfb exited ({proc.returncode}) before listening on port {port}"
+                    ) from None
                 time.sleep(0.2)
             else:
                 return
@@ -159,6 +195,40 @@ def _read_tail(path: Path, limit: int = 500) -> str:
         return path.read_text(encoding="utf-8", errors="replace")[-limit:]
     except OSError:
         return "(stderr log unavailable)"
+
+
+def _start_xvfb(size: str = "1280x900x24", attempts: int = 3) -> tuple[int, subprocess.Popen]:
+    """Start Xvfb on the first display that actually comes up.
+
+    ``find_free_display`` only checks the lock file and the TCP port, and in
+    this sandbox a stopped (zombie) server can hold a display in a way neither
+    test sees - Xvfb then exits with "server already running" and the caller
+    waited the full timeout for nothing. Trying the next candidate turns that
+    into a non-event, and the server's own stderr is captured so a real failure
+    says why instead of just timing out.
+    """
+    errors: list[str] = []
+    for _ in range(attempts):
+        display = find_free_display()
+        log_path = Path(tempfile.gettempdir()) / f"xvfb_server_{display}.log"
+        with open(log_path, "wb") as log:
+            proc = subprocess.Popen(
+                [
+                    "Xvfb", f":{display}",
+                    "-nolisten", "unix", "-listen", "tcp", "-ac",
+                    "-screen", "0", size,
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=log,
+            )
+            try:
+                _wait_for_port(X_TCP_BASE_PORT + display, proc=proc)
+            except TimeoutError as exc:
+                _stop(proc)
+                errors.append(f"display {display}: {exc} {_read_tail(log_path, 200)}")
+                continue
+        return display, proc
+    raise RuntimeError("Xvfb could not start on any free display:\n" + "\n".join(errors))
 
 
 def capture(
@@ -190,27 +260,15 @@ def capture(
     if missing:
         raise RuntimeError(f"Required tools not found: {', '.join(missing)}")
 
-    display = find_free_display()
+    display, xvfb = _start_xvfb(size)
     env = os.environ.copy()
     env["DISPLAY"] = f"127.0.0.1:{display}"
     env["QT_QPA_PLATFORM"] = "xcb"
 
     xwd_path = Path(tempfile.gettempdir()) / f"xvfb_shot_{display}.xwd"
     stderr_path = Path(tempfile.gettempdir()) / f"xvfb_shot_{display}.log"
-    xvfb: subprocess.Popen | None = None
     app_proc: subprocess.Popen | None = None
     try:
-        xvfb = subprocess.Popen(
-            [
-                "Xvfb", f":{display}",
-                "-nolisten", "unix", "-listen", "tcp", "-ac",
-                "-screen", "0", size,
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        _wait_for_port(X_TCP_BASE_PORT + display)
-
         cmd = [sys.executable, "-m", f"slop_ramus.{app}"]
         if model:
             cmd.append(model)

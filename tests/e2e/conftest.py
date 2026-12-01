@@ -1316,6 +1316,75 @@ def isolated_mcp_settings(tmp_path, monkeypatch) -> Generator[Path, None, None]:
     yield target
 
 
+def _xvfb_auth_path(cmdline: bytes) -> Path | None:
+    """The ``-auth`` file of an Xvfb command line, if it has one."""
+    args = cmdline.split(b"\0")
+    if not args or Path(args[0].decode("utf-8", "replace")).name != "Xvfb":
+        return None
+    for index, arg in enumerate(args[:-1]):
+        if arg == b"-auth":
+            return Path(args[index + 1].decode("utf-8", "replace"))
+    return None
+
+
+def reap_orphan_xvfb() -> int:
+    """Kill this user's Xvfb servers whose ``-auth`` directory is gone.
+
+    ``xvfb-run`` starts an X server and removes its scratch directory on exit.
+    When the wrapper dies before its cleanup trap runs - killed by a timeout,
+    or its parent test process stopped - the server survives with a dangling
+    auth path. They accumulate, hold display numbers, and ``find_free_display``
+    then hands out a display another server already owns, which surfaced as
+    "Xvfb did not start listening on TCP port 6099".
+
+    Only servers of the current user with a missing auth directory are touched,
+    so a real desktop session on this machine is never disturbed.
+    """
+    import signal
+    import time
+
+    killed = 0
+    uid = os.getuid()
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            if entry.stat().st_uid != uid:
+                continue
+            auth = _xvfb_auth_path((entry / "cmdline").read_bytes())
+        except OSError:
+            continue
+        if auth is None or auth.parent.exists():
+            continue
+        pid = int(entry.name)
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                break
+            for _ in range(50):  # up to 1 s for SIGTERM, then escalate
+                if not Path(f"/proc/{pid}").exists():
+                    killed += 1
+                    break
+                time.sleep(0.02)
+            if not Path(f"/proc/{pid}").exists():
+                break
+    return killed
+
+
+@pytest.fixture(scope="session", autouse=True)
+def clean_orphan_xvfb_servers() -> Generator[None, None, None]:
+    """Clear stale X servers before and after the suite.
+
+    The screenshot tooling picks a free display and starts its own server
+    there, so leftovers from an interrupted run make those tests flaky rather
+    than failing outright - hard to diagnose, easy to prevent.
+    """
+    reap_orphan_xvfb()
+    yield
+    reap_orphan_xvfb()
+
+
 @pytest.fixture
 def headless_env() -> Generator[str, None, None]:
     """Ensures QT_QPA_PLATFORM is set to offscreen for headless Qt/PySide6 rendering.
