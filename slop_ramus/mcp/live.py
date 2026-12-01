@@ -1079,18 +1079,24 @@ class LiveMcpServer(QObject):
             dx = float(args.get("dx", 0.0))
             dy = float(args.get("dy", 0.0))
             seg_index = int(args.get("segment", -1))
+            from slop_ramus.core.borders import (
+                constrained_translation,
+                pinned_border_points,
+            )
+
+            client_h = sheet_metrics(diag.width, diag.height).client_h
             if seg_index >= 0:
                 # Move one segment perpendicular to its run (the desktop's
                 # shaft slide): both of its vertices shift on the same axis.
                 moved = _slide_points(seg.points, seg_index, dx, dy)
             else:
-                moved = [
-                    Point(p.x + dx, p.y + dy) for p in seg.points
-                ]
-            from slop_ramus.core.borders import pinned_border_points
-
+                # A border end cannot be pulled off its edge: the perpendicular
+                # component of the move is refused rather than shortening the
+                # arrow.
+                dx, dy = constrained_translation(seg, dx, dy)
+                moved = [Point(p.x + dx, p.y + dy) for p in seg.points]
             moved = pinned_border_points(
-                seg, moved, diag.width, sheet_metrics(diag.width, diag.height).client_h
+                seg, moved, diag.width, client_h, originals=seg.points
             )
             if moved == list(seg.points):
                 return {"revision": self._revision, "changed": False}

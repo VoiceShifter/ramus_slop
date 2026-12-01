@@ -1770,7 +1770,12 @@ class EditorCanvas(QWidget):
 
         diag = self._win.active_diagram()
         client_h = sheet_metrics(diag.width, diag.height).client_h
-        return pinned_border_points(seg, points, diag.width, client_h)
+        # Keep the end's own inset: snapping it to PART_SPACE moved ends that
+        # sat on the frame 7 px inwards, which looked like the arrow had
+        # shortened - and it stopped the label from following.
+        return pinned_border_points(
+            seg, points, diag.width, client_h, originals=seg.points
+        )
 
     def _slide_segment(
         self, seg: ArrowSegment, idx: int, press: Point, at: Point
