@@ -200,3 +200,20 @@ def test_data_store_draws_a_vertical_divider(qapp) -> None:
 
     assert _ink(image, 100.0 + divider, 140.0), "missing the divider"
     assert not _ink(image, 160.0, 102.0), "a data store has no inner top rule"
+
+    # The column exists to hold the node code: DataStore.paint draws it there,
+    # left-aligned and vertically centred, not in the bottom-right corner.
+    column_ink = [
+        (dx, dy)
+        for dx in range(2, int(divider) - 1)
+        for dy in range(80)
+        if _ink(image, 100.0 + dx, 120.0 + dy)
+    ]
+    assert column_ink, "the node code is missing from the left column"
+    corner_ink = [
+        (dx, dy)
+        for dx in range(int(160.0) - 12, int(160.0))
+        for dy in range(70, 80)
+        if _ink(image, 100.0 + dx, 120.0 + dy)
+    ]
+    assert not corner_ink, "the code is still drawn in the bottom-right corner"

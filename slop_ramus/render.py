@@ -682,17 +682,27 @@ def _paint_activity(
     painter.setBrush(Qt.BrushStyle.NoBrush)
     painter.drawText(text_rect, wrap_flags, name)
 
-    # Node code, right-aligned in the bottom-right corner,
-    # smaller than the title (like the original)
+    # Node code: a data store prints it in its left column (that is what the
+    # divider is for - DataStore.paint draws the code left-aligned and
+    # vertically centred); everything else carries it right-aligned in the
+    # bottom-right corner, smaller than the title (like the original).
     if node:
         painter.setFont(qfont(str(act.get("font_name", BOX_FONT_FAMILY)), NODE_FONT_SIZE))
         fm = painter.fontMetrics()
         code_h = fm.height() * 0.7
-        painter.drawText(
-            QRectF(x, y + h - code_h - 3.0, w - 3.0, code_h),
-            int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
-            node,
-        )
+        if function_type is FunctionType.DATA_STORE:
+            column = _data_store_divider(painter, act, w)
+            painter.drawText(
+                QRectF(x + 0.5, y, max(column - 1.5, 1.0), h),
+                int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                node,
+            )
+        else:
+            painter.drawText(
+                QRectF(x, y + h - code_h - 3.0, w - 3.0, code_h),
+                int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+                node,
+            )
 
     # Diagonal tick in the top-left corner when the box is not decomposed
     if not act.get("decomposition_id"):
