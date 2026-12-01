@@ -1265,3 +1265,40 @@ def test_duplicate_activity_copies_style_and_offsets(model_window) -> None:
 
     model_window.undo()
     assert model_window.active_diagram().find_activity(result["activity_id"]) is None
+
+
+def test_transport_serves_the_whole_tool_surface(model_window, qapp) -> None:
+    """35 tools over real HTTP, including the DFD/bulk additions."""
+    server = _serve(model_window, qapp)
+    try:
+        init = _http(
+            qapp, server,
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+             "params": {"protocolVersion": "2024-11-05", "capabilities": {},
+                        "clientInfo": {"name": "t", "version": "0"}}},
+        )
+        assert init.status_code == 200
+
+        listed = _http(
+            qapp, server, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
+        )
+        names = {t["name"] for t in listed.json()["result"]["tools"]}
+        expected = {
+            "set_level_type", "list_levels", "list_owners", "get_activity",
+            "apply_label_style", "fit_boxes", "break_arrow", "move_activities",
+            "rename_stream", "duplicate_activity", "undecompose_activity",
+            "decompose_activity", "validate", "get_model",
+        }
+        assert expected <= names, expected - names
+        assert len(names) == 35, sorted(names)
+
+        called = _http(
+            qapp, server,
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+             "params": {"name": "list_levels", "arguments": {}}},
+        )
+        assert called.status_code == 200
+        payload = called.json()["result"]
+        assert "levels" in json.dumps(payload)
+    finally:
+        server.stop()
