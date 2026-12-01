@@ -75,3 +75,37 @@ def test_child_level_switch_follows_the_parent_function(window) -> None:
     assert parent_box.decomposition_type is DiagramType.DFD, (
         "the parent function must record the notation of its level"
     )
+
+
+def test_dfd_tools_appear_only_on_a_dfd_level(window) -> None:
+    """IDEFPanel adds the External Reference and Data Store tools for DFD.
+
+    They are the two box kinds a DFD has and an IDEF0 diagram does not, so the
+    palette follows the notation of the level on screen.
+    """
+    assert [a.isVisible() for a in window._dfd_actions] == [False, False]
+
+    window._notation_actions[DiagramType.DFD].trigger()
+    assert [a.isVisible() for a in window._dfd_actions] == [True, True]
+
+    window._notation_actions[DiagramType.IDEF0].trigger()
+    assert [a.isVisible() for a in window._dfd_actions] == [False, False]
+
+
+def test_dfd_tools_follow_the_level_when_navigating(window) -> None:
+    diag = window.active_diagram()
+    diag.add_activity(ActivityBox("a1", "A1", "One", FRectangle(100, 100, 160, 80)))
+    window.modelChanged.emit()
+    window.select("a1")
+    window.decompose_selected()
+    child_id = window.active_diagram().find_activity("a1").decomposition_id
+    assert child_id is not None
+    parent_box = window.root_diagram().find_activity("a1")
+    assert parent_box is not None
+    parent_box.decomposition_type = DiagramType.DFD
+
+    window.open_diagram(child_id)
+    assert [a.isVisible() for a in window._dfd_actions] == [True, True]
+
+    window.go_up()
+    assert [a.isVisible() for a in window._dfd_actions] == [False, False]

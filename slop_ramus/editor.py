@@ -4326,12 +4326,39 @@ class EditorWindow(QMainWindow):
         self.push_command(SetLevelTypeCommand(diag, box, value))
         self._sync_notation_actions()
 
+    def _sync_level_types(self) -> None:
+        """Copy each parent function's notation onto its child level.
+
+        Ramus reads ``activeFunction.getDecompositionType()`` at paint time, so
+        the type is always the function's. Our Diagram keeps a copy made when
+        the level was created, which went stale as soon as the dialog changed
+        the box afterwards.
+        """
+        diagrams = self._root.all_diagrams()
+        for diag in diagrams:
+            if not diag.parent_activity_id:
+                continue
+            for candidate in diagrams:
+                box = candidate.find_activity(str(diag.parent_activity_id))
+                if box is not None:
+                    if diag.decomposition_type is not box.decomposition_type:
+                        diag.decomposition_type = box.decomposition_type
+                    break
+
     def _sync_notation_actions(self) -> None:
-        """Check the notation action that matches the level on screen."""
+        """Check the notation action that matches the level on screen.
+
+        Also shows the DFD-only tools, as ``IDEFPanel`` does for a DFD level -
+        they are the two box kinds a DFD has and an IDEF0 diagram does not.
+        """
         current = self.active_diagram().decomposition_type
         action = self._notation_actions.get(current)
         if action is not None:
             action.setChecked(True)
+        dfd_tools = getattr(self, "_dfd_actions", None)
+        if dfd_tools:
+            for tool in dfd_tools:
+                tool.setVisible(current is DiagramType.DFD)
 
     def open_diagram(self, diagram_id: str) -> None:
         """Show the level with this id (the model tree drives this)."""
@@ -4464,6 +4491,8 @@ class EditorWindow(QMainWindow):
         self.setWindowTitle(f"{name}{dirty} — Slop Ramus Editor")
 
     def _update_status(self) -> None:
+        self._sync_level_types()
+        self._sync_notation_actions()
         diag = self.active_diagram()
         crumbs = " ▸ ".join(d.node_index or d.id for d in self._crumbs)
         sel = ""
@@ -4550,6 +4579,21 @@ class EditorWindow(QMainWindow):
         tb.addSeparator()
         add("Diagnostics", self.run_diagnostics, "diagnostics")
         tb.addAction(self._tree_action)
+        tb.addSeparator()
+        # IDEFPanel adds these two tools only while the active function's
+        # decomposition type is DFD (EXTERNAL_REFERENCE_TOOL, DATA_STORE_TOOL).
+        self._dfd_actions = [
+            add(
+                "Add External Reference",
+                lambda: self.add_box_staircase(FunctionType.EXTERNAL_REFERENCE),
+                "new",
+            ),
+            add(
+                "Add Data Store",
+                lambda: self.add_box_staircase(FunctionType.DATA_STORE),
+                "new",
+            ),
+        ]
 
         # Settings button pinned to the rightmost end of the toolbar.
         spacer = QWidget(tb)
