@@ -1,0 +1,119 @@
+"""DFD levels draw processes as ellipses; IDEF0 levels are unchanged."""
+
+from __future__ import annotations
+
+import pytest
+from PySide6.QtGui import QImage, QPainter
+from PySide6.QtWidgets import QApplication
+
+from slop_ramus.core.enums import DiagramType, PortSide
+from slop_ramus.render import ellipse_point, paint_sheet
+
+
+@pytest.fixture
+def qapp(headless_env: str):
+    inst = QApplication.instance()
+    if inst is not None and not isinstance(inst, QApplication):
+        pytest.skip("a plain QGuiApplication blocks widget creation")
+    yield inst if inst is not None else QApplication([])
+
+
+def _render(diagram_type: str, *, decomposed: bool = False) -> QImage:
+    from PySide6.QtCore import QRectF
+
+    doc = {
+        "decomposition_type": diagram_type,
+        "activities": [
+            {
+                "name": "Validate order",
+                "x": 100.0, "y": 100.0, "width": 200.0, "height": 120.0,
+                "node_number": "1",
+                "function_type": "process",
+                "decomposition_id": "child" if decomposed else None,
+            }
+        ],
+        "arrows": [],
+    }
+    image = QImage(800, 555, QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(0xFFFFFFFF)
+    painter = QPainter(image)
+    try:
+        paint_sheet(painter, doc, 800, 555)
+    finally:
+        painter.end()
+    _ = QRectF  # keep the import local to match the renderer's style
+    return image
+
+
+def _edge(image: QImage, x: int, y: int) -> bool:
+    return image.pixelColor(x, y).red() < 128
+
+
+def test_ellipse_point_sits_on_the_outline(qapp) -> None:
+    from PySide6.QtCore import QRectF
+
+    rect = QRectF(100.0, 50.0, 200.0, 100.0)
+    left = ellipse_point(rect, PortSide.LEFT, 0.5)
+    top = ellipse_point(rect, PortSide.TOP, 0.5)
+    assert (left.x(), left.y()) == pytest.approx((100.0, 100.0))
+    assert (top.x(), top.y()) == pytest.approx((200.0, 50.0))
+
+
+def test_dfd_process_is_drawn_as_an_ellipse(qapp) -> None:
+    image = _render("dfd")
+    # client area offset: 555/5*TOP_FRACTION ~ 66.6
+    top, left = 100 + 67, 100
+    # The bounding-box corner is outside the ellipse, the mid-left edge is on it.
+    assert not _edge(image, left + 3, top + 3), "corner should be empty for an ellipse"
+    assert _edge(image, left, top + 60), "left arc should be drawn"
+
+
+def test_idef0_process_is_still_a_rectangle(qapp) -> None:
+    image = _render("idef0")
+    top, left = 100 + 67, 100
+    # Sample the corner *border*: one pixel inside is white box interior.
+    corner_ink = any(
+        _edge(image, x, y)
+        for x in range(left - 1, left + 2)
+        for y in range(top - 1, top + 2)
+    )
+    assert corner_ink, "corner border should be drawn for a rectangle"
+
+
+def test_leaf_process_carries_the_diagonal(qapp) -> None:
+    leaf = _render("dfd", decomposed=False)
+    parent = _render("dfd", decomposed=True)
+    box = (100, 100, 200, 120)
+    # Sample the upper-left diagonal region the leaf stroke occupies.
+    xs = [(x, y) for x in range(box[0] + 20, box[0] + 70, 2)
+          for y in range(box[1] + 70, box[1] + 100, 2)]
+    leaf_ink = sum(1 for x, y in xs if _edge(leaf, x, y))
+    parent_ink = sum(1 for x, y in xs if _edge(parent, x, y))
+    assert leaf_ink > parent_ink, (leaf_ink, parent_ink)
+
+
+def test_click_inside_the_ellipse_hits_but_the_corner_does_not(qapp, monkeypatch) -> None:
+    """Hit-testing follows the shape, so a corner click misses the process."""
+    from PySide6.QtWidgets import QMessageBox
+
+    from slop_ramus.core.geometry import FRectangle, Point
+    from slop_ramus.core.metamodel import ActivityBox
+    from slop_ramus.editor import EditorWindow
+
+    monkeypatch.setattr(
+        QMessageBox, "critical", staticmethod(lambda *a, **k: QMessageBox.StandardButton.Ok)
+    )
+    win = EditorWindow()
+    try:
+        diag = win.active_diagram()
+        diag.decomposition_type = DiagramType.DFD
+        diag.add_activity(
+            ActivityBox("p1", "1", "Validate order", FRectangle(100, 100, 200, 120))
+        )
+        win.modelChanged.emit()
+
+        canvas = win.canvas
+        assert canvas._activity_at(Point(200.0, 160.0)) is not None, "centre should hit"
+        assert canvas._activity_at(Point(105.0, 105.0)) is None, "corner is outside the ellipse"
+    finally:
+        win.mcp.stop()

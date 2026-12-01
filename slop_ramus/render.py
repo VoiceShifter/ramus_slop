@@ -591,12 +591,59 @@ def _data_store_divider(painter: Any, act: dict[str, Any], width: float) -> floa
     return min(max(20.0, code_width + 1.0), width / 2.0)
 
 
+def ellipse_point(rect: Any, side: PortSide, fraction: float) -> Any:
+    """Point on the outline of the ellipse inscribed in ``rect``.
+
+    ``fraction`` runs 0..1 along that side of the bounding box. This is the
+    same parametric solve as ``DFDFunctionEllipse.getX``/``getY``: a DFD arrow
+    leaves from the ellipse itself, not from a rectangle edge.
+    """
+    import math
+
+    from PySide6.QtCore import QPointF
+
+    cx = rect.x() + rect.width() / 2.0
+    cy = rect.y() + rect.height() / 2.0
+    rx = rect.width() / 2.0
+    ry = rect.height() / 2.0
+    t = min(max(fraction, 0.0), 1.0)
+
+    def solve_x(y: float, left: bool) -> float:
+        ny = (y - cy) / ry if ry else 0.0
+        root = math.sqrt(max(0.0, 1.0 - ny * ny))
+        return cx + (-rx * root if left else rx * root)
+
+    def solve_y(x: float, top: bool) -> float:
+        nx = (x - cx) / rx if rx else 0.0
+        root = math.sqrt(max(0.0, 1.0 - nx * nx))
+        return cy + (-ry * root if top else ry * root)
+
+    if side is PortSide.LEFT:
+        y = rect.y() + t * rect.height()
+        return QPointF(solve_x(y, True), y)
+    if side is PortSide.RIGHT:
+        y = rect.y() + t * rect.height()
+        return QPointF(solve_x(y, False), y)
+    if side is PortSide.TOP:
+        x = rect.x() + t * rect.width()
+        return QPointF(x, solve_y(x, True))
+    x = rect.x() + t * rect.width()
+    return QPointF(x, solve_y(x, False))
+
+
 def _paint_activity(
     painter: Any,
     act: dict[str, Any],
     dy: float,
+    dfd: bool = False,
 ) -> None:
-    """Draw one function box exactly like IDEF0Object.paint."""
+    """Draw one function box exactly like IDEF0Object.paint.
+
+    On a DFD level a *process* is an ellipse (``DFDFunctionEllipse.paint``),
+    while externals and data stores stay rectangles - Ramus only changes the
+    process shape. Arrows attach to the ellipse outline, which
+    ``ellipse_point`` computes.
+    """
     from PySide6.QtCore import QPointF, QRectF, Qt
     from PySide6.QtGui import QColor, QFont, QPen
 
@@ -606,11 +653,15 @@ def _paint_activity(
     h = _num(act.get("height"), 80.0)
     rect = QRectF(x, y, w, h)
 
+    is_dfd_process = dfd and _function_type(act).is_process
     painter.setBrush(QColor(str(act.get("background_color", WHITE))))
     border_pen = QPen(QColor(BLACK), 1.0)
     border_pen.setCosmetic(True)
     painter.setPen(border_pen)
-    painter.drawRect(rect)
+    if is_dfd_process:
+        painter.drawEllipse(rect)
+    else:
+        painter.drawRect(rect)
 
     # Non-process rows get their own outline, exactly as Ramus draws them:
     # an external reference is a box with a second rule along its top and left
@@ -647,11 +698,19 @@ def _paint_activity(
     from PySide6.QtGui import QFontMetrics
 
     code_h = QFontMetrics(probe).height() * 0.7 if node else 0.0
+    if is_dfd_process:
+        # A rectangle inscribed in the ellipse: the corners of the box would
+        # fall outside the outline. The same 1/sqrt(2) factor the original's
+        # text fitter ends up using.
+        inset_x = w * (1.0 - 0.7071) / 2.0
+        inset_y = h * (1.0 - 0.7071) / 2.0
+    else:
+        inset_x = inset_y = BOX_TEXT_MARGIN
     text_rect = QRectF(
-        x + BOX_TEXT_MARGIN,
-        y + BOX_TEXT_MARGIN,
-        w - 2.0 * BOX_TEXT_MARGIN,
-        h - 2.0 * BOX_TEXT_MARGIN - (code_h + 4.0 if node else 0.0),
+        x + inset_x,
+        y + inset_y,
+        w - 2.0 * inset_x,
+        h - 2.0 * inset_y - (code_h + 4.0 if node else 0.0),
     )
     # Short boxes cannot spare the node-code strip: the name may then use the
     # whole interior instead of being squeezed into a sliver of it.
@@ -704,13 +763,20 @@ def _paint_activity(
                 node,
             )
 
-    # Diagonal tick in the top-left corner when the box is not decomposed
     if not act.get("decomposition_id"):
-        tick = 4.0
         painter.setPen(QPen(QColor(BLACK), 1.0))
-        painter.drawLine(
-            QPointF(x + tick, y), QPointF(x, y + tick)
-        )
+        if is_dfd_process:
+            # DFDFunctionEllipse: a leaf process carries a diagonal stroke
+            # across its lower-left, "not decomposed further".
+            start = ellipse_point(rect, PortSide.LEFT, 0.4)
+            end = ellipse_point(rect, PortSide.TOP, 0.4)
+            painter.drawLine(start, end)
+        else:
+            # Diagonal tick in the top-left corner.
+            tick = 4.0
+            painter.drawLine(
+                QPointF(x + tick, y), QPointF(x, y + tick)
+            )
 
 
 def _paint_tunnels(
@@ -1031,8 +1097,9 @@ def paint_sheet(
     )
 
     # 3. Content (client-area relative -> offset by the header height)
+    dfd = str(doc.get("decomposition_type", "idef0")).lower() == "dfd"
     for act in doc.get("activities", []):
-        _paint_activity(painter, act, m.client_y)
+        _paint_activity(painter, act, m.client_y, dfd=dfd)
     # Arrow stroke width: explicit argument first, then the document's own
     # setting, then the original's 1px hairline.
     for arr in doc.get("arrows", []):

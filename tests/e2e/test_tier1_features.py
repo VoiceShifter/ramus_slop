@@ -521,7 +521,7 @@ class TestFeature07ActivityBoxMetamodel:
         assert box.id == "act_1"
         assert box.node_number == "A1"
         assert box.name == "Manufacture Engine"
-        assert box.status == "WORK"
+        assert box.status == "working"
         assert box.background_color == "#FFFFFF"
         assert box.foreground_color == "#000000"
         assert box.is_decomposed is False
@@ -2697,7 +2697,7 @@ class TestFeature36DesktopGUIBoxAuthoring:
         box = ActivityBox("b1", "A1", "Assemble", snapped_bounds)
         assert math.isclose(box.bounds.x, 99.0)
         assert math.isclose(box.bounds.y, 102.0)
-        assert box.status == "WORK"
+        assert box.status == "working"
         assert box.background_color == "#FFFFFF"
 
     def test_f36_gui_box_move_delta_application(self) -> None:

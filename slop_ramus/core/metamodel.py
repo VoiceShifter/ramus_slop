@@ -386,10 +386,17 @@ class ActivityBox:
     decomposition_type: DiagramType = DiagramType.IDEF0
 
     def __post_init__(self) -> None:
-        # Normalise the status name (files carry work/draft/recomended/...).
-        object.__setattr__(
-            self, "status", FunctionStatus.from_str(self.status).ramus_name
-        )
+        # Canonicalise the status spelling when it is one of Ramus' own
+        # ("WORK" -> "working", "recommended" -> "recomended"). Anything else
+        # is kept verbatim: a file may carry a custom status (Ramus' "other"
+        # status has free text), and silently rewriting it would lose data.
+        raw = str(self.status)
+        known = {"working", "work", "draft", "recomended", "recommended",
+                 "publication", "published", "other"}
+        if raw.strip().lower() in known:
+            object.__setattr__(
+                self, "status", FunctionStatus.from_str(raw).ramus_name
+            )
         if not isinstance(self.function_type, FunctionType):
             object.__setattr__(
                 self, "function_type", FunctionType.from_str(self.function_type)

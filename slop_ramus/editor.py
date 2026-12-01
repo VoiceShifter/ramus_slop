@@ -339,6 +339,7 @@ def diagram_to_doc(
                 # store get their own outline and are never decomposed.
                 "function_type": a.function_type.name.lower(),
                 "decomposition_type": a.decomposition_type.name.lower(),
+                "decomposition_id": a.decomposition_id,
             }
         )
     arrows = []
@@ -396,6 +397,7 @@ def diagram_to_doc(
             }
         )
     doc: dict[str, Any] = {
+        "decomposition_type": diag.decomposition_type.name.lower(),
         "model_name": diag.title or diag.node_index or "Model",
         "activities": activities,
         "arrows": arrows,
@@ -619,6 +621,17 @@ def compute_resize_handles(b: FRectangle) -> dict[str, Point]:
         "SW": Point(b.x, b.bottom),
         "W": Point(b.x, b.y + b.height / 2.0),
     }
+
+
+def _inside_ellipse(bounds: FRectangle, p: Point) -> bool:
+    """True when ``p`` falls inside the ellipse inscribed in ``bounds``."""
+    rx = bounds.width / 2.0
+    ry = bounds.height / 2.0
+    if rx <= 0.0 or ry <= 0.0:
+        return False
+    nx = (p.x - (bounds.x + rx)) / rx
+    ny = (p.y - (bounds.y + ry)) / ry
+    return nx * nx + ny * ny <= 1.0
 
 
 def compute_port_hotspots(b: FRectangle) -> dict[PortSide, Point]:
@@ -1597,8 +1610,14 @@ class EditorCanvas(QWidget):
 
     def _activity_at(self, p: Point) -> ActivityBox | None:
         diag = self._win.active_diagram()
+        on_dfd = diag.decomposition_type is DiagramType.DFD
         for box in reversed(diag.activities):
-            if box.bounds.contains_point(p):
+            if on_dfd and box.function_type.is_process:
+                # A DFD process is an ellipse: the corners of its bounding
+                # box are outside the shape, so a click there must not grab it.
+                if _inside_ellipse(box.bounds, p):
+                    return box
+            elif box.bounds.contains_point(p):
                 return box
         return None
 
