@@ -386,6 +386,7 @@ class LiveMcpServer(QObject):
                 "get_model",
                 "list_levels",
                 "list_owners",
+                "get_activity",
                 "get_diagram",
                 "get_selection",
                 "find",
@@ -556,6 +557,15 @@ class LiveMcpServer(QObject):
                 },
                 "diagrams": self._hierarchy(editor._root),
             }
+
+        if operation == "get_activity":
+            activity_id = str(args.get("activity_id", ""))
+            node = str(args.get("node", ""))
+            for d in ([self._resolve(editor, node)] if node else editor._root.all_diagrams()):
+                box = d.find_activity(activity_id)
+                if box is not None:
+                    return {"node": d.node_index, "activity": self._activity(box)}
+            raise ValueError(f"Unknown activity {activity_id!r}.")
 
         if operation == "list_owners":
             # The owner list is a model qualifier (Ramus calls it Manpower).
@@ -1238,6 +1248,40 @@ class LiveMcpServer(QObject):
                 DetachEndpointCommand(diag, seg, str(args.get("end", "end")))
             )
             result["arrow_id"] = seg.id
+
+        elif operation == "break_arrow":
+            from slop_ramus.editor import ArrowPointsCommand
+
+            target = self._resolve(editor, str(args.get("node", "")))
+            seg = target.find_segment(str(args.get("arrow_id", "")))
+            if seg is None:
+                raise ValueError(f"Unknown arrow {args.get('arrow_id')!r}.")
+            px = float(args.get("x", 0.0))
+            py = float(args.get("y", 0.0))
+            # Insert a vertex at the closest point of the run: the desktop's
+            # Ctrl+drag break, so a shaft can be bent at an arbitrary place.
+            best_index, best_point, best_distance = -1, None, float("inf")
+            for i in range(len(seg.points) - 1):
+                a, b = seg.points[i], seg.points[i + 1]
+                dx, dy = b.x - a.x, b.y - a.y
+                length_sq = dx * dx + dy * dy
+                if length_sq <= 1e-12:
+                    continue
+                t = max(
+                    0.0,
+                    min(1.0, ((px - a.x) * dx + (py - a.y) * dy) / length_sq),
+                )
+                candidate = Point(a.x + t * dx, a.y + t * dy)
+                distance = ((candidate.x - px) ** 2 + (candidate.y - py) ** 2) ** 0.5
+                if distance < best_distance:
+                    best_index, best_point, best_distance = i, candidate, distance
+            if best_point is None or best_distance > float(args.get("tolerance", 20.0)):
+                raise ValueError("No arrow run close enough to break at that point.")
+            points = list(seg.points)
+            points.insert(best_index + 1, best_point)
+            editor.push_command(ArrowPointsCommand(seg, points))
+            result["arrow_id"] = seg.id
+            result["points"] = [[p.x, p.y] for p in seg.points]
 
         elif operation == "move_activities":
             from slop_ramus.editor import CompositeCommand, MoveBoxCommand

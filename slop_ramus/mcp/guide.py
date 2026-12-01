@@ -64,7 +64,7 @@ FIPS 183 checks: 3–6 boxes per level, every box needs a Control and an Output,
 and a child level must conserve its parent's boundary arrows.
 
 ## Read
-`get_model` (revision + whole hierarchy) · `list_levels` (hierarchy only) · `list_owners` · `get_diagram(node)` ·
+`get_model` (revision + whole hierarchy) · `list_levels` (hierarchy only) · `list_owners` · `get_activity(id)` · `get_diagram(node)` ·
 `get_selection` · `find(q)` · `find_overlaps` · `validate` · `render_svg` ·
 `wait_for_change(since_revision)`.
 
@@ -92,6 +92,7 @@ Levels: `A-0` context (one box) -> `A0` -> `A1`..`A6` -> `A11`...
     fit_boxes {node?}                                       grow boxes that cannot hold their name
     undecompose_activity {activity_id}                      drop a level, keep the box
     move_activities {activity_ids, dx, dy}                  bulk move, one undo step
+    break_arrow {arrow_id, x, y}                            insert a bend near (x,y)
     rename_stream {old, new, node?}                         rename every branch of a stream
     undo / redo · set_view {node?, select?, zoom?, pan?, fit?}
 

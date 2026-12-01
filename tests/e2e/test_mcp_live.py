@@ -1216,3 +1216,32 @@ def test_rename_stream_renames_every_branch(model_window) -> None:
 
     model_window.undo()
     assert all(s.stream_name == "Flow" for s in diag.segments)
+
+
+def test_get_activity_returns_one_box(model_window) -> None:
+    result = call(model_window.mcp, "get_activity", activity_id="b1")
+    assert result["node"] == "A0"
+    assert result["activity"]["id"] == "b1"
+    assert result["activity"]["name"] == "Receive Order"
+
+
+def test_get_activity_rejects_an_unknown_id(model_window) -> None:
+    with pytest.raises(ValueError, match="Unknown activity"):
+        call(model_window.mcp, "get_activity", activity_id="nope")
+
+
+def test_break_arrow_bends_the_nearest_run(model_window) -> None:
+    seg = model_window.active_diagram().find_segment("s1")
+    assert seg is not None
+    before = [(p.x, p.y) for p in seg.points]
+    # s1 runs (260,140) -> (420,140) -> (420,340) -> (500,340).
+    result = call(
+        model_window.mcp, "break_arrow", arrow_id="s1", x=340.0, y=140.0
+    )
+
+    assert len(result["points"]) == len(before) + 1
+    assert [tuple(p) for p in result["points"]][:2] == [(260.0, 140.0), (340.0, 140.0)]
+    assert seg.is_manhattan()
+
+    model_window.undo()
+    assert [(p.x, p.y) for p in seg.points] == before

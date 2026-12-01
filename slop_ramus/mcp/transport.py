@@ -478,6 +478,34 @@ def build_app(
                 "fit_boxes", expected_revision=expected_revision, node=node
             )
 
+        @server.tool(annotations=read)
+        async def get_activity(
+            activity_id: str,
+            node: str = "",
+        ) -> Result:
+            """One activity by id, without dragging in its whole diagram."""
+            return await call("get_activity", activity_id=activity_id, node=node)
+
+        @server.tool(annotations=write)
+        async def break_arrow(
+            expected_revision: Revision,
+            arrow_id: str,
+            x: float,
+            y: float,
+            node: str = "",
+            tolerance: float = 20.0,
+        ) -> Result:
+            """Insert a bend in an arrow near (x, y) - the desktop's Ctrl+drag.
+
+            The point is projected onto the nearest run, so the polyline stays
+            orthogonal; one undoable step.
+            """
+            return await call(
+                "break_arrow",
+                expected_revision=expected_revision, arrow_id=arrow_id,
+                x=x, y=y, node=node, tolerance=tolerance,
+            )
+
         @server.tool(annotations=write)
         async def move_activities(
             expected_revision: Revision,

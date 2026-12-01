@@ -149,14 +149,10 @@ Nothing listens until you do.
 Environment overrides (nothing secret is written to disk when they are used):
 `RAMUS_MCP_TOKEN`, `RAMUS_MCP_PORT`, `RAMUS_MCP_CONFIG_DIR`.
 
-**24 tools**, read-only unless you tick *Allow edits*:
+**34 tools** (14 read / 20 write), read-only unless you tick *Allow edits*:
 
-- **read**: `get_guide`, `get_model`, `get_diagram`, `get_selection`, `find`,
-  `validate`, `find_overlaps`, `render_svg`, `export_diagram`, `export_model`,
-  `wait_for_change`
-- **write**: `add_activity`, `set_activity`, `delete_activity`, `add_arrow`,
-  `set_arrow`, `move_arrow`, `move_arrow_label`, `delete_arrow`,
-  `detach_arrow_end`, `decompose_activity`, `set_view`, `undo`, `redo`
+- **read**: `get_guide`, `get_model`, `list_levels`, `get_diagram`, `get_activity`, `get_selection`, `find`, `validate`, `find_overlaps`, `list_owners`, `render_svg`, `export_diagram`, `export_model`, `wait_for_change`
+- **write**: `add_activity`, `set_activity`, `delete_activity`, `add_arrow`, `set_arrow`, `move_arrow`, `move_arrow_label`, `break_arrow`, `delete_arrow`, `detach_arrow_end`, `apply_label_style`, `fit_boxes`, `move_activities`, `rename_stream`, `decompose_activity`, `undecompose_activity`, `set_level_type`, `set_view`, `undo`, `redo`
 
 Plus resources `ramus://guide`, `ramus://model`, `ramus://model/svg` and a
 `model-review` prompt.

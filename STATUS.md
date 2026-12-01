@@ -163,8 +163,8 @@ button or *File → MCP Server…*); each enable mints a fresh bearer token.
 | Thread safety | ✅ | Every document access is queued onto the Qt thread; HTTP thread never touches a `Diagram` |
 | Revocation | ✅ | `generation` counter invalidates in-flight work on stop/restart |
 | Busy guard | ✅ | Mutations refused while a modal dialog is open or the mouse is held |
-| Read tools | ✅ | `get_model`, `get_diagram`, `get_selection`, `find`, `validate`, `find_overlaps`, `render_svg`, `export_diagram`, `export_model`, `wait_for_change` |
-| Write tools | ✅ | `add_activity`, `set_activity`, `delete_activity`, `add_arrow`, `set_arrow`, `move_arrow`, `move_arrow_label`, `delete_arrow`, `detach_arrow_end`, `decompose_activity`, `set_view`, `undo`, `redo` |
+| Read tools | ✅ | `get_model`, `list_levels`, `get_diagram`, `get_activity`, `get_selection`, `find`, `validate`, `find_overlaps`, `list_owners`, `render_svg`, `export_diagram`, `export_model`, `wait_for_change`, `get_guide` |
+| Write tools | ✅ | `add_activity`, `set_activity`, `delete_activity`, `add_arrow`, `set_arrow`, `move_arrow`, `move_arrow_label`, `break_arrow`, `delete_arrow`, `detach_arrow_end`, `apply_label_style`, `fit_boxes`, `move_activities`, `rename_stream`, `decompose_activity`, `undecompose_activity`, `set_level_type`, `set_view`, `undo`, `redo` |
 | Export | ✅ | `export_diagram` returns SVG text or base64 PNG inline and writes only when a `path` is given; `export_model` writes the whole hierarchy as `rsf`, `idef0` or `doc` to an explicit path |
 | Moving | ✅ | `move_arrow` translates the polyline; with `segment=N` it slides just that segment perpendicular to its run (stays orthogonal, same rule as the desktop drag); `move_arrow_label` translates the text bounds, creating defaults when absent |
 | Resources | ✅ | `ramus://model` (JSON), `ramus://model/svg` (live SVG) |
